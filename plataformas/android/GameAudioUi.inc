@@ -1,0 +1,294 @@
+    std::map<std::string,SkillCues> animationSounds;
+    std::array<unsigned,255> skillReleaseSounds{},skillArrivalSounds{};
+    const SkillCues* playingAnimationSounds=nullptr;
+    std::string soundAnimation,musicTrack;
+    std::size_t nextAnimationSound=0;
+    double soundAnimationStarted=0;
+    float musicLevel=-1;
+    bool musicInWorld=false;
+    struct LocalBuffSound {
+        const SkillCues* cues=nullptr;
+        std::uint32_t startedMs=0;
+        std::size_t next=0;
+    } localBuffSound;
+    struct RemoteSkillSound {
+        std::uint32_t generation=0,startedMs=0,serial=0;
+        unsigned skill=0;
+        std::size_t next=0;
+        bool released=false,arrived=false;
+    };
+    std::map<std::uint32_t,RemoteSkillSound> remoteSkillSounds;
+    unsigned remoteWarriorSoundRequests=0,remoteClassSoundRequests=0;
+
+    bool LoadAnimationSounds(){
+        remoteSkillSounds.clear();localBuffSound={};
+        playingAnimationSounds=nullptr;animationSounds.clear();skillReleaseSounds={};skillArrivalSounds={};
+        std::vector<std::uint8_t> bytes;
+        std::string error;
+        if(!AssetBytes("audio/manifest.json",bytes,error,64*1024))return false;
+        rapidjson::Document doc;
+        doc.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(doc.HasParseError()||!doc.IsObject()||!doc.HasMember("animations")||!doc["animations"].IsObject())return false;
+        std::map<std::string,SkillCues> sounds;
+        for(const auto& entry:doc["animations"].GetObject()){
+            SkillCues cues;
+            if(!ReadSkillCues(entry.value,10.,cues,1000))return false;
+            sounds.emplace(entry.name.GetString(),std::move(cues));
+        }
+        const auto readBank=[&](const char* name,auto& bank,bool projectileOnly){
+            const auto found=doc.FindMember(name);
+            if(found==doc.MemberEnd()||!found->value.IsArray())return;
+            for(const auto& row:found->value.GetArray()){
+                if(!row.IsArray()||row.Size()!=2||!row[0].IsUint()||!row[1].IsUint())continue;
+                const auto id=row[0].GetUint(),sample=row[1].GetUint();
+                const auto* rule=m2::net::OffensiveSkillRule(id);
+                if(id<bank.size()&&rule&&rule->job&&sample>=200&&sample<1000&&
+                   (!projectileOnly||rule->delivery==m2::net::OffensiveDelivery::Projectile))
+                    bank[id]=sample;
+            }
+        };
+        readBank("skill_releases",skillReleaseSounds,false);
+        readBank("skill_arrivals",skillArrivalSounds,true);
+        animationSounds=std::move(sounds);
+        return true;
+    }
+
+    unsigned OffensiveReleaseClip(unsigned id)const{
+        if(id<skillReleaseSounds.size()&&skillReleaseSounds[id])return skillReleaseSounds[id];
+        const auto* rule=m2::net::OffensiveSkillRule(id);
+        return rule&&rule->delivery==m2::net::OffensiveDelivery::SelectedHit?8u:0u;
+    }
+
+    void PlayOffensiveReleaseSound(unsigned id){
+        if(const auto clip=OffensiveReleaseClip(id))PlayGameSound(clip);
+    }
+
+    const SkillCues* AnimationSoundCues(unsigned race,const std::string& clip)const{
+        const auto found=animationSounds.find(std::to_string(race)+"/"+clip);
+        return found==animationSounds.end()?nullptr:&found->second;
+    }
+
+    const SkillCues* BuffSoundCues(unsigned race,const m2::net::SelfSkillRule& rule)const{
+        if(rule.id==m2::net::StealthSkillId)return nullptr;
+        return AnimationSoundCues(race,rule.clip?std::string(rule.clip):std::to_string(rule.id));
+    }
+
+    const SkillCues* OffensivePrepCues(unsigned race,unsigned id,unsigned grade)const{
+        // No mahwan.mss exists for the base male animation in the PC packs.
+        if(id==m2::net::DarkOrbSkillId&&race==2&&grade==0)return nullptr;
+        return AnimationSoundCues(race,"prep_"+std::to_string(id));
+    }
+
+    void StartLocalBuffSound(const m2::net::SelfSkillRule& rule){
+        localBuffSound={BuffSoundCues(modelRace,rule),m2::net::GameClient::ActorTimeMs(),0};
+    }
+
+    void StartAnimationSound(const std::string& clip){
+        playingAnimationSounds=AnimationSoundCues(modelRace,clip);
+        soundAnimation=clip;nextAnimationSound=0;soundAnimationStarted=modelSeconds;
+    }
+
+    bool PlayNearbyGameSound(unsigned clip,float gain){
+        m2::android::JavaCall call(activity);
+        if(!call.type)return false;
+        const auto method=call.env->GetMethodID(call.type,"playNearbyGameSound","(IF)V");
+        if(method)call.env->CallVoidMethod(activity->clazz,method,static_cast<jint>(clip),static_cast<jfloat>(gain));
+        return call.Result("playNearbyGameSound","M2Audio")&&method;
+    }
+
+    struct RemoteClassSoundEvent {
+        unsigned skill;
+        std::uint32_t startedMs;
+        bool released;
+        std::int32_t x,y;
+    };
+    static std::optional<RemoteClassSoundEvent> RemoteClassSound(const m2::net::GameActor& actor,std::uint32_t now){
+        if(!m2::net::IsPlayerActor(actor)||actor.dead||actor.stunned)return std::nullopt;
+        const auto& projectile=actor.classProjectile;
+        if(projectile.skill){
+            if(projectile.launched){
+                if(std::uint32_t(now-projectile.launchedMs)>150)return std::nullopt;
+                return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,true,projectile.x,projectile.y};
+            }
+            const auto* rule=m2::net::OffensiveSkillRule(projectile.skill);
+            if(!rule||std::uint32_t(now-projectile.startedMs)>=RemoteReleaseMs(*rule,projectile.grade))return std::nullopt;
+            return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,false,projectile.x,projectile.y};
+        }
+        const auto& melee=actor.meleeSkill;
+        if(!melee.skill)return std::nullopt;
+        const auto* rule=m2::net::OffensiveSkillRule(melee.skill);
+        if(!rule||rule->delivery!=m2::net::OffensiveDelivery::SelectedHit)return std::nullopt;
+        const auto impact=RemoteReleaseMs(*rule);
+        const auto age=std::uint32_t(now-melee.startedMs);
+        if(age>impact+150)return std::nullopt;
+        return RemoteClassSoundEvent{rule->id,melee.startedMs,age>=impact,melee.x,melee.y};
+    }
+
+    RemoteSkillSound& RemoteSoundCursor(std::uint32_t vid,std::uint32_t generation,std::uint32_t startedMs,
+                                        unsigned skill,std::uint32_t serial=0){
+        auto& sound=remoteSkillSounds[vid];
+        if(sound.generation!=generation||sound.startedMs!=startedMs||sound.serial!=serial||sound.skill!=skill)
+            sound={generation,startedMs,serial,skill,0};
+        return sound;
+    }
+
+    template<typename Play>
+    void UpdateRemoteWarriorSound(std::uint32_t vid,const m2::net::GameActor& actor,const RemoteWarriorCast& cast,Play play){
+        const auto& rule=*cast.rule;
+        auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,rule.id,cast.serial);
+        const SkillCues* cues=nullptr;
+        unsigned bank=0;
+        if(rule.id==m2::net::SwordShotSkillId){
+            const auto shot=swordShotAssets.find(actor.race);
+            if(shot!=swordShotAssets.end())cues=&shot->second.cues;
+            bank=4;
+        }else if(rule.id==m2::net::StompSkillId){
+            const auto stomp=stompPresentations.find(actor.race);
+            if(stomp!=stompPresentations.end())cues=&stomp->second.cues;
+        }else cues=AnimationSoundCues(actor.race,rule.clip);
+        if(cues)remoteWarriorSoundRequests+=ConsumeSoundCues(*cues,sound.next,cast.elapsed,[&](unsigned clip){
+            return play(bank+clip,cast.x,cast.y);
+        });
+    }
+
+    unsigned OffensiveArrivalClip(unsigned id,unsigned grade=0)const{
+        // Only geomhwangyeok_blow.mse has an impact sound in the PC packs.
+        if(id==m2::net::DarkOrbSkillId&&grade!=0)return 0;
+        return id<skillArrivalSounds.size()?skillArrivalSounds[id]:0u;
+    }
+
+    void UpdateLocalClassArrivalSound(std::uint32_t now){
+        for(auto& shot:localClassSkillFlights){
+            if(!shot.motion.Impacted()||shot.arrivalSoundPlayed)continue;
+            shot.arrivalSoundPlayed=true;
+            if(const auto clip=OffensiveArrivalClip(shot.skill,shot.grade);clip&&!game.Combat().dead)PlayGameSound(clip);
+        }
+        if(HasOriginalClassFlight(offensiveEffect.id))return;
+        const auto clip=OffensiveArrivalClip(offensiveEffect.id);
+        if(!clip||!offensiveEffect.released||offensiveEffect.arrivalSoundPlayed||game.Combat().dead)return;
+        const auto& flight=offensiveEffect.trail;
+        if(!ClassFlightArriving(now-flight.started,flight.duration))return;
+        offensiveEffect.arrivalSoundPlayed=true;
+        PlayGameSound(clip);
+    }
+
+    template<typename Play>
+    void UpdateRemoteClassArrivalSound(std::uint32_t vid,const m2::net::GameActor& actor,std::uint32_t now,Play play){
+        const auto& cast=actor.classProjectile;
+        if(!cast.launched||actor.dead||actor.stunned||!m2::net::IsPlayerActor(actor))return;
+        const auto clip=OffensiveArrivalClip(cast.skill,cast.grade);
+        if(!clip)return;
+        const auto* original=RemoteOriginalClassFlight(vid,actor);
+        if(HasOriginalClassFlight(cast.skill)){
+            if(!original||!original->motion.Impacted())return;
+        }else if(!ClassFlightArriving(now-cast.launchedMs,ClassFlightMs(cast)))return;
+        auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
+        if(sound.arrived)return;
+        sound.arrived=true;
+        const auto* tracked=RemoteClassFlight(vid,actor);
+        const double x=original?original->motion.Location()[0]:tracked?tracked->target.position[0]:double(cast.targetX);
+        const double y=original?-original->motion.Location()[1]:tracked?-tracked->target.position[1]:double(cast.targetY);
+        if(play(clip,x,y))++remoteClassSoundRequests;
+    }
+
+    void UpdateRemoteSkillSounds(bool inWorld){
+        if(!inWorld||!terrainScene.Ready()){
+            remoteSkillSounds.clear();
+            return;
+        }
+        const auto now=m2::net::GameClient::ActorTimeMs();
+        for(auto it=remoteSkillSounds.begin();it!=remoteSkillSounds.end();){
+            const auto actor=game.Actors().find(it->first);
+            const auto* buff=m2::net::SelfSkill(it->second.skill);
+            const unsigned duration=buff?buff->castMs:2000u;
+            if(actor==game.Actors().end()||actor->second.generation!=it->second.generation||
+               std::uint32_t(now-it->second.startedMs)>duration)
+                it=remoteSkillSounds.erase(it);
+            else ++it;
+        }
+        const double playerX=GlobalX(),playerY=GlobalY();
+        unsigned remaining=4;
+        const auto play=[&](unsigned clip,double x,double y){
+            if(!remaining)return false;
+            constexpr double nearDistance=300.,farDistance=1800.;
+            const auto distance=std::hypot(playerX-x,playerY-y);
+            if(distance>=farDistance)return false;
+            const auto gain=.65f*float(std::min((farDistance-distance)/(farDistance-nearDistance),1.));
+            --remaining;
+            return PlayNearbyGameSound(clip,gain);
+        };
+        for(const auto& [vid,actor]:game.Actors()){
+            UpdateRemoteClassArrivalSound(vid,actor,now,play);
+            if(const auto cast=ActiveRemoteWarriorCast(actor,now)){
+                UpdateRemoteWarriorSound(vid,actor,*cast,play);
+            }else if(const auto* buff=ActiveRemoteBuff(actor,now)){
+                const auto& cast=actor.buffCast;
+                if(const auto* cues=BuffSoundCues(actor.race,*buff)){
+                    auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,buff->id);
+                    const double elapsed=std::uint32_t(now-cast.startedMs)/1000.;
+                    const auto requests=ConsumeSoundCues(*cues,sound.next,elapsed,[&](unsigned clip){
+                        return play(clip,cast.x,cast.y);
+                    });
+                    if(buff->job)remoteClassSoundRequests+=requests;
+                    else remoteWarriorSoundRequests+=requests;
+                }
+            }else if(const auto& cast=actor.meleeSkill;cast.skill==m2::net::FlameStrikeSkillId){
+                const auto age=std::uint32_t(now-cast.startedMs);
+                if(age>=1500u||actor.dead||actor.stunned)continue;
+                if(const auto* cues=AnimationSoundCues(actor.race,"hwayeom")){
+                    auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
+                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,sound.next,age/1000.,[&](unsigned clip){
+                        return play(clip,cast.x,cast.y);
+                    });
+                }
+            }else if(const auto event=RemoteClassSound(actor,now)){
+                auto& sound=RemoteSoundCursor(vid,actor.generation,event->startedMs,event->skill);
+                if(event->released){
+                    if(sound.released)continue;
+                    sound.released=true;
+                    if(const auto clip=OffensiveReleaseClip(event->skill);clip&&play(clip,event->x,event->y))
+                        ++remoteClassSoundRequests;
+                }else if(const auto* cues=OffensivePrepCues(actor.race,event->skill,actor.classProjectile.grade)){
+                    const auto age=std::uint32_t(now-event->startedMs);
+                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,sound.next,age/1000.,[&](unsigned clip){
+                        return play(clip,event->x,event->y);
+                    });
+                }
+            }
+        }
+    }
+
+    void UpdateGameAudio(){
+        using m2::net::GameState;
+        const bool inWorld=page==4&&game.GetState()==GameState::World;
+        if(playingAnimationSounds){
+            if(!inWorld||characterView.CurrentAnimation()!=soundAnimation)playingAnimationSounds=nullptr;
+            else PlaySoundCues(*playingAnimationSounds,nextAnimationSound,modelSeconds-soundAnimationStarted);
+        }
+        if(localBuffSound.cues){
+            if(!inWorld||game.Combat().dead||game.Combat().stunned||!game.SkillCastMs()){
+                localBuffSound={};
+            }else{
+                const auto age=std::uint32_t(m2::net::GameClient::ActorTimeMs()-localBuffSound.startedMs);
+                PlaySoundCues(*localBuffSound.cues,localBuffSound.next,age/1000.);
+                if(localBuffSound.next==localBuffSound.cues->size())localBuffSound={};
+            }
+        }
+        if(inWorld&&terrainScene.Ready())UpdateLocalClassArrivalSound(m2::net::GameClient::ActorTimeMs());
+        UpdateRemoteSkillSounds(inWorld);
+        if(page==4&&!inWorld&&musicInWorld&&game.WorldTransfer().pending)return;
+        const std::string track=inWorld?game.World().music:page==2?"login_window.mp3":(page==3||page==4)?"characterselect.mp3":"";
+        const float level=inWorld?game.World().musicVolume:.5f;
+        if(track==musicTrack&&level==musicLevel&&inWorld==musicInWorld)return;
+        m2::android::JavaCall call(activity);
+        if(!call.type)return;
+        const auto method=call.env->GetMethodID(call.type,"setGameMusic","(Ljava/lang/String;FZ)V");
+        if(method){
+            jstring name=call.env->NewStringUTF(track.c_str());
+            if(name){
+                call.env->CallVoidMethod(activity->clazz,method,name,static_cast<jfloat>(level),static_cast<jboolean>(inWorld));
+                call.env->DeleteLocalRef(name);
+            }
+        }
+        if(call.Result("setGameMusic","M2Audio")&&method){musicTrack=track;musicLevel=level;musicInWorld=inWorld;}
+    }

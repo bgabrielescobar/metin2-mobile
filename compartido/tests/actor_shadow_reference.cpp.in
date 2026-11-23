@@ -1,0 +1,26 @@
+#define NOMINMAX
+#include <m2/world/ActorShadow.h>
+#include <d3dx9math.h>
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <vector>
+
+// Copied by CMake directly from CTerrainImpl::GetShadowMapColor, not retyped.
+DWORD NativeColor(WORD w){
+@M2_NATIVE_ACTOR_COLOR@
+}
+int main(){
+    using namespace m2::world;
+    std::vector<unsigned char> bytes(ActorShadowMapBytes);float maximum=0;
+    for(unsigned word=0;word<65536;++word){
+        bytes[0]=word&255;bytes[1]=word>>8;
+        const DWORD packed=NativeColor(WORD(word));const D3DXCOLOR material(packed);
+        if(ActorShadowColor(bytes.data(),bytes.size(),0,0)!=packed)return 1;
+        const auto tint=ActorShadowTint(bytes.data(),bytes.size(),0,0);
+        const float expected[]={material.r,material.g,material.b};
+        for(unsigned c=0;c<3;++c){const float delta=std::abs(tint[c]-expected[c]);maximum=std::max(maximum,delta);if(delta>0.000001f)return 2;}
+    }
+    std::cout<<"PASS native terrain RGB555 and D3DXCOLOR ARGB: words=65536 values=196608 max_error="<<maximum<<"\n";
+    return 0;
+}

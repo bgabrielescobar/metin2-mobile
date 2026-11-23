@@ -1,0 +1,42 @@
+#pragma once
+#include <m2/model/ModelData.h>
+#include <map>
+
+namespace m2::model {
+struct AnimationClip {
+    std::uint32_t frames=0;
+    float fps=0,duration=0;
+    std::size_t poseBytes=0;
+    bool repeatsFirstFrame=false;
+};
+
+// CPU contract for clips that share one mesh, UV stream and material table.
+// Pose data stays with the renderer; this class retains only geometry identity
+// and timing. Failed additions/selections preserve the current animation.
+class AnimationSet {
+public:
+    explicit AnimationSet(std::size_t poseBudget=DefaultModelByteLimit);
+    bool Reset(const ModelData& idle,std::string& error);
+    bool Add(const std::string& name,const ModelData&,std::string& error);
+    // seconds is the same monotonic clock passed to Sample. Selecting the
+    // current clip is idempotent and does not restart its playback.
+    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true);
+    bool Sample(double seconds,FrameSample& output)const;
+    const AnimationClip* CurrentClip()const;
+    const std::string& Previous()const{return previous_;}
+    bool SampleTransition(double seconds,FrameSample& previous,float& weight)const;
+    const std::string& Current()const{return current_;}
+    std::size_t Count()const{return clips_.size();}
+    std::size_t PoseBytes()const{return poseBytes_;}
+    std::uint32_t Changes()const{return changes_;}
+private:
+    std::size_t budget_,poseBytes_=0;
+    ModelData geometry_;
+    std::map<std::string,AnimationClip> clips_;
+    std::string current_,previous_;
+    FrameSample previousFrame_;
+    double started_=0,blendSeconds_=0;
+    bool loop_=true;
+    std::uint32_t changes_=0;
+};
+}

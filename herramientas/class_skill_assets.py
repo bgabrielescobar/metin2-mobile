@@ -1,0 +1,161 @@
+"""Convert Ninja, Sura and Shaman cast poses from the local PC client."""
+import json
+import shutil
+import struct
+import subprocess
+
+from weapon_assets import PROJECT, GAME, RACES, attachment_bones, block, prop, canonical, disk_path, sha
+from export_models import motion_properties
+
+MASTER_SUFFIXES = ('_2', '_3', '_4')
+SURA = {
+    'swaeryeong': ('swaeryeong', ''),
+    'gwigeom': ('gwigeom', ''),
+    'jumagap': ('jumagap', ''),
+    'maryeong': ('maryeong', ''),
+    'hwayeom': ('hwayeom', ''),
+    'muyeong': ('muyeong', ''),
+    'heuksin': ('jumagap', ''),
+    'tusok': ('maryeong', ''),
+    'mahwan': ('geomhwan', ''),
+    'dark_summon': ('dark_summon', ''),
+}
+NINJA = {clip: (clip, '') for clip in ('amseup', 'hwajo', 'eunhyeong', 'gyeonggong')}
+SHAMAN = {
+    'bipabu': ('shoot', ''),
+    'noejeon': ('shoot', ''),
+    'hosin': ('target', '_target'),
+    'kwaesok': ('target', '_target'),
+    'boho': ('me', '_target'),
+    'gicheon': ('target', '_target'),
+    'jeungryeok': ('me', '_target'),
+    'jeongeop': ('target', '_target'),
+}
+SURA_CATALOG = {2: SURA, 6: SURA}
+OTHER_CATALOG = {1: NINJA, 3: SHAMAN, 5: NINJA, 7: SHAMAN}
+SURA_EXTRA_ICONS = ('invocar_01.tga','aura_01.tga')
+
+
+def paths(catalog):
+    files=[f'race{race}/{clip}.{ext}' for race, skills in catalog.items()
+           for clip in {name for name, _ in skills.values()} for ext in ('m2bones', 'm2attach')]
+    if catalog==SURA_CATALOG:
+        files.extend(SURA_EXTRA_ICONS)
+    return sorted(files)
+
+
+def package_catalog(archive, folder, catalog):
+    root = PROJECT / 'dependencias' / folder
+    manifest = root / 'manifest.json'
+    data = json.loads(manifest.read_bytes())
+    if data['format'] != f'm2{folder}-v1' or set(data['files']) != set(paths(catalog)):
+        raise ValueError(f'Invalid animation catalog: {folder}')
+    for name, expected in data['files'].items():
+        asset = root / name
+        if asset.is_symlink() or not asset.resolve().is_relative_to(root.resolve()) or sha(asset) != expected:
+            raise ValueError(f'Changed animation asset: {name}')
+        archive.write(asset, f'assets/{folder}/{name}')
+    archive.write(manifest, f'assets/{folder}/manifest.json')
+    return dict(files=len(data['files']), manifest_sha256=sha(manifest))
+
+
+def package_sura_skills(archive):
+    return package_catalog(archive, 'sura-skills', SURA_CATALOG)
+
+
+def package_ninja_shaman_skills(archive):
+    return package_catalog(archive, 'ninja-shaman-skills', OTHER_CATALOG)
+
+
+def pc_asset(virtual_path):
+    patch = GAME / 'client/assets/metin2_patch_etc' / virtual_path
+    return patch if patch.is_file() else disk_path(virtual_path)
+
+
+def write_track(source, target, duration):
+    data = bytearray(source.read_bytes())
+    frames, transforms, _, sampled_duration = struct.unpack_from('<IIff', data, 12)
+    if abs(sampled_duration - duration) > .00001:
+        # The PC motion script can end before the GR2. Keep the registered
+        # segment only when its end is already a sampled frame.
+        end_frame = round(duration * (frames - 1) / sampled_duration)
+        end_time = end_frame * sampled_duration / (frames - 1)
+        if not 1 <= end_frame < frames - 1 or abs(end_time - duration) > .00001:
+            raise ValueError(f'Motion script clock disagrees with exported frames: {source.name}')
+        struct.pack_into('<I', data, 12, end_frame + 1)
+        struct.pack_into('<f', data, 24, duration)
+        del data[32 + (end_frame + 1) * transforms * 64:]
+    target.write_bytes(data)
+
+
+def generate(folder, catalog):
+    root = PROJECT / 'dependencias' / folder
+    work = PROJECT / 'build' / (folder + '-conversion')
+    work.mkdir(parents=True, exist_ok=True)
+    skin = PROJECT / 'build/skin-export17/Release/m2_skin_export.exe'
+    weapon = PROJECT / 'build/weapon-export15/Release/m2_weapon_export.exe'
+    sample = GAME / 'client/assets/item/ymir work/item/weapon/00010.gr2'
+    registration = GAME / 'client/assets/root/playersettingmodule.py'
+    hands = attachment_bones(registration.read_text(encoding='utf-8-sig'))
+    sources = {sample, registration}
+    for race, skills in catalog.items():
+        script, pack, job = RACES[race]
+        base = f'ymir work/{pack}/{job}'
+        msm = GAME / 'client/assets/root/msm' / (script + '.msm')
+        text = msm.read_text(encoding='utf-8-sig')
+        body = disk_path(canonical(prop(block(text, 'ShapeData00'), 'Model', prop(text, 'BaseModelFileName')), base))
+        hair = disk_path(canonical(prop(block(text, 'HairData00'), 'Model'), base))
+        sources.update((msm, body, hair))
+        tracks = {}
+        for skill, (clip, base_suffix) in skills.items():
+            variants = set()
+            for suffix in (('',) if skill=='dark_summon' else (base_suffix, *MASTER_SUFFIXES)):
+                location=f'{base}/skill/{skill}{suffix}.msa'
+                shared=skill=='dark_summon'
+                msa=GAME/'client/assets/root'/location if shared else pc_asset(location)
+                motion_script = msa.read_text(encoding='utf-8-sig')
+                location=canonical(prop(motion_script, 'MotionFileName'), base)
+                motion=GAME/'client/assets/root'/location if shared else pc_asset(location)
+                if shared:
+                    from pulse_effect_assets import expect, vector
+                    if '+22, "dark_summon.msa")' not in registration.read_text(encoding='utf-8-sig'):
+                        raise ValueError('Dark Summon motion registration changed')
+                    expect(motion_script,dict(MotionDuration=2.2,MotionEventDataCount=2))
+                    for i,event_time in enumerate((.7,1.45)):
+                        event=block(motion_script,f'Event0{i}')
+                        expect(event,dict(MotionEventType=1,StartingTime=event_time,IndependentFlag=0,
+                                          AttachingEnable=0,FollowingEnable=0))
+                        if canonical(prop(event,'EffectFileName'))!='ymir work/pc/sura/effect/jumagap.mse' or any(vector(event,'EffectPosition')):
+                            raise ValueError('Dark Summon original cast effect changed')
+                duration = motion_properties(motion_script)['msa_duration']
+                variants.add((motion, duration))
+                sources.update((msa, motion))
+            if len(variants) != 1:
+                raise ValueError(f'Skill has distinct grade motions: {race}/{skill}')
+            track, = variants
+            if tracks.setdefault(clip, track) != track:
+                raise ValueError(f'Skills disagree on shared motion: {race}/{skill}')
+        out = root / f'race{race}'
+        out.mkdir(parents=True, exist_ok=True)
+        attachments = [token for bone in hands[job] for token in ('--attach', sample, bone)]
+        for clip, (motion, duration) in tracks.items():
+            body_out = work / f'race{race}_{clip}.m2model'
+            hand_out = work / f'hand{race}_{clip}.m2model'
+            subprocess.run([skin, body_out, body, motion, hair], check=True, timeout=60)
+            subprocess.run([weapon, hand_out, body, motion, *attachments],
+                           check=True, timeout=60)
+            write_track(body_out.with_suffix('.m2bones'), out / f'{clip}.m2bones', duration)
+            write_track(hand_out.with_suffix('.m2attach'), out / f'{clip}.m2attach', duration)
+    if catalog==SURA_CATALOG:
+        for name in SURA_EXTRA_ICONS:
+            image=GAME/'client/assets/root/ymir work/ui/skill/sura'/name
+            sources.update((image,image.with_suffix('.sub')))
+            shutil.copyfile(image,root/name)
+    data = dict(format=f'm2{folder}-v1', sources={p.relative_to(GAME).as_posix(): sha(p) for p in sorted(sources)},
+                files={name: sha(root / name) for name in paths(catalog)})
+    (root / 'manifest.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    generate('sura-skills', SURA_CATALOG)
+    generate('ninja-shaman-skills', OTHER_CATALOG)

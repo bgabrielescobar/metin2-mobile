@@ -1,0 +1,17 @@
+/build/
+/entregas/
+/.local/
+/respaldo-*/
+/verificacion/
+/dependencias/
+.env
+.env.*
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+__pycache__/
+*.pyc

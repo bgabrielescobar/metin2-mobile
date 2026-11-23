@@ -1,0 +1,336 @@
+#include "CharacterView.h"
+#include "DynamicShadowView.h"
+#include <m2/assets/TextureDecoder.h>
+#include <m2/model/AnimationSet.h>
+#include <m2/model/AttachmentPose.h>
+#include "FogShader.h"
+#include "EnvironmentLightShader.h"
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <map>
+#include <utility>
+
+namespace {
+void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisable(state);}
+// The surrounding d3dlite renderer caches state. Restore every state directly
+// touched here, including the entry VAO's EBO and the active texture unit.
+struct State {
+    GLint program=0,vao=0,array=0,element=0,active=0,texture=0,sampler=0;
+    GLint viewport[4]{},scissor[4]{},depthFunction=0,cullMode=0,frontFace=0,unpack=0;
+    GLint srcRGB=0,dstRGB=0,srcAlpha=0,dstAlpha=0,equationRGB=0,equationAlpha=0;
+    GLboolean depth=0,blend=0,cull=0,scissorTest=0,stencil=0,discard=0,offset=0,depthMask=0,colorMask[4]{};
+    GLfloat depthRange[2]{};
+    State(){
+        glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array);glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&element);
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
+        glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SCISSOR_BOX,scissor);
+        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);glGetIntegerv(GL_CULL_FACE_MODE,&cullMode);glGetIntegerv(GL_FRONT_FACE,&frontFace);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpack);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+        glGetFloatv(GL_DEPTH_RANGE,depthRange);
+        glGetIntegerv(GL_BLEND_SRC_RGB,&srcRGB);glGetIntegerv(GL_BLEND_DST_RGB,&dstRGB);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcAlpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&dstAlpha);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB,&equationRGB);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&equationAlpha);
+        depth=glIsEnabled(GL_DEPTH_TEST);blend=glIsEnabled(GL_BLEND);cull=glIsEnabled(GL_CULL_FACE);scissorTest=glIsEnabled(GL_SCISSOR_TEST);
+        stencil=glIsEnabled(GL_STENCIL_TEST);discard=glIsEnabled(GL_RASTERIZER_DISCARD);offset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    }
+    ~State(){
+        glUseProgram(program);glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,array);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,element);
+        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,sampler);glActiveTexture(active);
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
+        glDepthFunc(depthFunction);glDepthMask(depthMask);glDepthRangef(depthRange[0],depthRange[1]);
+        glCullFace(cullMode);glFrontFace(frontFace);glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);glPixelStorei(GL_UNPACK_ALIGNMENT,unpack);
+        glBlendFuncSeparate(srcRGB,dstRGB,srcAlpha,dstAlpha);glBlendEquationSeparate(equationRGB,equationAlpha);
+        Enabled(GL_DEPTH_TEST,depth);Enabled(GL_BLEND,blend);Enabled(GL_CULL_FACE,cull);Enabled(GL_SCISSOR_TEST,scissorTest);
+        Enabled(GL_STENCIL_TEST,stencil);Enabled(GL_RASTERIZER_DISCARD,discard);Enabled(GL_POLYGON_OFFSET_FILL,offset);
+    }
+};
+GLuint Shader(GLenum type,const char* source,std::string& error){
+    const auto shader=glCreateShader(type);if(!shader){error="No se pudo reservar el shader del personaje.";return 0;}
+    glShaderSource(shader,1,&source,nullptr);glCompileShader(shader);GLint okay=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&okay);
+    if(!okay){std::array<char,1024> log{};glGetShaderInfoLog(shader,log.size(),nullptr,log.data());error="Shader del personaje: "+std::string(log.data());glDeleteShader(shader);return 0;}return shader;
+}
+std::array<float,16> ModelMatrix(const std::array<float,3>& position,float angle){
+    const float radians=angle*3.141592654f/180.f,c=std::cos(radians),s=std::sin(radians);
+    return {c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1};
+}
+}
+struct CharacterView::Impl {
+    struct Material {std::uint32_t first=0,count=0;GLuint texture=0;bool cutout=true;};
+    GLuint program=0,vao=0,uv=0,indices=0;
+    GLint camera=-1,model=-1,blend=-1,previousBlend=-1,previousWeight=-1,diffuse=-1,alphaCutout=-1,tint=-1;
+    std::vector<GLuint> textures;std::vector<Material> materials;
+    std::map<std::string,GLuint> poseBuffers;
+    std::map<std::string,m2::model::AnimationClip> clipTimings;
+    m2::model::AnimationSet animations;CharacterViewStats stats;
+    m2::world::FogEnvironment fog; m2foggl::Uniforms fogUniforms;
+    m2::world::TerrainShadowLight light;m2lightgl::Uniforms lighting;bool lightingReady=false;
+    std::uint32_t previousFrame=std::numeric_limits<std::uint32_t>::max();
+    struct Transition {GLuint buffer=0;m2::model::FrameSample frame{};float weight=0;};
+    Transition GetTransition(double seconds)const;
+    void BindPose(GLuint buffer,const m2::model::FrameSample&,unsigned first,unsigned second,bool normals)const;
+    void BindTransition(const Transition&,GLint alpha,GLint weight,bool normals)const;
+    void UnbindTransition(const Transition&,bool normals)const;
+    bool DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
+                    const std::array<float,3>& position,float headingDegrees,
+                    const m2::model::FrameSample&,int width,int height,const std::array<float,16>* attachment,
+                    const std::array<float,3>& tint,const Transition&);
+    bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&);
+    void UpdateStats(){
+        stats.motion=animations.Current();stats.motionChanges=animations.Changes();
+        stats.animations=static_cast<std::uint32_t>(animations.Count());stats.poseBytes=animations.PoseBytes();
+        if(const auto* clip=animations.CurrentClip()){stats.frames=clip->frames;stats.duration=clip->duration;}
+    }
+    void Destroy(){
+        if(eglGetCurrentContext()!=EGL_NO_CONTEXT){
+            if(!textures.empty())glDeleteTextures(static_cast<GLsizei>(textures.size()),textures.data());
+            if(indices)glDeleteBuffers(1,&indices);if(uv)glDeleteBuffers(1,&uv);
+            for(const auto& clip:poseBuffers)if(clip.second)glDeleteBuffers(1,&clip.second);
+            if(vao)glDeleteVertexArrays(1,&vao);if(program)glDeleteProgram(program);
+        }
+        program=vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();clipTimings.clear();animations=m2::model::AnimationSet{};
+        stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;
+    }
+};
+CharacterView::CharacterView():impl_(new Impl){}
+void CharacterView::Swap(CharacterView& other){impl_.swap(other.impl_);}
+CharacterView::~CharacterView(){impl_->Destroy();}
+bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& read,std::string& error,const std::vector<bool>& alphaCutouts){
+    auto& a=*impl_;a.Destroy();error.clear();
+    if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
+    m2::model::AnimationSet animations;if(!animations.Reset(data,error))return false;
+    State state;
+    const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+m2lightgl::Vertex+R"(
+layout(location=0) in vec3 positionA;
+layout(location=1) in vec3 normalA;
+layout(location=2) in vec2 uv;
+layout(location=3) in vec3 positionB;
+layout(location=4) in vec3 normalB;
+layout(location=5) in vec3 previousA;
+layout(location=6) in vec3 previousNormalA;
+layout(location=7) in vec3 previousB;
+layout(location=8) in vec3 previousNormalB;
+uniform mat4 camera;
+uniform mat4 model;
+uniform float frameBlend,previousBlend,previousWeight;
+out vec2 textureUV;
+out vec3 light;
+void main(){
+    vec3 p=mix(positionA,positionB,frameBlend);
+    vec3 n=mix(normalA,normalB,frameBlend);
+    if(previousWeight>0.0){
+        p=mix(p,mix(previousA,previousB,previousBlend),previousWeight);
+        n=mix(n,mix(previousNormalA,previousNormalB,previousBlend),previousWeight);
+    }
+    n=normalize(mat3(model)*n);
+    light=OriginalDirectionalLight(n);
+    textureUV=uv;gl_Position=camera*model*vec4(p,1.0);fogVisibility=FogVisibility(gl_Position.w);
+}
+)";
+    const std::string fragment=std::string("#version 300 es\nprecision highp float;\n")+m2foggl::Fragment+R"(
+uniform sampler2D diffuse;
+uniform int alphaCutout;
+uniform vec3 tint;
+in vec2 textureUV;
+in vec3 light;
+out vec4 color;
+void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0.3)discard;color=vec4(ApplyFog(texel.rgb*light*tint),alphaCutout!=0?texel.a:1.0);}
+)";
+    const auto vs=Shader(GL_VERTEX_SHADER,vertex.c_str(),error);if(!vs)return false;
+    const auto fs=Shader(GL_FRAGMENT_SHADER,fragment.c_str(),error);if(!fs){glDeleteShader(vs);return false;}
+    a.program=glCreateProgram();glAttachShader(a.program,vs);glAttachShader(a.program,fs);glLinkProgram(a.program);glDeleteShader(vs);glDeleteShader(fs);
+    GLint okay=0;glGetProgramiv(a.program,GL_LINK_STATUS,&okay);if(!okay){error="No se pudo enlazar el shader del personaje.";a.Destroy();return false;}
+    a.camera=glGetUniformLocation(a.program,"camera");a.model=glGetUniformLocation(a.program,"model");a.blend=glGetUniformLocation(a.program,"frameBlend");a.diffuse=glGetUniformLocation(a.program,"diffuse");
+    a.previousBlend=glGetUniformLocation(a.program,"previousBlend");a.previousWeight=glGetUniformLocation(a.program,"previousWeight");
+    a.alphaCutout=glGetUniformLocation(a.program,"alphaCutout");a.tint=glGetUniformLocation(a.program,"tint");a.fogUniforms.Find(a.program);a.lighting.Find(a.program);
+    glGenVertexArrays(1,&a.vao);glBindVertexArray(a.vao);
+    glGenBuffers(1,&a.uv);glBindBuffer(GL_ARRAY_BUFFER,a.uv);glBufferData(GL_ARRAY_BUFFER,data.texCoords.size()*sizeof(m2::model::TexCoord),data.texCoords.data(),GL_STATIC_DRAW);
+    glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(m2::model::TexCoord),nullptr);
+    GLuint poses=0;glGenBuffers(1,&poses);a.poseBuffers.emplace("idle",poses);glBindBuffer(GL_ARRAY_BUFFER,poses);
+    glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
+    for(unsigned attribute:{0u,1u,3u,4u})glEnableVertexAttribArray(attribute);
+    glGenBuffers(1,&a.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint32_t),data.indices.data(),GL_STATIC_DRAW);
+    std::map<std::string,GLuint> cache;
+    constexpr std::size_t TextureBudget=64u*1024u*1024u;
+    std::size_t textureBytes=0;
+    GLint textureLimit=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&textureLimit);
+    for(const auto& material:data.materials){
+        if(material.firstIndex>data.indices.size() || material.indexCount>data.indices.size()-material.firstIndex){error="Material del personaje fuera de límites.";a.Destroy();return false;}
+        auto found=cache.find(material.texture);GLuint texture=0;
+        if(found!=cache.end())texture=found->second;
+        else {
+            m2::assets::DecodedTexture image;
+            if(material.texture.empty()){image.width=image.height=1;image.rgba={255,255,255,255};}
+            else {
+                std::vector<std::uint8_t> bytes;
+                if(!read || !read(material.texture,bytes,error) || !m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,16*1024*1024)){
+                    if(error.empty())error="No se pudo leer la textura original del personaje.";a.Destroy();return false;
+                }
+            }
+            if(textureLimit<=0 || image.width>static_cast<unsigned>(textureLimit) || image.height>static_cast<unsigned>(textureLimit) ||
+               image.rgba.size()>TextureBudget-textureBytes){
+                error="Las texturas del personaje exceden los límites gráficos.";a.Destroy();return false;
+            }
+            textureBytes+=image.rgba.size();
+            glGenTextures(1,&texture);a.textures.push_back(texture);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());cache[material.texture]=texture;
+        }
+        const bool cutout=alphaCutouts.empty()||alphaCutouts[a.materials.size()];
+        a.materials.push_back({material.firstIndex,material.indexCount,texture,cutout});
+    }
+    if(glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del personaje.";a.Destroy();return false;}
+    a.animations=std::move(animations);a.stats.vertices=data.vertexCount;a.stats.indices=static_cast<std::uint32_t>(data.indices.size());
+    a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
+    a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
+    a.clipTimings.emplace("idle",m2::model::AnimationClip{data.frameCount,data.fps,data.duration,data.poses.size()*sizeof(m2::model::PoseVertex)});
+    a.UpdateStats();return true;
+}
+bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelData& data,std::string& error){
+    auto& a=*impl_;error.clear();
+    if(!Ready() || eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay un personaje cargado para añadir animaciones.";return false;}
+    // Validate with a candidate so failed validation or GPU allocation leaves
+    // both the resident collection and current playback unchanged.
+    auto next=a.animations;if(!next.Add(name,data,error))return false;
+    auto buffers=a.poseBuffers;auto timings=a.clipTimings;
+    auto entry=buffers.emplace(name,0);
+    timings.emplace(name,m2::model::AnimationClip{data.frameCount,data.fps,data.duration,data.poses.size()*sizeof(m2::model::PoseVertex)});
+    State state;GLuint poses=0;glGenBuffers(1,&poses);glBindBuffer(GL_ARRAY_BUFFER,poses);
+    glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
+    if(!poses || glGetError()!=GL_NO_ERROR){
+        if(poses)glDeleteBuffers(1,&poses);error="No se pudo cargar la animación en el presupuesto gráfico.";return false;
+    }
+    entry.first->second=poses;a.poseBuffers=std::move(buffers);a.clipTimings=std::move(timings);
+    a.animations=std::move(next);a.UpdateStats();return true;
+}
+bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop){
+    auto& a=*impl_;if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop))return false;
+    if(a.stats.motion!=name){
+        a.previousFrame=std::numeric_limits<std::uint32_t>::max();a.stats.sampledFrame=0;a.stats.interpolation=0;
+    }
+    a.UpdateStats();return true;
+}
+const std::string& CharacterView::CurrentAnimation()const{return impl_->animations.Current();}
+bool CharacterView::SamplePose(double seconds,m2::model::FrameSample& out)const{return Ready()&&impl_->animations.Sample(seconds,out);}
+const std::string& CharacterView::PreviousAnimation()const{return impl_->animations.Previous();}
+bool CharacterView::SampleTransition(double seconds,m2::model::FrameSample& previous,float& weight)const{
+    return Ready()&&impl_->animations.SampleTransition(seconds,previous,weight);
+}
+CharacterView::Impl::Transition CharacterView::Impl::GetTransition(double seconds)const{
+    Transition transition;
+    if(animations.SampleTransition(seconds,transition.frame,transition.weight))
+        transition.buffer=poseBuffers.at(animations.Previous());
+    return transition;
+}
+void CharacterView::Impl::BindPose(GLuint buffer,const m2::model::FrameSample& sample,unsigned first,unsigned second,bool normals)const{
+    const auto stride=sizeof(m2::model::PoseVertex);
+    const auto a=std::size_t(sample.first)*stats.vertices*stride,b=std::size_t(sample.second)*stats.vertices*stride;
+    glBindBuffer(GL_ARRAY_BUFFER,buffer);
+    glVertexAttribPointer(first,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(a));
+    glVertexAttribPointer(second,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(b));
+    if(normals){
+        glVertexAttribPointer(first+1,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(a+12));
+        glVertexAttribPointer(second+1,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(b+12));
+    }
+}
+void CharacterView::Impl::BindTransition(const Transition& transition,GLint alpha,GLint weight,bool normals)const{
+    glUniform1f(weight,transition.buffer?transition.weight:0.f);
+    if(!transition.buffer)return;
+    glUniform1f(alpha,transition.frame.alpha);
+    glEnableVertexAttribArray(5);glEnableVertexAttribArray(7);
+    if(normals){glEnableVertexAttribArray(6);glEnableVertexAttribArray(8);}
+    BindPose(transition.buffer,transition.frame,5,7,normals);
+}
+void CharacterView::Impl::UnbindTransition(const Transition& transition,bool normals)const{
+    if(!transition.buffer)return;
+    glDisableVertexAttribArray(5);glDisableVertexAttribArray(7);
+    if(normals){glDisableVertexAttribArray(6);glDisableVertexAttribArray(8);}
+}
+bool CharacterView::DrawAttached(const std::array<float,16>& camera,const std::array<float,3>& position,float heading,
+                                 const std::array<float,16>& local,int width,int height,const std::array<float,3>& tint){
+    if(!Ready()||!std::all_of(local.begin(),local.end(),[](float v){return std::isfinite(v);}))return false;
+    return impl_->DrawSample("idle",camera,position,heading,{0,0,0},width,height,&local,tint,{});
+}
+void CharacterView::Draw(const std::array<float,16>& worldToClip,const std::array<float,3>& position,
+                         float headingDegrees,double seconds,int width,int height,const std::array<float,3>& tint,
+                         const std::array<float,16>* local){
+    auto& a=*impl_;if(!Ready())return;
+    m2::model::FrameSample sample;if(!a.animations.Sample(seconds,sample))return;
+    a.DrawSample(a.animations.Current(),worldToClip,position,headingDegrees,sample,width,height,local,tint,a.GetTransition(seconds));
+}
+bool CharacterView::HasAnimation(const std::string& name)const{
+    const auto found=impl_->poseBuffers.find(name);return Ready()&&found!=impl_->poseBuffers.end()&&found->second&&impl_->clipTimings.find(name)!=impl_->clipTimings.end();
+}
+bool CharacterView::DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,
+                                  const std::array<float,3>& position,float headingDegrees,
+                                  double seconds,int width,int height,bool loop,const std::array<float,3>& tint,
+                                  const std::array<float,16>* local){
+    if(!HasAnimation(name)||!std::isfinite(seconds)||seconds<0)return false;
+    const auto& clip=impl_->clipTimings.at(name);
+    if(!loop)seconds=std::min(seconds,std::max(0.,double(clip.duration)-.00001));
+    m2::model::ModelData timing;timing.frameCount=clip.frames;timing.fps=clip.fps;timing.duration=clip.duration;
+    m2::model::FrameSample sample;if(!m2::model::SampleFrames(timing,seconds,sample))return false;
+    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,{});
+}
+bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
+                                    const std::array<float,3>& position,float headingDegrees,
+                                    const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,const std::array<float,3>& tint,const Transition& transition){
+    auto& a=*this;if(eglGetCurrentContext()==EGL_NO_CONTEXT || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
+        !std::all_of(worldToClip.begin(),worldToClip.end(),[](float value){return std::isfinite(value);}) ||
+        !std::all_of(position.begin(),position.end(),[](float value){return std::isfinite(value);}) ||
+        !std::all_of(tint.begin(),tint.end(),[](float value){return std::isfinite(value)&&value>=0&&value<=1;}))return false;
+    const auto clip=a.poseBuffers.find(name);if(clip==a.poseBuffers.end() || !clip->second)return false;
+    State state;
+    glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glUseProgram(a.program);a.fogUniforms.Bind(a.fog);a.lighting.Bind(a.light);glUniformMatrix4fv(a.camera,1,GL_FALSE,worldToClip.data());auto model=ModelMatrix(position,headingDegrees);
+    if(attachment)model=m2::model::ComposeAttachment(model,*attachment);glUniformMatrix4fv(a.model,1,GL_FALSE,model.data());
+    glUniform1f(a.blend,sample.alpha);glUniform1i(a.diffuse,0);glUniform3fv(a.tint,1,tint.data());glBindVertexArray(a.vao);
+    a.BindPose(clip->second,sample,0,3,true);
+    a.BindTransition(transition,a.previousBlend,a.previousWeight,true);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    for(const auto& material:a.materials){glUniform1i(a.alphaCutout,material.cutout?1:0);glBindTexture(GL_TEXTURE_2D,material.texture);glDrawElements(GL_TRIANGLES,material.count,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(material.first)*4));}
+    a.UnbindTransition(transition,true);
+    ++a.stats.draws;++a.stats.lightingDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;if(a.previousFrame!=sample.first){++a.stats.frameChanges;a.previousFrame=sample.first;}
+    a.stats.sampledFrame=sample.first;a.stats.interpolation=sample.alpha;
+    return true;
+}
+void CharacterView::SetFog(const m2::world::FogEnvironment& f){if(m2::world::ValidFog(f))impl_->fog=f;}
+bool CharacterView::SetLighting(const m2::world::TerrainShadowLight& light){if(!m2::world::ValidTerrainShadow(light))return false;impl_->light=light;impl_->lightingReady=true;return true;}
+void CharacterView::Destroy(){impl_->Destroy();impl_->fog={};}
+bool CharacterView::Ready()const{
+    const auto& a=*impl_;const auto clip=a.poseBuffers.find(a.animations.Current());
+    return a.program && a.vao && a.uv && a.indices && !a.materials.empty() && clip!=a.poseBuffers.end() && clip->second;
+}
+const CharacterViewStats& CharacterView::Stats()const{return impl_->stats;}
+bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const m2::model::FrameSample& sample,const std::array<float,16>* attachment,const Transition& transition){
+    auto& a=*this;const auto buffer=a.poseBuffers.find(name);
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT||!pass.program||buffer==a.poseBuffers.end()||!std::isfinite(heading)||!std::all_of(position.begin(),position.end(),[](float f){return std::isfinite(f);}))return false;
+    State state;glUseProgram(pass.program);glUniformMatrix4fv(pass.camera,1,GL_FALSE,pass.projection.clip.data());auto matrix=ModelMatrix(position,heading);if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());glUniform1f(pass.blend,sample.alpha);glUniform3fv(pass.color,1,pass.config.color.data());
+    glBindVertexArray(a.vao);a.BindPose(buffer->second,sample,0,3,false);
+    a.BindTransition(transition,pass.previousBlend,pass.previousWeight,false);
+    glDrawElements(GL_TRIANGLES,a.stats.indices,GL_UNSIGNED_INT,nullptr);
+    a.UnbindTransition(transition,false);glUniform1f(pass.previousWeight,0.f);
+    if(glGetError()!=GL_NO_ERROR)return false;++a.stats.shadowDraws;a.stats.shadowFrame=sample.first;return true;
+}
+bool CharacterView::DrawShadow(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,
+                               const std::array<float,16>* local){
+    m2::model::FrameSample sample;if(!SamplePose(seconds,sample))return false;return impl_->ShadowSample(CurrentAnimation(),pass,position,heading,sample,local,impl_->GetTransition(seconds));
+}
+bool CharacterView::DrawShadowAnimation(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,
+                                        const std::array<float,16>* local){
+    if(!HasAnimation(name)||!std::isfinite(seconds)||seconds<0)return false;const auto& clip=impl_->clipTimings.at(name);if(!loop)seconds=std::min(seconds,std::max(0.,double(clip.duration)-.00001));m2::model::ModelData timing;timing.frameCount=clip.frames;timing.fps=clip.fps;timing.duration=clip.duration;m2::model::FrameSample sample;
+    return m2::model::SampleFrames(timing,seconds,sample)&&impl_->ShadowSample(name,pass,position,heading,sample,local,{});
+}
+bool CharacterView::DrawShadowAttached(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const std::array<float,16>& attachment){
+    if(!Ready()||!std::all_of(attachment.begin(),attachment.end(),[](float f){return std::isfinite(f);}))return false;return impl_->ShadowSample("idle",pass,position,heading,{0,0,0},&attachment,{});
+}

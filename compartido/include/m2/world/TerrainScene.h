@@ -1,0 +1,48 @@
+#pragma once
+#include <m2/world/TerrainNavigation.h>
+#include <cstdint>
+#include <map>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace m2::world {
+// A bounded 3x3 window of original cells. Public positions are positive
+// map-local coordinates (global minus map base), never relative to Center().
+// Cells retain their original cell-local vertices/attributes for reuse.
+class TerrainScene {
+public:
+    using CellKey=std::pair<unsigned,unsigned>;
+    using CellMap=std::map<CellKey,TerrainData>;
+    static constexpr std::size_t MaxCells=9;
+    static constexpr std::size_t MaxCpuBytes=64*1024*1024;
+    // Failed loads/updates preserve the complete prior scene and revision.
+    bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error);
+    // Same-center calls do not read resources. Crossing a cell loads only
+    // missing neighbors and evicts cells outside the new 3x3 window.
+    // Update refuses a different map; Load explicitly starts a new map.
+    bool Update(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error);
+    const TerrainData& Center()const;
+    const CellMap& Cells()const{return cells_;}
+    std::uint64_t Revision()const{return revision_;}
+    bool Ready()const{return !cells_.empty();}
+    void Clear();
+    bool Height(float mapX,float mapY,float& height)const;
+    bool Walkable(float mapX,float mapY)const;
+    // Matrix and result use map-local coordinates; normalized screen origin
+    // is top-left. Selects the nearest visible hit among all loaded cells.
+    bool Pick(const std::array<float,16>& worldToClip,float normalizedX,float normalizedY,TerrainPoint& out)const;
+    // A* across loaded cells, on original 100-unit attributes. No diagonal
+    // corner cut; a blocked initial spawn may exit. Exact goal is preserved.
+    // At most 2048 waypoints; failure clears out and supplies an error.
+    bool Path(TerrainPoint start,TerrainPoint goal,std::vector<TerrainPoint>& out,std::string& error,
+              const std::function<bool(TerrainPoint,TerrainPoint)>& edgeFree={})const;
+private:
+    bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error);
+    const TerrainData* At(float mapX,float mapY,float& localX,float& localY)const;
+    CellMap cells_;
+    CellKey center_{};
+    std::uint64_t revision_=0;
+};
+}

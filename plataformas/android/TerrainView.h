@@ -1,0 +1,50 @@
+#pragma once
+#include <m2/world/MapTerrain.h>
+#include <m2/world/TerrainScene.h>
+#include <array>
+#include <m2/world/FogEnvironment.h>
+#include <m2/world/TerrainShadow.h>
+#include <functional>
+#include <memory>
+#include <string>
+
+struct TerrainViewStats {
+    std::uint32_t cells=0,vertices=0,indices=0;
+    std::uint32_t materialLayers=0;float anisotropy=1;
+    std::uint64_t frames=0,draws=0,fogDraws=0,uploads=0,evictions=0,textureBytes=0,geometryBytes=0,revision=0;
+    std::uint32_t shadowCells=0;
+    std::uint64_t shadowBytes=0,shadowDraws=0;
+    std::uint64_t dynamicShadowDraws=0;
+};
+struct TerrainMaterial {m2::assets::DecodedTexture image;std::array<float,4> uv{};};
+// Original cells share one camera and retain original cell textures.
+class TerrainView {
+public:
+    TerrainView();
+    ~TerrainView();
+    TerrainView(const TerrainView&)=delete;
+    TerrainView& operator=(const TerrainView&)=delete;
+    bool Load(const m2::world::TerrainData&,std::string& error);
+    bool Load(const m2::world::TerrainScene&,std::string& error);
+    bool Sync(const m2::world::TerrainScene&,std::string& error);
+    bool SetMaterials(const std::vector<TerrainMaterial>&,std::string& error);
+    using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
+    bool SetShadows(const m2::world::TerrainScene&,const m2::world::TerrainShadowLight&,const ShadowReader&,std::string&);
+    const TerrainViewStats& Stats()const;
+    void Draw(int width,int height);
+    bool PrepareCamera(int width,int height);
+    void SetDynamicShadow(std::uint32_t texture,const std::array<float,16>&);
+    void SetFog(const m2::world::FogEnvironment&);
+    void Destroy();
+    bool Ready() const;
+    const std::array<float,16>& WorldToClip() const;
+    std::array<float,3> SpawnPosition() const;
+    void SetFocusPosition(const std::array<float,3>&);
+    void SetEyeOffset(const std::array<float,3>&);
+    // Normalized window coordinates, top-left origin, for a 2D marker using
+    // the existing game art. Available after Draw. Does not draw a fake model.
+    bool ProjectSpawn(float& x,float& y) const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};

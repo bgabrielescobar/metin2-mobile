@@ -1,0 +1,426 @@
+#define M2_GAME_FIXTURE_HELPERS_ONLY
+#include "game_client_test.cpp"
+void ExerciseSpin(bool twoHand){
+    actorPermit.store(0);
+    Server server([=](Socket s){Protocol(s,twoHand?Scenario::TwoHandOffensive:Scenario::Offensive);});GameClient client;
+    Check(!client.BeginOffensiveSkill(2,5002,90)&&!client.PulseOffensiveSkill({5002}),"cannot cast before world");
+    Check(SpinMana(1)==56&&SpinCooldown(100)==15000&&SpinCooldown(200)==7500,"current public costs and casting speed");
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"start");Wait(client);Check(client.SelectCharacter(0),"select");Wait(client);Check(client.EnterWorld(),"enter");Wait(client);
+    auto until=[&](const std::function<bool()>& done){auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);while(client.Connected()&&!done()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(done(),"offensive fixture timed out");};
+    auto stage=[&](unsigned n){
+        try{until([&]{return client.PingsAnswered()>=10+n;});}
+        catch(const std::exception&){
+            throw std::runtime_error(std::string(twoHand?"two-hand":"one-hand")+" offensive stage "+std::to_string(n)+
+                ": "+client.Code()+" hits="+std::to_string(client.OffensiveSkill().hitsSent));
+        }
+    };stage(1);
+    Check(!client.UseSelfSkill(2,90)&&!client.UpgradeSelfSkill(2)&&!client.BeginOffensiveSkill(2,5002,90),"offensive is not a self buff and must be learned");
+    Check(client.UpgradeSkill(2),"ordinary point training");actorPermit.store(1);stage(2);
+    Check(client.Skills().levels[2].level==1&&client.Skills().trainingConfirmed==1&&client.World().points[28]==3,"server confirms learned skill and point");
+    Check(!client.BeginOffensiveSkill(2,5002,90)&&client.SendTarget(5002),"requires real target acknowledgement");actorPermit.store(2);stage(3);
+    Check(!client.BeginOffensiveSkill(1,5002,90)&&!client.BeginOffensiveSkill(2,5002,std::numeric_limits<float>::quiet_NaN()),"wrong skill and rotation rejected");
+    const auto* weapon=FindInventoryItem(client.Inventory(),{1,274});
+    Check(weapon&&weapon->vnum==(twoHand?3000u:15u),"observed the expected equipped weapon from the server");
+    if(twoHand){
+        const auto& fleeing=client.Actors().at(5002);
+        const auto& incoming=client.Actors().at(7001);
+        Check(fleeing.x>469500&&client.SampleActor(fleeing).x<469500&&
+              incoming.x<469500&&client.SampleActor(incoming).x>469500,"wire destinations differ from sampled hit positions");
+    }
+    Check(client.BeginOffensiveSkill(2,5002,90),"original circular skill queues");auto started=std::chrono::steady_clock::now();
+    Check(!client.SendMove(469400,964200,90)&&!client.SendMeleeAttack(5002)&&!client.UpgradeSkill(2)&&!client.BeginOffensiveSkill(2,5002,90),"casting locks incompatible actions");actorPermit.store(3);stage(4);
+    Check(client.World().points[7]==1000&&!client.OffensiveSkill().manaObserved&&!client.PulseOffensiveSkill({5002})&&client.Target().hpPercent==80,"send cannot invent mana, hits or damage");actorPermit.store(4);stage(5);
+    Check(client.OffensiveSkill().manaObserved&&client.World().points[7]==944&&!client.PulseOffensiveSkill({5002}),"SP debit is separate and impact cannot be early");
+    until([&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=SpinImpact+.008;});
+    Check(!client.PulseOffensiveSkill({9001,5001,7001,7002,99999}),"own character, NPC, outside radius, dead and unknown rejected");
+    std::vector<std::uint32_t> targets{5002,5002};for(unsigned i=0;i<13;++i)targets.push_back(5002+i);
+    Check(client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().hitsQueued==12&&!client.PulseOffensiveSkill(targets),"twelve unique enemies, no repeats across frames");
+    Check(client.Target().hpPercent==80&&!client.OffensiveSkill().damageEvents,"queued impacts are not HP acknowledgements");actorPermit.store(5);stage(6);
+    Check(client.OffensiveSkill().castsSent==1&&client.OffensiveSkill().motionsSent==1&&client.OffensiveSkill().hitsSent==12&&client.OffensiveSkill().positiveDamageEvents==1&&client.OffensiveSkill().lastDamageFlags==1&&client.Target().hpPercent==20&&!client.Combat().attacksSent,"typed skill hits distinct from real damage and basic attacks");
+    client.CancelOffensiveSkill();Check(!client.OffensiveSkill().active&&client.SkillCastMs()>0&&client.SkillCooldownMs(2)>13000&&!client.PulseOffensiveSkill(targets)&&!client.BeginOffensiveSkill(2,5002,90),"cancel retains recovery/cooldown and suppresses future hits");
+    until([&]{return !client.SkillCastMs();});actorPermit.store(6);stage(7);
+    Check(!client.SkillCooldownMs(2)&&client.BeginOffensiveSkill(2,5002,90),"original GC slot cooldown completion allows next cast");actorPermit.store(7);stage(8);
+    const auto late=std::chrono::steady_clock::now()+std::chrono::milliseconds(1250);until([&]{return std::chrono::steady_clock::now()>=late;});
+    Check(!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().windowClosed&&client.OffensiveSkill().hitsQueued==12,"a missed event window cannot send late hits");actorPermit.store(8);stage(9);
+    Check(client.Combat().dead&&!client.OffensiveSkill().active&&!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().hitsQueued==12,"death during windup cannot hit");
+    actorPermit.store(9);client.Poll();client.Cancel();Check(!client.OffensiveSkill().castsQueued&&!client.SkillCooldownMs(2)&&!client.SkillCastMs(),"session reset clears all state");server.Join();
+}
+void ExerciseSpiritPulse(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::SpiritPulse);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"start Pulso fixture");
+    Wait(client);Check(client.SelectCharacter(0),"select Pulso fixture");
+    Wait(client);Check(client.EnterWorld(),"enter Pulso fixture");Wait(client);
+    const auto until=[&](auto predicate){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&!predicate()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(predicate(),"Pulso fixture timed out");
+    };
+    auto stage=[&](unsigned n){
+        try{until([&]{return client.PingsAnswered()>=10+n;});}
+        catch(const std::exception&){throw std::runtime_error("Pulso stage "+std::to_string(n)+": "+client.Code());}
+    };
+    stage(1);
+    const auto* rule=OffensiveSkillRule(PulseSkillId);
+    Check(rule&&OffensiveMana(*rule,1)==66&&client.World().skillGroup==2,"mental doctrine and actual mana formula");
+    Check(!client.UpgradeSkill(2)&&client.UpgradeSkill(PulseSkillId),"use correct doctrine");
+    actorPermit.store(1);stage(2);
+    Check(client.Skills().levels[PulseSkillId].level==1&&client.SendTarget(5002),"train and select Pulso target");
+    actorPermit.store(2);stage(3);
+    Check(client.BeginOffensiveSkill(PulseSkillId,5002,90),"cast Pulso beyond the basic melee range");
+    const auto started=std::chrono::steady_clock::now();
+    actorPermit.store(3);stage(4);
+    Check(!client.PulseOffensiveSkill({5002})&&client.OffensiveSkill().manaObserved,"mana is received and early impact is rejected");
+    until([&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=rule->FirstImpact()+.008;});
+    Check(!client.PulseOffensiveSkill({5010,5011,5012}),"targets behind, off-axis and too close never get hit");
+    const std::vector<std::uint32_t> targets{5002,5003,5004,5005,5006,5007,5010,5011,5012};
+    Check(client.PulseOffensiveSkill(targets)&&!client.PulseOffensiveSkill(targets),"Pulso hits once per target within cap");
+    actorPermit.store(4);stage(5);
+    Check(client.OffensiveSkill().id==PulseSkillId&&client.OffensiveSkill().hitsSent==4&&
+          client.OffensiveSkill().positiveDamageEvents==1&&client.Target().hpPercent==50&&
+          client.SkillCooldownMs(PulseSkillId)>12000&&!client.SkillCooldownMs(SpinSkillId),"real hit result and independent cooldown");
+    actorPermit.store(5);stage(6);
+    Check(!client.SkillCooldownMs(PulseSkillId),"mental slot one resets Pulso cooldown");
+    actorPermit.store(6);client.Cancel();server.Join();
+}
+void ExerciseMentalStrike(){
+    using namespace m2::net;
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::MentalStrike);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"start Golpe fixture");
+    Wait(client);Check(client.SelectCharacter(0),"select Golpe fixture");
+    Wait(client);Check(client.EnterWorld(),"enter Golpe fixture");Wait(client);
+    const auto until=[&](auto predicate){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&!predicate()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(predicate(),"Golpe fixture timed out");
+    };
+    auto stage=[&](unsigned n){until([&]{return client.PingsAnswered()>=10+n;});};
+    stage(1);
+    const auto* rule=OffensiveSkillRule(StrikeSkillId);
+    Check(rule&&rule->maxVictims==8&&OffensiveMana(*rule,1)==67,"Golpe public cast rules");
+    Check(client.UpgradeSkill(StrikeSkillId),"train Golpe in mental doctrine");
+    actorPermit.store(1);stage(2);
+    Check(client.Skills().levels[StrikeSkillId].level==1&&client.SendTarget(5002),"train and select Golpe target");
+    actorPermit.store(2);stage(3);
+    Check(client.BeginOffensiveSkill(StrikeSkillId,5002,90),"cast Golpe at its third forward area");
+    const auto started=std::chrono::steady_clock::now();
+    actorPermit.store(3);stage(4);
+    const std::vector<std::uint32_t> targets{5002,5003,5004,5005,5005,5006,5007};
+    Check(!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().manaObserved,"Golpe rejects early hits after SP debit");
+    const auto waitImpact=[&](double seconds){
+        until([&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=seconds+.004;});
+    };
+    unsigned hits=0;
+    for(const auto& area:rule->areas){
+        waitImpact(area.impact);
+        hits+=hits?1:2;
+        Check(client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().hitsQueued==hits,"Golpe opens each area in sequence");
+    }
+    Check(!client.PulseOffensiveSkill(targets),"Golpe deduplicates overlapping areas and ignores enemies behind or off-axis");
+    actorPermit.store(4);stage(5);
+    Check(client.OffensiveSkill().hitsSent==4&&client.OffensiveSkill().positiveDamageEvents==1&&
+          client.Target().hpPercent==40&&client.SkillCooldownMs(StrikeSkillId)>12000&&
+          !client.SkillCooldownMs(PulseSkillId),"Golpe observes damage and its separate cooldown");
+    waitImpact(rule->LastImpactEnd());
+    Check(!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().windowClosed,"Golpe closes after the third area expires");
+    actorPermit.store(5);client.Cancel();server.Join();
+}
+void ExerciseMentalStomp(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::MentalStomp);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"start Tocón fixture");
+    Wait(client);Check(client.SelectCharacter(0),"select Tocón fixture");
+    Wait(client);Check(client.EnterWorld(),"enter Tocón fixture");Wait(client);
+    const auto until=[&](auto predicate,const char* detail){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&!predicate()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(predicate(),detail);
+    };
+    const auto stage=[&](unsigned n){
+        const auto detail="Tocón stage "+std::to_string(n);
+        until([&]{return client.PingsAnswered()>=10+n;},detail.c_str());
+    };
+    stage(1);
+    const auto* rule=OffensiveSkillRule(StompSkillId);
+    Check(rule&&rule->delivery==OffensiveDelivery::SelfArea&&OffensiveMana(*rule,1)==57,"Tocón cost and server damage");
+    Check(!client.BeginOffensiveSkill(StompSkillId,0,90)&&client.UpgradeSkill(StompSkillId),"learn before casting");
+    actorPermit.store(1);stage(2);
+    Check(!FindInventoryItem(client.Inventory(),{1,274})&&
+          !client.BeginOffensiveSkill(StompSkillId,5002,90)&&client.BeginOffensiveSkill(StompSkillId,0,90),
+          "Tocón uses no target or weapon");
+    actorPermit.store(2);stage(3);
+    client.CancelOffensiveSkill();actorPermit.store(3);
+    until([&]{return !client.SkillCastMs();},"Tocón cancellation recovery");
+    Check(!client.OffensiveSkill().castsSent&&!client.SkillCooldownMs(StompSkillId),"cancelling wind-up spends no mana or cooldown");
+
+    Check(client.BeginOffensiveSkill(StompSkillId,0,90),"start a second wind-up");
+    const auto started=std::chrono::steady_clock::now();
+    until([&]{return std::chrono::steady_clock::now()-started>=std::chrono::milliseconds(300);},"Tocón wind-up");
+    Check(client.OffensiveSkill().motionsSent==2&&!client.OffensiveSkill().castsQueued&&
+          !client.PulseOffensiveSkill({5002})&&client.World().points[7]==1000,"wind-up sends movement only");
+    until([&]{return client.OffensiveSkill().castsSent==1;},"Tocón did not release");
+    const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    Check(seconds+0.004>=StompImpact&&seconds<=rule->LastImpactEnd()+.02,"use released inside the footstrike window");
+    stage(4);
+    Check(client.World().points[7]==943&&client.OffensiveSkill().manaObserved&&
+          !client.PulseOffensiveSkill({5002})&&!client.OffensiveSkill().hitsQueued&&
+          client.SkillCooldownMs(StompSkillId)>24000&&!client.SkillCooldownMs(StrikeSkillId),
+          "server SP, independent cooldown and no typed hits");
+    actorPermit.store(4);client.Cancel();server.Join();
+}
+void ExerciseSuraFlameStrike(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::SuraFlameStrike);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Flame Strike starts");
+    Wait(client);Check(client.SelectCharacter(0),"Flame Strike selects");Wait(client);
+    Check(client.EnterWorld(),"Flame Strike enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Flame Strike server stage");
+    };
+    stage(1);
+    Check(!FindInventoryItem(client.Inventory(),{1,274})&&client.BeginOffensiveSkill(FlameStrikeSkillId,0,90)&&
+          client.OffensiveSkill().castsQueued==1,"Flame Strike sends its untargeted cast immediately without a weapon");
+    actorPermit.store(1);stage(2);
+    Check(client.World().points[7]==133&&client.OffensiveSkill().manaObserved&&
+          !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued,
+          "Flame Strike delegates area damage and mana to the server");
+    actorPermit.store(2);client.Cancel();server.Join();
+}
+void ExerciseMentalSwordShot(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::MentalSwordShot);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"start Golpe de espada fixture");
+    Wait(client);Check(client.SelectCharacter(0),"select Golpe de espada fixture");
+    Wait(client);Check(client.EnterWorld(),"enter Golpe de espada fixture");Wait(client);
+    const auto until=[&](auto predicate,const char* detail){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&!predicate()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(predicate(),detail);
+    };
+    const auto stage=[&](unsigned n){
+        const auto detail="Golpe de espada stage "+std::to_string(n);
+        until([&]{return client.PingsAnswered()>=10+n;},detail.c_str());
+    };
+    stage(1);
+    const auto* rule=OffensiveSkillRule(SwordShotSkillId);
+    Check(!client.Actors().at(6010).classProjectile.launched,"unpaired class aim is ignored");
+    Check(!client.Actors().at(6001).swordCast.aimed,"unpaired fly targeting cannot start a sword shot");
+    Check(rule&&rule->delivery==OffensiveDelivery::Projectile&&OffensiveMana(*rule,1)==46,"original projectile and mana rules");
+    Check(!client.BeginOffensiveSkill(SwordShotSkillId,5002,90)&&client.UpgradeSkill(SwordShotSkillId),"learn before shooting");
+    actorPermit.store(1);stage(2);
+    Check(client.Skills().levels[SwordShotSkillId].level==1&&client.SendTarget(5003),"learn and select far enemy");
+    actorPermit.store(2);stage(3);
+    Check(!client.BeginOffensiveSkill(SwordShotSkillId,5003,90),"target beyond 1200 rejected");
+    const auto retarget=std::chrono::steady_clock::now()+std::chrono::milliseconds(110);
+    until([&]{return std::chrono::steady_clock::now()>=retarget;},"retarget interval");
+    Check(client.SendTarget(5002),"select enemy in range");
+    actorPermit.store(3);stage(4);
+    Check(client.BeginOffensiveSkill(SwordShotSkillId,5002,90),"shoot at an enemy outside melee range");
+    const auto started=std::chrono::steady_clock::now();
+    actorPermit.store(4);stage(5);actorPermit.store(5);
+    Check(client.Actors().at(6001).swordCast.active&&!client.Actors().at(6001).swordCast.aimed&&
+          !client.Actors().at(6002).swordCast.active,"only the remote warrior motion opens a cast window, with a bounded aim");
+    Check(client.OffensiveSkill().manaObserved&&!client.OffensiveSkill().shotsQueued&&
+          !client.PulseOffensiveSkill({5002,5003}),"mana arrives during the wind-up without melee packets");
+    until([&]{return client.OffensiveSkill().shotsSent==1;},"projectile release request");
+    const auto time=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    Check(time+.004>=SwordShotRelease&&time<=rule->LastImpactEnd()+.03,"ship the shot on the original animation cue");
+    stage(6);
+    constexpr unsigned classShots[]{48,76,91,106};
+    for(unsigned i=0;i<4;++i){
+        const auto& shot=client.Actors().at(6010+i).classProjectile;
+        const auto target=i==1?5003u:5002u;
+        Check(shot.skill==classShots[i]&&shot.launched&&shot.x==469900&&shot.targetX==(i==1?470600:470400)&&
+              shot.target==target&&shot.targetGeneration==client.Actors().at(target).generation,
+              "class and aim select the projectile and bind its first target generation");
+    }
+    Check(client.Actors().at(6010).rotation==0&&client.Actors().at(6010).classProjectile.heading==90,
+          "turning after launch does not overwrite the launch heading");
+    Check(!client.Actors().at(6014).classProjectile.launched,"wrong class cannot present a projectile");
+    Check(client.Actors().at(6020).meleeSkill.skill==AmbushSkillId&&
+          client.Actors().at(6021).meleeSkill.skill==FingerStrikeSkillId&&client.Actors().at(6021).meleeSkill.grade==3&&
+          !client.Actors().at(6022).meleeSkill.skill&&!client.Actors().at(6020).classProjectile.launched,
+          "selected melee presentations require the right class, survive WAIT and ignore fly targets");
+    constexpr unsigned warriorSkills[]{SpinSkillId,PulseSkillId,StrikeSkillId,StompSkillId};
+    for(unsigned i=0;i<4;++i){
+        const auto& cast=client.Actors().at(6030+i).meleeSkill;
+        Check(cast.skill==warriorSkills[i]&&cast.x==470000+int(i)*10&&cast.y==964200&&cast.heading==90,
+              "warrior cast preserves skill, original heading and origin across WAIT");
+    }
+    Check(!client.Actors().at(6034).meleeSkill.skill,"non-warrior cannot display a warrior skill");
+    const auto& remote=client.Actors().at(6001).swordCast;
+    Check(remote.aimed&&remote.serial==1&&remote.x==469900&&remote.heading==90&&remote.target==5002&&
+          remote.targetGeneration==client.Actors().at(5002).generation&&!client.Actors().count(9001),
+          "the remote fly packet joins its caster and target without duplicating the local projectile");
+    Check(client.Target().hpPercent==64&&client.OffensiveSkill().positiveDamageEvents==1&&
+          client.OffensiveSkill().shotsSent==1&&!client.OffensiveSkill().hitsSent&&
+          client.SkillCooldownMs(SwordShotSkillId)>18000&&!client.SkillCooldownMs(StompSkillId),
+          "server target HP and independent cooldown");
+    actorPermit.store(6);stage(7);
+    const auto& basic=client.Actors().at(6022).basicSwing;
+    Check(basic.step==4&&basic.heading==90&&client.Actors().at(6022).rotation==0,
+          "remote combo decodes its slot and preserves heading through WAIT");
+    Check(!client.Actors().at(6010).classProjectile.launched,"replacement actor cannot reuse an old projectile");
+    const auto& interrupted=client.Actors().at(6012).classProjectile;
+    Check(interrupted.launched&&interrupted.poseInterrupted,
+          "moving after launch stops the cast pose through WAIT but preserves the projectile");
+    Check(client.Actors().at(6011).classProjectile.target==5003&&
+          client.Actors().at(6011).classProjectile.targetGeneration!=client.Actors().at(5003).generation,
+          "a reused target VID has a different lifetime than the shot's target");
+    Check(!client.Actors().at(6020).meleeSkill.skill&&!client.Actors().at(6021).meleeSkill.skill&&
+          client.Actors().at(6021).stunned,"movement and stun interrupt remote melee presentation");
+    Check(client.Actors().at(6030).dead&&!client.Actors().at(6030).meleeSkill.skill&&
+          !client.Actors().at(6031).meleeSkill.skill&&!client.Actors().at(6032).meleeSkill.skill,
+          "death, movement and a new skill replace the existing warrior presentation");
+    Check(!client.Actors().at(6001).swordCast.active&&!client.Actors().at(6001).swordCast.aimed,
+          "a recycled actor VID cannot reuse its old cast");
+    until([&]{return !client.SkillCastMs();},"finish original cast animation");
+    Check(!client.SkillCooldownMs(SwordShotSkillId)&&client.BeginOffensiveSkill(SwordShotSkillId,5002,90),"reset the original fifth slot's cooldown");
+    actorPermit.store(7);stage(8);actorPermit.store(8);
+    Check(!client.Actors().at(6022).basicSwing.step,"a movement cancels remote combo presentation");
+    until([&]{return !client.SkillCastMs();},"complete interrupted shot");
+    Check(client.OffensiveSkill().shotsSent==1&&!client.Target().hpKnown,"removed target suppresses the second shot");
+    client.Cancel();server.Join();
+}
+void ExerciseClassAttack(const ClassAttackCase& attack){
+    actorPermit.store(0);
+    Server server([&attack](Socket s){Protocol(s,attack.scenario);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"class attack login");
+    Wait(client);Check(client.SelectCharacter(0),"class attack selects");Wait(client);
+    Check(client.EnterWorld(),"class attack enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
+            client.Poll();
+            if(attack.id==FingerStrikeSkillId&&n==6&&client.OffensiveSkill().manaObserved){
+                Check(!client.PulseOffensiveSkill({}),"No Finger Strike packet without contact");
+                if(!client.OffensiveSkill().hitsQueued){
+                    client.PulseOffensiveSkill({5007,5003,5003});
+                    if(client.OffensiveSkill().hitsQueued)
+                        Check(!client.OffensiveSkill().windowClosed&&client.OffensiveSkill().hitsQueued==1,
+                              "First secondary contact leaves the window open");
+                }else client.PulseOffensiveSkill({5003,5002,5004,5005,5006});
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+n)
+            throw std::runtime_error("class attack "+std::to_string(attack.id)+" stage "+std::to_string(n));
+    };
+    stage(1);
+    Check(!client.UpgradeSkill(SpinSkillId)&&!client.BeginOffensiveSkill(attack.id,5002,90)&&
+          client.UpgradeSkill(attack.id)&&client.SendTarget(5002),"class skill training and enemy selection");
+    actorPermit.store(1);stage(2);
+    Check(client.Skills().trainingConfirmed==1&&client.Target().hpKnown&&
+          !client.BeginOffensiveSkill(attack.id,5002,90),"out-of-range confirmed enemy rejected");
+    actorPermit.store(2);stage(3);
+    if(attack.arrows)Check(!client.BeginOffensiveSkill(attack.id,5002,90),"fire arrow requires equipped ammunition");
+    actorPermit.store(3);stage(4);
+    Check(!client.BeginOffensiveSkill(SpinSkillId,5002,90)&&client.BeginOffensiveSkill(attack.id,5002,90)&&
+          !client.BeginOffensiveSkill(attack.id,5002,90),"rejects trained wrong-class skill and duplicate");
+    actorPermit.store(4);stage(5);
+    Check(client.OffensiveSkill().castsSent==1&&!client.OffensiveSkill().manaObserved&&
+          !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued&&client.Target().hpPercent==80,
+          "cast waits for authoritative mana before release");
+    actorPermit.store(5);stage(6);
+    if(attack.id==FingerStrikeSkillId)
+        Check(client.SkillCastMs()>0&&client.OffensiveSkill().active,
+              "Finger Strike keeps the original recovery after impact");
+    const auto& cast=client.OffensiveSkill();
+    const auto expectedHits=attack.id==FingerStrikeSkillId?4u:unsigned(!attack.projectile);
+    Check(cast.hitsSent==expectedHits&&cast.shotsSent==unsigned(attack.projectile)&&
+          cast.positiveDamageEvents==std::max(1u,expectedHits)&&client.Target().hpPercent==55&&client.SkillCooldownMs(attack.id),
+          "Expected release count and confirmed damage with cooldown");
+    if(attack.id==FingerStrikeSkillId)
+        Check(cast.windowClosed&&cast.latestVictims==4&&!client.PulseOffensiveSkill({5006}),
+              "The fifth contacted enemy cannot consume another impact");
+    if(attack.projectile)
+        Check(cast.shotAimX==469300+int(attack.range)-55&&cast.shotAimY==964200&&cast.shotTarget==5002&&
+              cast.shotTargetGeneration==client.Actors().at(5002).generation,
+              "presentation uses the target lifetime and latest aim sent in the shot");
+    else Check(!cast.shotAimX&&!cast.shotAimY,"a melee hit does not carry projectile aim");
+    if(attack.arrows)Check(!FindInventoryItem(client.Inventory(),{1,279}),"server consumes the arrow");
+    actorPermit.store(6);client.Cancel();server.Join();
+}
+void OffensiveMotionContracts(){
+    const auto forward=SkillSphereCenter({100.,200.,20.},90.f,FingerStrikeCenter);
+    Check(std::abs(forward[0]-190.)<.001&&std::abs(forward[1]-200.)<.001&&forward[2]==140.,
+          "Finger Strike sphere rotates with the caster and uses terrain height");
+    Check(FingerStrikeTouches({0,0,0},{-300,0,0},{300,0,0},90.),"A moving defense sphere can cross between frames");
+    Check(!FingerStrikeTouches({0,0,0},{-300,0,221},{300,0,221},90.),"Ground projection cannot hit through height separation");
+    Check(!FingerStrikeTouches({0,0,0},{221,0,0},{300,0,0},90.),"Sweep is bounded to the target segment");
+    Check(FingerStrikeTouches({0,0,0},{220,0,0},{220,0,0},90.),"Stationary tangent contact is valid");
+    const auto* finger=OffensiveSkillRule(FingerStrikeSkillId);
+    Check(finger&&finger->recoveryMs==1534&&finger->duration==1.533333,"Finger Strike original animation duration");
+    constexpr std::array<double,4> starts{.570803,.544688,.522303,.522303};
+    for(unsigned grade=0;grade<starts.size();++grade)
+        Check(OffensiveFirstImpact(*finger,grade)==starts[grade]&&
+              OffensiveLastImpactEnd(*finger,grade)==starts[grade]+.2,"Finger Strike grade-specific hit window");
+    const auto* ambush=OffensiveSkillRule(AmbushSkillId);
+    Check(ambush&&OffensiveFirstImpact(*ambush,3)==ambush->FirstImpact()&&
+          OffensiveLastImpactEnd(*ambush,3)==ambush->LastImpactEnd(),"Existing class skills preserve their impact windows");
+    constexpr unsigned skills[]{2,16,17,18,20,31,48,61,76,91,106};
+    constexpr unsigned slots[]{2,16,17,18,20,1,18,1,16,1,16};
+    constexpr unsigned classes[]{0,0,0,0,0,1,1,2,2,3,3};
+    for(unsigned i=0;i<11;++i){
+        const auto* rule=OffensiveSkillRule(skills[i]);
+        Check(rule,"missing offensive rule");
+        for(unsigned grade=0;grade<4;++grade){
+            const unsigned motion=slots[i]+25*grade;
+            Check(OffensiveMotionIndex(*rule,grade)==motion&&OffensiveSkillForMotion(classes[i],motion)==rule,
+                  "supported PC indices round trip with their job and grade");
+            Check(!SelfSkillForMotion(classes[i],motion),"buff and attack slots do not overlap");
+        }
+    }
+    Check(!OffensiveSkillForMotion(0,101)&&!OffensiveSkillForMotion(3,109)&&!OffensiveSkillForMotion(4,1),
+          "unsupported guild slots, old vnums and jobs are ignored");
+    for(unsigned i=0;i<BlackMagicSkills.size();++i){
+        const auto id=BlackMagicSkills[i];
+        Check(id==76+i,"the Black Magic menu preserves the original eight slots");
+        if(i>=6)continue;
+        for(unsigned grade=0;grade<SkillMotionGrades;++grade){
+            const auto motion=16+i+grade*SkillMotionGradeGap;
+            const auto* attack=OffensiveSkillForMotion(2,motion);
+            const auto* buff=SelfSkillForMotion(2,motion);
+            Check((attack&&attack->id==id)||(buff&&buff->id==id),
+                  "each classical Black Magic skill has a grade-specific cast");
+        }
+    }
+}
+int main(){try{
+    OffensiveMotionContracts();
+    Check(RemoteBasicSwingStep(2,0)==1&&RemoteBasicSwingStep(3,13)==1&&RemoteBasicSwingStep(3,14)==1&&
+          RemoteBasicSwingStep(3,21)==8&&!RemoteBasicSwingStep(3,22)&&!RemoteBasicSwingStep(0,14),
+          "normal, supported combo and unknown motion slots");
+#ifdef _WIN32
+    WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
+#endif
+    Check(sodium_init()>=0,"sodium initialization");
+    for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
+    ExerciseSpin(false);
+    ExerciseSpin(true);
+    ExerciseSpiritPulse();
+    ExerciseMentalStrike();
+    ExerciseMentalStomp();
+    ExerciseSuraFlameStrike();
+    ExerciseMentalSwordShot();
+    std::cout<<"PASS both weapon styles, offensive skill: original motion/use/typed attacks, timed circular and frontal areas, SP, twelve unique enemies, no fake damage, cooldown, cancellation, death and reset\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL offensive: "<<e.what()<<'\n';return 1;}}

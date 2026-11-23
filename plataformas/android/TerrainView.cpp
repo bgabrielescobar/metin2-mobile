@@ -1,0 +1,284 @@
+#include "TerrainView.h"
+#include "FogShader.h"
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <vector>
+
+namespace {
+struct Vec3{float x,y,z;};
+Vec3 Sub(Vec3 a,Vec3 b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
+Vec3 Cross(Vec3 a,Vec3 b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
+float Dot(Vec3 a,Vec3 b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+Vec3 Normal(Vec3 v){const float d=std::sqrt(Dot(v,v));return {v.x/d,v.y/d,v.z/d};}
+using Matrix=std::array<float,16>;
+Matrix Multiply(const Matrix& a,const Matrix& b){Matrix output{};for(unsigned c=0;c<4;++c)for(unsigned r=0;r<4;++r)for(unsigned k=0;k<4;++k)output[c*4+r]+=a[k*4+r]*b[c*4+k];return output;}
+Matrix View(Vec3 eye,Vec3 target){
+    const auto forward=Normal(Sub(target,eye)),right=Normal(Cross(forward,{0,0,1})),up=Cross(right,forward);
+    return {right.x,up.x,-forward.x,0,right.y,up.y,-forward.y,0,right.z,up.z,-forward.z,0,-Dot(right,eye),-Dot(up,eye),Dot(forward,eye),1};
+}
+Matrix Perspective(float aspect){const float f=1/std::tan(42.f*3.141592654f/360.f),near=10,far=300000;return {f/aspect,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0};}
+void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisable(state);}
+// d3dlite caches GL state, so all directly touched state must be restored to
+// its exact entry value, including VAO/EBO and active-unit/sampler bindings.
+struct State {
+    GLint program=0,vao=0,array=0,element=0,active=0,texture[5]{},arrayTexture[5]{},sampler[5]{};
+    GLint viewport[4]{},scissor[4]{},depthFunction=0,cullMode=0,frontFace=0,unpack=0;
+    GLint srcRGB=0,dstRGB=0,srcAlpha=0,dstAlpha=0,equationRGB=0,equationAlpha=0;
+    GLboolean depth=0,blend=0,cull=0,scissorTest=0,stencil=0,discard=0,offset=0,depthMask=0,colorMask[4]{};
+    GLfloat depthRange[2]{},clearDepth=1;
+    State(){
+        glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array);glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&element);
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+        for(unsigned i=0;i<5;++i){glActiveTexture(GL_TEXTURE0+i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture[i]);glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&arrayTexture[i]);glGetIntegerv(GL_SAMPLER_BINDING,&sampler[i]);}glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SCISSOR_BOX,scissor);
+        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);glGetIntegerv(GL_CULL_FACE_MODE,&cullMode);glGetIntegerv(GL_FRONT_FACE,&frontFace);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpack);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+        glGetFloatv(GL_DEPTH_RANGE,depthRange);glGetFloatv(GL_DEPTH_CLEAR_VALUE,&clearDepth);
+        glGetIntegerv(GL_BLEND_SRC_RGB,&srcRGB);glGetIntegerv(GL_BLEND_DST_RGB,&dstRGB);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcAlpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&dstAlpha);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB,&equationRGB);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&equationAlpha);
+        depth=glIsEnabled(GL_DEPTH_TEST);blend=glIsEnabled(GL_BLEND);cull=glIsEnabled(GL_CULL_FACE);scissorTest=glIsEnabled(GL_SCISSOR_TEST);
+        stencil=glIsEnabled(GL_STENCIL_TEST);discard=glIsEnabled(GL_RASTERIZER_DISCARD);offset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    }
+    ~State(){
+        glUseProgram(program);glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,array);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,element);
+        for(unsigned i=0;i<5;++i){glActiveTexture(GL_TEXTURE0+i);glBindTexture(GL_TEXTURE_2D,texture[i]);glBindTexture(GL_TEXTURE_2D_ARRAY,arrayTexture[i]);glBindSampler(i,sampler[i]);}glActiveTexture(active);
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
+        glDepthFunc(depthFunction);glDepthMask(depthMask);glDepthRangef(depthRange[0],depthRange[1]);glClearDepthf(clearDepth);
+        glCullFace(cullMode);glFrontFace(frontFace);glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);glPixelStorei(GL_UNPACK_ALIGNMENT,unpack);
+        glBlendFuncSeparate(srcRGB,dstRGB,srcAlpha,dstAlpha);glBlendEquationSeparate(equationRGB,equationAlpha);
+        Enabled(GL_DEPTH_TEST,depth);Enabled(GL_BLEND,blend);Enabled(GL_CULL_FACE,cull);Enabled(GL_SCISSOR_TEST,scissorTest);
+        Enabled(GL_STENCIL_TEST,stencil);Enabled(GL_RASTERIZER_DISCARD,discard);Enabled(GL_POLYGON_OFFSET_FILL,offset);
+    }
+};
+GLuint Shader(GLenum type,const char* source,std::string& error){
+    GLuint shader=glCreateShader(type);if(!shader){error="No se pudo reservar un shader del terreno.";return 0;}
+    glShaderSource(shader,1,&source,nullptr);glCompileShader(shader);GLint okay=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&okay);
+    if(!okay){std::array<char,1024> log{};glGetShaderInfoLog(shader,log.size(),nullptr,log.data());error="Shader del terreno: "+std::string(log.data());glDeleteShader(shader);return 0;}return shader;
+}
+}
+
+
+#include <map>
+#include <stdexcept>
+#include <limits>
+struct TerrainView::Impl {
+    using Key=std::pair<unsigned,unsigned>;
+    struct Cell {GLuint vao=0,vertices=0,indices=0,texture=0,tiles=0,shadow=0;GLsizei count=0;std::size_t geometry=0,image=0;};
+    static constexpr std::size_t Budget=64*1024*1024;
+    GLuint program=0;GLint matrixLocation=-1,samplerLocation=-1;
+    GLuint materialTexture=0;GLint tileLocation=-1,materialLocation=-1,materialCountLocation=-1,uvLocation=-1;
+    std::size_t materialBytes=0;unsigned materialCount=0;std::vector<float> materialUvs;float anisotropy=1;
+    std::map<Key,Cell> cells;std::string mapName;std::int32_t baseX=0,baseY=0;
+    Vec3 spawn{},focus{},eyeOffset{176,-1650,1760};Matrix transform{};bool drawn=false,mapLocal=false;
+    TerrainViewStats stats;
+    GLuint dynamicTexture=0;Matrix dynamicMatrix{};GLint dynamicSampler=-1,dynamicTransform=-1,dynamicEnabled=-1;
+    ShadowReader shadowReader;m2::world::TerrainShadowLight shadowLight;
+    GLint shadowLocation=-1,shadowEnabled=-1,lightEnabled=-1,lightDirection=-1,lightAmbient=-1,lightDiffuse=-1,materialDiffuse=-1,materialAmbient=-1,materialEmissive=-1;
+    m2::world::FogEnvironment fog; m2foggl::Uniforms fogUniforms;
+    static void Delete(Cell& cell){
+        if(eglGetCurrentContext()!=EGL_NO_CONTEXT){
+            if(cell.texture)glDeleteTextures(1,&cell.texture);if(cell.indices)glDeleteBuffers(1,&cell.indices);
+            if(cell.tiles)glDeleteTextures(1,&cell.tiles);
+            if(cell.shadow)glDeleteTextures(1,&cell.shadow);
+            if(cell.vertices)glDeleteBuffers(1,&cell.vertices);if(cell.vao)glDeleteVertexArrays(1,&cell.vao);
+        }cell={};
+    }
+    void Destroy(){for(auto& item:cells)Delete(item.second);cells.clear();
+        if(eglGetCurrentContext()!=EGL_NO_CONTEXT){if(program)glDeleteProgram(program);if(materialTexture)glDeleteTextures(1,&materialTexture);}
+        program=materialTexture=0;materialBytes=materialCount=0;materialUvs.clear();anisotropy=1;drawn=false;stats={};dynamicTexture=0;dynamicMatrix={};shadowReader={};shadowLight={};}
+    ~Impl(){Destroy();}
+    bool Initialize(std::string& error){
+        const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+R"(
+layout(location=0) in vec3 position;
+layout(location=1) in vec2 uv;
+layout(location=2) in vec3 normal;
+uniform mat4 transform;
+out vec2 mapUV;
+out vec2 patternUV;
+out float light;
+out vec3 nativeLight;
+out vec2 dynamicUV;uniform mat4 dynamicMatrix;
+uniform bool directionalEnabled;
+uniform vec3 lightDirection,lightAmbient,lightDiffuse,materialDiffuse,materialAmbient,materialEmissive;
+void main(){dynamicUV=(dynamicMatrix*vec4(position,1.0)).xy;mapUV=uv;patternUV=vec2(position.x,-position.y)/3200.0;light=0.78+0.22*max(dot(normalize(normal),normalize(vec3(-0.4,0.3,1.0))),0.0);nativeLight=clamp(materialEmissive+(directionalEnabled?materialAmbient*lightAmbient+materialDiffuse*lightDiffuse*max(dot(normal,-normalize(lightDirection)),0.0):vec3(0.0)),0.0,1.0);gl_Position=transform*vec4(position,1.0);fogVisibility=FogVisibility(gl_Position.w);}
+)";
+        const std::string fragment=std::string("#version 300 es\nprecision highp float;\n")+m2foggl::Fragment+R"(
+uniform sampler2D originalMinimap;
+uniform sampler2D originalShadow;
+uniform bool shadowsEnabled;
+uniform sampler2D dynamicShadow;uniform bool dynamicEnabled;in vec2 dynamicUV;
+uniform highp usampler2D tileIds;
+uniform highp sampler2DArray originalMaterials;
+uniform int materialCount;
+uniform vec4 materialUV[32];
+in vec2 mapUV;
+in vec2 patternUV;
+in float light;
+in vec3 nativeLight;
+out vec4 color;
+vec3 sampleMaterial(int id,vec2 dx,vec2 dy){
+    if(id<1||id>materialCount)return texture(originalMinimap,mapUV).rgb;
+    vec4 rule=materialUV[id-1];return textureGrad(originalMaterials,vec3(patternUV*rule.xy+vec2(rule.z,-rule.w),float(id-1)),dx*rule.xy,dy*rule.xy).rgb;
+}
+void main(){
+    if(materialCount==0){color=vec4(ApplyFog(texture(originalMinimap,mapUV).rgb*light),1.0);return;}
+    vec2 grid=mapUV*256.0+0.5;ivec2 at=ivec2(floor(grid));vec2 f=smoothstep(vec2(0.0),vec2(1.0),fract(grid));
+    vec2 dx=dFdx(patternUV),dy=dFdy(patternUV);
+    int a=int(texelFetch(tileIds,at,0).r),b=int(texelFetch(tileIds,at+ivec2(1,0),0).r);
+    int c=int(texelFetch(tileIds,at+ivec2(0,1),0).r),d=int(texelFetch(tileIds,at+ivec2(1,1),0).r);
+    vec3 top=mix(sampleMaterial(a,dx,dy),sampleMaterial(b,dx,dy),f.x);
+    vec3 bottom=mix(sampleMaterial(c,dx,dy),sampleMaterial(d,dx,dy),f.x);
+    vec3 base=mix(top,bottom,f.y);
+    // PC renders unlit splats, then a lit shadow pass with white fog and
+    // ZERO/SRCCOLOR blending. Preserve that order rather than fogging once.
+    color=vec4(shadowsEnabled?ApplyFog(base)*mix(vec3(1.0),texture(originalShadow,mapUV).rgb*nativeLight*(dynamicEnabled?texture(dynamicShadow,dynamicUV).rgb:vec3(1.0)),clamp(fogVisibility,0.0,1.0)):ApplyFog(base*light),1.0);
+}
+)";
+        const auto vs=Shader(GL_VERTEX_SHADER,vertex.c_str(),error);if(!vs)return false;
+        const auto fs=Shader(GL_FRAGMENT_SHADER,fragment.c_str(),error);if(!fs){glDeleteShader(vs);return false;}
+        program=glCreateProgram();glAttachShader(program,vs);glAttachShader(program,fs);glLinkProgram(program);glDeleteShader(vs);glDeleteShader(fs);
+        GLint okay=0;glGetProgramiv(program,GL_LINK_STATUS,&okay);if(!okay){error="No se pudo enlazar el shader del terreno.";return false;}
+        matrixLocation=glGetUniformLocation(program,"transform");samplerLocation=glGetUniformLocation(program,"originalMinimap");
+        tileLocation=glGetUniformLocation(program,"tileIds");materialLocation=glGetUniformLocation(program,"originalMaterials");fogUniforms.Find(program);materialCountLocation=glGetUniformLocation(program,"materialCount");uvLocation=glGetUniformLocation(program,"materialUV[0]");
+        shadowLocation=glGetUniformLocation(program,"originalShadow");shadowEnabled=glGetUniformLocation(program,"shadowsEnabled");lightEnabled=glGetUniformLocation(program,"directionalEnabled");lightDirection=glGetUniformLocation(program,"lightDirection");lightAmbient=glGetUniformLocation(program,"lightAmbient");lightDiffuse=glGetUniformLocation(program,"lightDiffuse");materialDiffuse=glGetUniformLocation(program,"materialDiffuse");materialAmbient=glGetUniformLocation(program,"materialAmbient");materialEmissive=glGetUniformLocation(program,"materialEmissive");dynamicSampler=glGetUniformLocation(program,"dynamicShadow");dynamicTransform=glGetUniformLocation(program,"dynamicMatrix");dynamicEnabled=glGetUniformLocation(program,"dynamicEnabled");return true;
+    }
+    static bool Valid(const m2::world::TerrainData& data,std::string& error){
+        if(data.vertices.size()!=129*129||data.indices.size()!=128*128*6||data.tiles.size()!=258*258||data.minimap.width==0||data.minimap.height==0||
+           data.minimap.width>1024||data.minimap.height>1024||data.minimap.rgba.size()!=std::size_t(data.minimap.width)*data.minimap.height*4||
+           !std::all_of(data.indices.begin(),data.indices.end(),[&](std::uint16_t i){return i<data.vertices.size();})||
+           !std::all_of(data.vertices.begin(),data.vertices.end(),[](const auto& v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z)&&std::isfinite(v.u)&&std::isfinite(v.v)&&std::isfinite(v.nx)&&std::isfinite(v.ny)&&std::isfinite(v.nz);})){error="Datos de terreno incompletos.";return false;}
+        GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
+        if(data.minimap.width>unsigned(maximum)||data.minimap.height>unsigned(maximum)){error="Textura fuera del límite del dispositivo.";return false;}return true;
+    }
+    bool Upload(const m2::world::TerrainData& data,Cell& cell,std::string& error){
+        if(!Valid(data,error))return false;
+        std::vector<m2::world::TerrainVertex> vertices;
+        const auto* source=data.vertices.data();
+        if(mapLocal){vertices=data.vertices;for(auto& v:vertices){v.x+=float(data.cellX*25600);v.y-=float(data.cellY*25600);}source=vertices.data();}
+        glGenVertexArrays(1,&cell.vao);glBindVertexArray(cell.vao);glGenBuffers(1,&cell.vertices);glBindBuffer(GL_ARRAY_BUFFER,cell.vertices);
+        glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(m2::world::TerrainVertex),source,GL_STATIC_DRAW);
+        glGenBuffers(1,&cell.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,cell.indices);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint16_t),data.indices.data(),GL_STATIC_DRAW);
+        using Vertex=m2::world::TerrainVertex;
+        glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,x)));
+        glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
+        glEnableVertexAttribArray(2);glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,nx)));
+        glGenTextures(1,&cell.texture);glBindTexture(GL_TEXTURE_2D,cell.texture);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,data.minimap.width,data.minimap.height,0,GL_RGBA,GL_UNSIGNED_BYTE,data.minimap.rgba.data());
+        glGenTextures(1,&cell.tiles);glBindTexture(GL_TEXTURE_2D,cell.tiles);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);glTexImage2D(GL_TEXTURE_2D,0,GL_R8UI,258,258,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,data.tiles.data());
+        if(!cell.vao||!cell.vertices||!cell.indices||!cell.texture||glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del terreno.";Delete(cell);return false;}
+        if(shadowReader&&!ShadowTexture(data,shadowReader,cell.shadow,error)){Delete(cell);return false;}
+        cell.count=GLsizei(data.indices.size());cell.geometry=data.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint16_t);cell.image=data.minimap.rgba.size()+data.tiles.size()+(cell.shadow?256*256*4:0);return true;
+    }
+    static bool ShadowTexture(const m2::world::TerrainData& data,const ShadowReader& reader,GLuint& texture,std::string& error){
+        m2::assets::DecodedTexture image;if(!reader||!reader(data,image,error))return false;
+        if(image.width!=256||image.height!=256||image.rgba.size()!=256*256*4){error="Mapa de sombra incompatible";return false;}
+        glActiveTexture(GL_TEXTURE3);glBindSampler(3,0);glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,256,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        if(!texture||glGetError()!=GL_NO_ERROR){if(texture)glDeleteTextures(1,&texture);texture=0;error="Falló la textura de sombra";return false;}return true;
+    }
+    void Counts(){stats.cells=std::uint32_t(cells.size());stats.vertices=stats.cells*16641;stats.indices=stats.cells*98304;stats.geometryBytes=0;stats.textureBytes=materialBytes;stats.materialLayers=materialCount;stats.anisotropy=anisotropy;
+        stats.shadowCells=0;stats.shadowBytes=0;for(const auto& item:cells){stats.geometryBytes+=item.second.geometry;stats.textureBytes+=item.second.image;if(item.second.shadow){++stats.shadowCells;stats.shadowBytes+=256*256*4;}}}
+    bool Sync(const m2::world::TerrainScene& scene,std::string& error){
+        error.clear();if(!scene.Ready()||scene.Cells().size()>9){error="Ventana de terreno inválida.";return false;}
+        if(stats.revision==scene.Revision()&&!cells.empty())return true;
+        std::map<Key,Cell> pending;
+        try{
+            std::size_t pendingBytes=0;
+            for(const auto& item:scene.Cells()){
+                if(cells.find(item.first)!=cells.end())continue;
+                if(!Valid(item.second,error))throw std::runtime_error(error);
+                const std::size_t bytes=item.second.vertices.size()*sizeof(m2::world::TerrainVertex)+item.second.indices.size()*2+item.second.minimap.rgba.size()+item.second.tiles.size()+(shadowReader?256*256*4:0);
+                if(stats.geometryBytes+stats.textureBytes+pendingBytes+bytes>Budget)throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
+                auto inserted=pending.emplace(item.first,Cell{});
+                if(!Upload(item.second,inserted.first->second,error))throw std::runtime_error(error);
+                pendingBytes+=bytes;
+            }
+        }catch(const std::exception& cause){for(auto& item:pending)Delete(item.second);error=cause.what();return false;}
+        const auto uploaded=pending.size();std::uint64_t evicted=0;
+        for(auto it=cells.begin();it!=cells.end();){if(scene.Cells().find(it->first)==scene.Cells().end()){Delete(it->second);it=cells.erase(it);++evicted;}else ++it;}
+        cells.merge(pending);stats.uploads+=uploaded;stats.evictions+=evicted;stats.revision=scene.Revision();Counts();return true;
+    }
+};
+TerrainView::TerrainView():impl_(new Impl){}
+TerrainView::~TerrainView()=default;
+bool TerrainView::Load(const m2::world::TerrainData& data,std::string& error){
+    error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;
+    auto next=std::make_unique<Impl>();if(!next->Initialize(error))return false;
+    auto inserted=next->cells.emplace(Impl::Key{data.cellX,data.cellY},Impl::Cell{});
+    if(!next->Upload(data,inserted.first->second,error))return false;
+    next->spawn=next->focus={data.spawnX,-data.spawnY,data.spawnHeight};next->stats.uploads=1;next->Counts();impl_.swap(next);return true;
+}
+bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
+    error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;
+    if(!scene.Ready()){error="No hay terreno cargado.";return false;}
+    auto next=std::make_unique<Impl>();next->mapLocal=true;const auto& center=scene.Center();
+    next->mapName=center.mapName;next->baseX=center.baseX;next->baseY=center.baseY;
+    if(!next->Initialize(error)||!next->Sync(scene,error))return false;
+    next->spawn=next->focus={center.cellX*25600+center.spawnX,-(center.cellY*25600+center.spawnY),center.spawnHeight};
+    impl_.swap(next);return true;
+}
+bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error){
+    if(!Ready()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;return impl_->Sync(scene,error);
+}
+bool TerrainView::SetMaterials(const std::vector<TerrainMaterial>& data,std::string& error){
+    auto& a=*impl_;error.clear();if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||data.empty()||data.size()>32){error="Materiales de terreno incompatibles";return false;}State state;
+    for(const auto& m:data)if(m.image.width!=256||m.image.height!=256||m.image.rgba.size()!=256*256*4||!std::all_of(m.uv.begin(),m.uv.end(),[](float f){return std::isfinite(f)&&std::abs(f)<=10000;})||m.uv[0]<=0||m.uv[0]>64||m.uv[1]<=0||m.uv[1]>64){error="Textura o escala del terreno inválida";return false;}
+    const auto bytes=data.size()*256*256*4*4/3;if(a.stats.geometryBytes+a.stats.textureBytes-a.materialBytes+bytes>Impl::Budget){error="Materiales fuera del presupuesto GPU";return false;}
+    GLint layers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);if(layers<int(data.size())){error="El dispositivo no admite las capas de terreno";return false;}
+    GLuint texture=0;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D_ARRAY,texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glBindSampler(0,0);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY,9,GL_RGBA8,256,256,GLsizei(data.size()));
+    for(unsigned i=0;i<data.size();++i)glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,i,256,256,1,GL_RGBA,GL_UNSIGNED_BYTE,data[i].image.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
+    float anisotropy=1;GLint count=0;glGetIntegerv(GL_NUM_EXTENSIONS,&count);
+    for(int i=0;i<count;++i){const auto* name=reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS,i));if(name&&std::string(name)=="GL_EXT_texture_filter_anisotropic"){
+        GLfloat maximum=1;glGetFloatv(0x84ff,&maximum);anisotropy=std::min(4.f,maximum);glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,anisotropy);break;}}
+    if(!texture||glGetError()!=GL_NO_ERROR){if(texture)glDeleteTextures(1,&texture);error="No se pudieron cargar los materiales originales";return false;}
+    if(a.materialTexture)glDeleteTextures(1,&a.materialTexture);a.materialTexture=texture;a.materialBytes=bytes;a.materialCount=unsigned(data.size());a.anisotropy=anisotropy;a.materialUvs.clear();
+    for(const auto& m:data)a.materialUvs.insert(a.materialUvs.end(),m.uv.begin(),m.uv.end());a.Counts();return true;
+}
+void TerrainView::Draw(int width,int height){
+    auto& a=*impl_;if(!Ready()||width<=0||height<=0)return;State state;
+    glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);glClearDepthf(1);glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    const Vec3 target{a.focus.x,a.focus.y,a.focus.z+80},eye{target.x+a.eyeOffset.x,target.y+a.eyeOffset.y,target.z+a.eyeOffset.z};
+    a.transform=Multiply(Perspective(float(width)/height),View(eye,target));a.drawn=true;
+    glUseProgram(a.program);a.fogUniforms.Bind(a.fog);glUniformMatrix4fv(a.matrixLocation,1,GL_FALSE,a.transform.data());glUniform1i(a.samplerLocation,0);glUniform1i(a.tileLocation,1);glUniform1i(a.materialLocation,2);glUniform1i(a.materialCountLocation,a.materialCount);
+    if(a.materialCount)glUniform4fv(a.uvLocation,a.materialCount,a.materialUvs.data());glActiveTexture(GL_TEXTURE2);glBindSampler(2,0);glBindTexture(GL_TEXTURE_2D_ARRAY,a.materialTexture);
+    glActiveTexture(GL_TEXTURE4);glBindSampler(4,0);glBindTexture(GL_TEXTURE_2D,a.dynamicTexture);glUniform1i(a.dynamicSampler,4);glUniform1i(a.dynamicEnabled,a.dynamicTexture!=0);glUniformMatrix4fv(a.dynamicTransform,1,GL_FALSE,a.dynamicMatrix.data());
+    glUniform1i(a.shadowLocation,3);glUniform1i(a.lightEnabled,a.shadowLight.enabled);glUniform3fv(a.lightDirection,1,a.shadowLight.direction.data());glUniform3fv(a.lightAmbient,1,a.shadowLight.ambient.data());glUniform3fv(a.lightDiffuse,1,a.shadowLight.diffuse.data());glUniform3fv(a.materialDiffuse,1,a.shadowLight.materialDiffuse.data());glUniform3fv(a.materialAmbient,1,a.shadowLight.materialAmbient.data());glUniform3fv(a.materialEmissive,1,a.shadowLight.emissive.data());
+    for(const auto& item:a.cells){glActiveTexture(GL_TEXTURE3);glBindSampler(3,0);glBindTexture(GL_TEXTURE_2D,item.second.shadow);glUniform1i(a.shadowEnabled,item.second.shadow!=0);glActiveTexture(GL_TEXTURE1);glBindSampler(1,0);glBindTexture(GL_TEXTURE_2D,item.second.tiles);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,item.second.texture);glBindVertexArray(item.second.vao);glDrawElements(GL_TRIANGLES,item.second.count,GL_UNSIGNED_SHORT,nullptr);++a.stats.draws;if(item.second.shadow)++a.stats.shadowDraws;if(item.second.shadow&&a.dynamicTexture)++a.stats.dynamicShadowDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;}++a.stats.frames;
+}
+bool TerrainView::SetShadows(const m2::world::TerrainScene& scene,const m2::world::TerrainShadowLight& light,const ShadowReader& reader,std::string& error){
+    auto& a=*impl_;error.clear();if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||!m2::world::ValidTerrainShadow(light)||!reader||scene.Revision()!=a.stats.revision||scene.Cells().size()!=a.cells.size()||a.stats.shadowCells){error="Escena de sombras incompatible";return false;}State state;
+    const auto bytes=a.cells.size()*256*256*4;if(a.stats.geometryBytes+a.stats.textureBytes+bytes>Impl::Budget){error="Sombras fuera del presupuesto GPU";return false;}
+    std::map<Impl::Key,GLuint> pending;
+    for(const auto& [key,cell]:scene.Cells())if(!a.cells.count(key)||!Impl::ShadowTexture(cell,reader,pending[key],error)){for(auto& p:pending)if(p.second)glDeleteTextures(1,&p.second);return false;}
+    for(auto& [key,texture]:pending){a.cells.at(key).shadow=texture;a.cells.at(key).image+=256*256*4;}a.shadowLight=light;a.shadowReader=reader;a.Counts();return true;
+}
+void TerrainView::SetFog(const m2::world::FogEnvironment& f){if(m2::world::ValidFog(f))impl_->fog=f;}
+void TerrainView::Destroy(){impl_->Destroy();impl_->fog={};}
+bool TerrainView::Ready()const{return impl_->program&&!impl_->cells.empty();}
+const TerrainViewStats& TerrainView::Stats()const{return impl_->stats;}
+const std::array<float,16>& TerrainView::WorldToClip()const{return impl_->transform;}
+std::array<float,3> TerrainView::SpawnPosition()const{return {impl_->spawn.x,impl_->spawn.y,impl_->spawn.z};}
+void TerrainView::SetFocusPosition(const std::array<float,3>& p){if(std::all_of(p.begin(),p.end(),[](float v){return std::isfinite(v);}))impl_->focus={p[0],p[1],p[2]};}
+void TerrainView::SetEyeOffset(const std::array<float,3>& p){
+    if(std::all_of(p.begin(),p.end(),[](float v){return std::isfinite(v)&&std::abs(v)<20000;})&&p[2]>0&&std::hypot(p[0],p[1])>1)impl_->eyeOffset={p[0],p[1],p[2]};
+}
+bool TerrainView::ProjectSpawn(float& x,float& y)const{return impl_->drawn&&m2::world::ProjectTerrain(impl_->transform,impl_->spawn.x,impl_->spawn.y,impl_->spawn.z,x,y);}
+
+bool TerrainView::PrepareCamera(int width,int height){auto& a=*impl_;if(!Ready()||width<=0||height<=0)return false;const Vec3 target{a.focus.x,a.focus.y,a.focus.z+80},eye{target.x+a.eyeOffset.x,target.y+a.eyeOffset.y,target.z+a.eyeOffset.z};a.transform=Multiply(Perspective(float(width)/height),View(eye,target));return true;}
+void TerrainView::SetDynamicShadow(std::uint32_t texture,const std::array<float,16>& matrix){if(std::all_of(matrix.begin(),matrix.end(),[](float f){return std::isfinite(f);})) {impl_->dynamicTexture=texture;impl_->dynamicMatrix=matrix;}}

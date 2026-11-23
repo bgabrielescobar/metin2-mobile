@@ -1,0 +1,22 @@
+add_library(m2_world_objects STATIC "${CMAKE_CURRENT_LIST_DIR}/src/WorldObjects.cpp")
+add_library(M2::WorldObjects ALIAS m2_world_objects)
+target_link_libraries(m2_world_objects PUBLIC M2::Core)
+if(M2_CORE_BUILD_TESTS AND BUILD_TESTING)
+    add_executable(m2_world_objects_test "${CMAKE_CURRENT_LIST_DIR}/tests/world_objects_test.cpp")
+    target_link_libraries(m2_world_objects_test PRIVATE M2::WorldObjects M2::ModelRuntime)
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME m2_world_objects_test COMMAND m2_world_objects_test)
+        if(EXISTS "${M2_GAME_ROOT}/proyecto-multiplataforma/dependencias/objetos-mundo/manifest.json")
+            add_test(NAME m2_original_world_objects COMMAND m2_world_objects_test
+                "${M2_GAME_ROOT}/proyecto-multiplataforma/dependencias/objetos-mundo/metin2_map_a1.m2objects"
+                "${M2_GAME_ROOT}/proyecto-multiplataforma/dependencias/objetos-mundo/metin2_map_b1.m2objects"
+                "${M2_GAME_ROOT}/proyecto-multiplataforma/dependencias/objetos-mundo/metin2_map_c1.m2objects")
+        endif()
+        if(MSVC)
+            add_executable(m2_object_transform_reference "${CMAKE_CURRENT_LIST_DIR}/tests/object_transform_reference.cpp")
+            target_include_directories(m2_object_transform_reference PRIVATE "${M2_GAME_ROOT}/client-src/extern/include")
+            target_link_libraries(m2_object_transform_reference PRIVATE M2::WorldObjects "${M2_GAME_ROOT}/client-src/extern/library/DirectX/d3dx9.lib")
+            add_test(NAME m2_object_transform_reference COMMAND m2_object_transform_reference)
+        endif()
+    endif()
+endif()

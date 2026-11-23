@@ -1,0 +1,23 @@
+#pragma once
+#include "CharacterView.h"
+#include <m2/world/WaterGeometry.h>
+#include <m2/world/TerrainScene.h>
+#include <m2/world/FogEnvironment.h>
+#include <functional>
+#include <memory>
+struct WaterViewStats {
+    unsigned cells=0,patches=0,vertices=0,visible=0,culled=0,frame=0,frameMask=0;
+    std::uint64_t frames=0,draws=0,nearDraws=0,farDraws=0,fogDraws=0,frameChanges=0,uploads=0,evictions=0,geometryBytes=0,textureBytes=0,revision=0;
+    float anisotropy=1;
+};
+class WaterView {
+public:
+    using CellReader=std::function<bool(const m2::world::TerrainData&,m2::world::WaterCell&,std::string&)>;
+    static constexpr std::size_t GpuBudget=32u*1024u*1024u,StagingBudget=48u*1024u*1024u;
+    WaterView();~WaterView();
+    bool Begin(const CharacterView::TextureReader&,std::string&);
+    bool Sync(const m2::world::TerrainScene&,const CellReader&,std::string&);
+    bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose);
+    bool Ready()const;void Destroy();const WaterViewStats& Stats()const;
+private:struct Impl;std::unique_ptr<Impl> impl_;
+};

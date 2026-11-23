@@ -1,0 +1,157 @@
+#pragma once
+#include <m2/net/Skills.h>
+#include <array>
+#include <algorithm>
+#include <cmath>
+namespace m2::net {
+// Original palbang Event02: stationary spherical hit process. The original
+// weapon sweep is not implemented; the circular event is bounded separately.
+inline constexpr unsigned SpinSkillId=2,SpinGroup=1,SpinMaxVictims=12;
+inline constexpr float SpinRadius=200.f;
+inline constexpr double SpinImpact=.992701,SpinWindow=.200000,SpinDuration=2.;
+inline constexpr const char* SpinName="Giro de espada";
+inline constexpr const char* SpinClip="palbang";
+inline unsigned SpinMana(unsigned level){return level<=40?50+130*SkillPower[level]/100:0;}
+inline unsigned OffensiveCooldownDuration(int speed,unsigned baseMs){
+    if(speed<=0||speed>1000)return 0;
+    return speed<100?baseMs*unsigned(200-speed)/100u:baseMs*100u/unsigned(speed);
+}
+inline unsigned SpinCooldown(int speed){return OffensiveCooldownDuration(speed,15000);}
+struct OffensiveHitArea {
+    double impact,window;
+    float radius,forward;
+    constexpr bool Active(double seconds)const{return window>0&&seconds>=impact&&seconds<=End();}
+    constexpr double End()const{return impact+window;}
+};
+enum class OffensiveDelivery { TypedHit,SelfArea,Projectile,SelectedHit };
+struct OffensiveRule {
+    unsigned id,motionIndex,group,maxVictims,manaBase,manaScale,recoveryMs;
+    const char* name;
+    const char* clip;
+    double duration;
+    float minimumRange,castRange;
+    std::array<OffensiveHitArea,3> areas;
+    unsigned cooldownMs=15000;
+    OffensiveDelivery delivery=OffensiveDelivery::TypedHit;
+    unsigned job=0;
+    bool arrows=false;
+    constexpr double FirstImpact()const{return areas.front().impact;}
+    constexpr double LastImpactEnd()const{
+        double end=0;
+        for(const auto& area:areas)if(area.End()>end)end=area.End();
+        return end;
+    }
+};
+inline constexpr unsigned PulseSkillId=16,StrikeSkillId=17,StompSkillId=18,SwordShotSkillId=20;
+inline constexpr double StompImpact=1.240876;
+inline constexpr double SwordShotRelease=.677859;
+inline constexpr double DarkStrikeRelease=.738462,DarkStrikeDuration=1.466667;
+inline constexpr double FlyingTalismanDuration=1.5;
+inline constexpr std::array<double,SkillMotionGrades> FlyingTalismanRelease{1.098540,1.098540,1.098540,1.094891};
+inline constexpr double LightningShotDuration=1.5;
+inline constexpr std::array<double,SkillMotionGrades> LightningShotRelease{1.076642,1.076642,1.076642,1.069343};
+inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
+inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkillId=61,
+    DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
+inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81,
+    DarkAuraSkillId=83;
+inline constexpr std::array<unsigned,8> BlackMagicSkills{DarkStrikeSkillId,FlameStrikeSkillId,FlameSpiritSkillId,
+    DarkProtectionSkillId,SpiritStrikeSkillId,DarkOrbSkillId,DarkSummonSkillId,DarkAuraSkillId};
+inline constexpr double FlameStrikeImpact=.693431,SpiritStrikeRelease=.738462,DarkOrbRelease=1.389744;
+// Both Sura models use the same four special attack events in swaeryeong*.msa.
+// The PC client scans the sphere, and server skill_proto (61) allows four hits.
+inline constexpr unsigned FingerStrikeMaxVictims=4;
+inline constexpr double FingerStrikeDuration=1.533333,FingerStrikeHitWindow=.200000;
+inline constexpr std::array<double,SkillMotionGrades> FingerStrikeImpact{
+    .570803,.544688,.522303,.522303};
+using SkillContactPoint = std::array<double,3>;
+inline constexpr SkillContactPoint FingerStrikeCenter{0.,-90.,120.};
+inline constexpr double FingerStrikeRadius=130.;
+
+inline SkillContactPoint SkillSphereCenter(const SkillContactPoint& origin,float heading,const SkillContactPoint& offset){
+    const double radians=heading*3.141592653589793/180.;
+    const double c=std::cos(radians),s=std::sin(radians);
+    return {origin[0]+offset[0]*c-offset[1]*s,origin[1]-offset[0]*s-offset[1]*c,origin[2]+offset[2]};
+}
+inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillContactPoint& previous,
+                                const SkillContactPoint& current,double defenseRadius){
+    double segmentSquared=0.,projection=0.;
+    for(unsigned i=0;i<3;++i){
+        const auto step=current[i]-previous[i];
+        segmentSquared+=step*step;
+        projection+=(impact[i]-previous[i])*step;
+    }
+    const double t=segmentSquared>0.?std::clamp(projection/segmentSquared,0.,1.):0.;
+    double distanceSquared=0.;
+    for(unsigned i=0;i<3;++i){
+        const auto d=previous[i]+(current[i]-previous[i])*t-impact[i];
+        distanceSquared+=d*d;
+    }
+    const double radius=FingerStrikeRadius+defenseRadius;
+    return distanceSquared<=radius*radius;
+}
+inline constexpr std::array<OffensiveRule,14> OffensiveRules{{
+    {SpinSkillId,2,SpinGroup,SpinMaxVictims,50,130,2000,SpinName,SpinClip,SpinDuration,0,SpinRadius,
+     {{{SpinImpact,SpinWindow,SpinRadius,0}}}},
+    {PulseSkillId,16,2,4,60,120,1667,"Pulso espiritual","gigongcham",1.666667,125,350,
+     {{{.973236,.2,150,250}}}},
+    {StrikeSkillId,17,2,8,60,150,2000,"Golpe","gyeoksan",2.,65,650,
+     {{{.997567,.2,120,170},{1.046229,.2,115,380},{1.090024,.2,110,580}}}},
+    {StompSkillId,18,2,10,50,140,2000,"Tocón","daejin",2.,0,0,
+     {{{StompImpact,.3,0,0}}},25000,OffensiveDelivery::SelfArea},
+    {SwordShotSkillId,20,2,1,40,120,1400,"Golpe de espada","geompung",1.4,0,1200,
+     {{{SwordShotRelease,.25,0,0}}},20000,OffensiveDelivery::Projectile},
+    {AmbushSkillId,1,1,1,40,160,900,"Emboscada",nullptr,.9,0,240,
+     {{{.32,.52,0,0}}},15000,OffensiveDelivery::SelectedHit,1},
+    {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,
+     {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
+    {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,240,
+     {{{FingerStrikeImpact[0],FingerStrikeHitWindow,0,0}}},10000,OffensiveDelivery::SelectedHit,2},
+    {DarkStrikeSkillId,16,2,1,30,140,1467,"Golpe oscuro",nullptr,DarkStrikeDuration,0,1500,
+     {{{DarkStrikeRelease,.52,0,0}}},7000,OffensiveDelivery::Projectile,2},
+    {FlyingTalismanSkillId,1,1,1,30,160,1500,"Talismán volador",nullptr,FlyingTalismanDuration,0,1800,
+     {{{FlyingTalismanRelease[0],FlyingTalismanDuration-FlyingTalismanRelease[0],0,0}}},7000,OffensiveDelivery::Projectile,3},
+    {LightningShotSkillId,16,2,1,30,150,1500,"Tiro relámpago",nullptr,LightningShotDuration,0,1800,
+     {{{LightningShotRelease[0],LightningShotDuration-LightningShotRelease[0],0,0}}},7000,OffensiveDelivery::Projectile,3},
+    {FlameStrikeSkillId,17,2,15,60,140,1500,"Golpe de Llama",nullptr,1.5,0,0,
+     {{{FlameStrikeImpact,.3,0,0}}},12000,OffensiveDelivery::SelfArea,2},
+    {SpiritStrikeSkillId,20,2,9,40,120,1467,"Golpe espiritual",nullptr,DarkStrikeDuration,0,1200,
+     {{{SpiritStrikeRelease,DarkStrikeDuration-SpiritStrikeRelease,0,0}}},12000,OffensiveDelivery::Projectile,2},
+    {DarkOrbSkillId,21,2,9,80,220,2000,"Orbe oscuro",nullptr,2.,0,1500,
+     {{{DarkOrbRelease,2.-DarkOrbRelease,0,0}}},24000,OffensiveDelivery::Projectile,2}
+}};
+inline const OffensiveRule* OffensiveSkillRule(unsigned id){
+    for(const auto& rule:OffensiveRules)if(rule.id==id)return &rule;
+    return nullptr;
+}
+inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
+    if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];
+    if(rule.id==LightningShotSkillId)return LightningShotRelease[grade];
+    return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]:rule.FirstImpact();
+}
+inline constexpr double OffensiveLastImpactEnd(const OffensiveRule& rule,unsigned grade){
+    return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]+FingerStrikeHitWindow:rule.LastImpactEnd();
+}
+inline constexpr unsigned OffensiveMotionIndex(const OffensiveRule& rule,unsigned grade){
+    return rule.motionIndex+grade*SkillMotionGradeGap;
+}
+inline const OffensiveRule* OffensiveSkillForMotion(unsigned job,unsigned index){
+    if(index>=SkillMotionGradeGap*SkillMotionGrades)return nullptr;
+    for(const auto& rule:OffensiveRules)
+        if(rule.job==job&&rule.motionIndex==index%SkillMotionGradeGap)return &rule;
+    return nullptr;
+}
+inline unsigned OffensiveMana(const OffensiveRule& rule,unsigned level){
+    return level<=40?rule.manaBase+rule.manaScale*SkillPower[level]/100:0;
+}
+struct GameOffensiveSkill {
+    unsigned id=0;
+    bool active=false,manaObserved=false,windowClosed=false;
+    unsigned castsQueued=0,castsSent=0,motionsSent=0,hitsQueued=0,hitsSent=0;
+    unsigned shotsQueued=0,shotsSent=0;
+    std::int32_t shotAimX=0,shotAimY=0;
+    std::uint32_t shotTarget=0,shotTargetGeneration=0;
+    unsigned damageEvents=0,positiveDamageEvents=0,cancellations=0,latestVictims=0;
+    unsigned lastDamageFlags=0,revision=0;
+};
+}

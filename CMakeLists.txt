@@ -1,0 +1,51 @@
+cmake_minimum_required(VERSION 3.22)
+project(Metin2Portable VERSION 0.2.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
+include(CTest)
+set(M2_CORE_BUILD_TESTS ${BUILD_TESTING} CACHE BOOL "Build the shared contracts")
+set(M2_GAME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "Current PC source/content root")
+set(M2_CORE_PACK_FIXTURES "${M2_GAME_ROOT}/client/pack/root.pck;${M2_GAME_ROOT}/client/pack/locale.pck" CACHE STRING "Read-only existing PC pack fixtures")
+set(M2_PACK_READER_ROOT_FIXTURE "${M2_GAME_ROOT}/client/pack/root.pck" CACHE FILEPATH "Current root archive")
+set(M2_PACK_READER_GAME_FIXTURE "${M2_GAME_ROOT}/client/assets/root/game.py" CACHE FILEPATH "Current game script")
+set(M2_TEXTURE_FIXTURES "${M2_GAME_ROOT}/client/assets/ETC/ymir work/ui/intro/login/login.jpg;${M2_GAME_ROOT}/client/assets/ETC/ymir work/ui/intrologin.dds;${M2_GAME_ROOT}/client/assets/ETC/ymir work/ui/intro/login/login.dds;${M2_GAME_ROOT}/client/assets/ETC/ymir work/ui/public.dds" CACHE STRING "Current original UI textures")
+# Use the exact dependencies already shipped with the desktop source tree.
+# The shared directory is also consumed by client-src, where vendor/ owns them.
+add_subdirectory("${M2_GAME_ROOT}/client-src/vendor/libsodium" vendor/sodium)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+add_subdirectory("${M2_GAME_ROOT}/client-src/vendor/zstd-1.5.7/build/cmake" vendor/zstd)
+add_subdirectory(compartido)
+
+if(BUILD_TESTING AND NOT ANDROID)
+    set(M2_GRAPHICS_TEST "${M2_GAME_ROOT}/port-android/prototipo/host-test")
+    add_executable(m2_graphics_contract
+        "${M2_GRAPHICS_TEST}/test_d3d9lite.cpp"
+        "${M2_GRAPHICS_TEST}/mock_gl.cpp"
+        "${M2_GAME_ROOT}/port-android/prototipo/src/d3d9lite.cpp")
+    target_include_directories(m2_graphics_contract PRIVATE "${M2_GRAPHICS_TEST}/mock")
+    add_test(NAME m2_graphics_contract COMMAND m2_graphics_contract)
+endif()
+
+option(M2_BUILD_ANDROID_PROTOTYPE "Build the Android graphics/bootstrap application" ${ANDROID})
+if(M2_BUILD_ANDROID_PROTOTYPE)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "The Android bootstrap requires the NDK toolchain")
+    endif()
+    set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+    set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+    add_subdirectory("${M2_GAME_ROOT}/client-src/vendor/freetype-2.13.3" vendor/freetype)
+    add_subdirectory(plataformas/android)
+endif()

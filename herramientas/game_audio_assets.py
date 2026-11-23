@@ -1,0 +1,170 @@
+"""Package the existing game audio and original class attack cues."""
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import wave
+from zipfile import ZIP_STORED
+
+from class_skill_audio import RELEASE_SOUND_BASE
+
+
+CLIENT = Path(__file__).resolve().parents[2] / 'client'
+SOUND_PACKS = ('sound_m', 'sound2', 'Sound', 'patch2')
+SKILLS = ('geomgyeong', 'jeongwi', 'cheongeun', 'palbang', 'gigongcham', 'gyeoksan')
+BUFF_SCRIPTS = (
+    (1, 'assassin', {49: 'gyeonggong'}),
+    (2, 'sura', {63: 'gwigeom', 65: 'jumagap', 79: 'heuksin'}),
+    (3, 'shaman', {94: 'hosin_me', 95: 'boho_me', 96: 'gicheon_me',
+                   109: 'jeongeop_me', 110: 'kwaesok_me', 111: 'jeungryeok_me'}),
+)
+OFFENSIVE_PREP_SCRIPTS = (
+    (1, 'assassin', {31: 'amseup', 48: 'hwajo'}),
+    (2, 'sura', {61: 'swaeryeong', 76: 'maryeong'}),
+    (3, 'shaman', {91: 'bipabu', 106: 'noejeon'}),
+)
+OFFENSIVE_RELEASE_FILES = {
+    31: 'sound/pc/assassin/skill/amseup.wav',
+    48: 'sound/pc/assassin/skill/hwajo_shot.wav',
+    61: 'sound/pc/sura/skill/swaeryeong_explo.wav',
+    76: 'sound/pc/sura/skill/maryeong_eff.wav',
+    91: 'sound/pc/shaman/skill/bipa_s.wav',
+    106: 'sound/pc/shaman/skill/noejeon_eff.wav',
+}
+OFFENSIVE_ARRIVAL_FILES = {
+    76: 'sound/pc/sura/skill/maryeong_explo.wav',
+    81: 'sound/pc/sura/skill/geomhwan_explo.wav',
+    91: 'sound/pc/shaman/skill/bipa_explo.wav',
+    106: 'sound/pc/shaman/skill/noejeon_explo.wav',
+}
+ARRIVAL_SOUND_BASE = 400
+MUSIC = ('login_window.mp3', 'characterselect.mp3', 'enter_the_east.mp3',
+         'back_to_back.mp3', 'm2bg.mp3')
+FIRST_SAMPLE = 8  # Tocón and Golpe de espada use IDs 0 through 7.
+
+
+def sound_file(name):
+    for pack in SOUND_PACKS:
+        source = CLIENT / 'assets' / pack / name
+        if source.is_file():
+            return source
+    raise FileNotFoundError(name)
+
+
+def soundpool_sample(name):
+    source = sound_file(name)
+    with wave.open(str(source)) as clip:
+        decoded_bytes = clip.getnchannels() * 2 * clip.getnframes()
+        if (clip.getnchannels() not in (1, 2) or clip.getsampwidth() not in (1, 2)
+                or not 0 < decoded_bytes <= 1024 * 1024):
+            raise ValueError(f'El efecto no cabe en SoundPool: {source}')
+    return source
+
+
+def sound_cues(script):
+    source = script.read_text(encoding='utf-8-sig')
+    rows = re.findall(r'^SoundData\d+\s+([\d.]+)\s+"([^"]+)"\s*$', source, re.M)
+    count = re.search(r'^SoundDataCount\s+(\d+)', source, re.M)
+    if not count or len(rows) != int(count[1]):
+        raise ValueError(f'Guion de audio incompleto: {script}')
+    return sorted((float(time), name.lower().replace('\\', '/')) for time, name in rows)
+
+
+def package_game_audio(archive):
+    samples = {}
+    files = {}
+    cues = {}
+
+    def add_sample(name):
+        if name not in samples:
+            source = soundpool_sample(name)
+            sample = FIRST_SAMPLE + len(samples)
+            samples[name] = sample
+            files[f'sfx/{sample}.wav'] = source
+        return samples[name]
+
+    add_sample('sound/common/hit/hit_sword_2.wav')
+    for race, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'warrior'
+        scripts = {clip: base / 'skill' / f'{clip}.mss' for clip in SKILLS}
+        for folder, animation in (('onehand_sword', 'attack'), ('twohand_sword', 'attack_twohand')):
+            for step in range(1, 5):
+                clip = animation if step == 1 else f'{animation}{step}'
+                scripts[clip] = base / folder / f'combo_{step:02}.mss'
+        for clip, script in scripts.items():
+            cues[f'{race}/{clip}'] = [(time, add_sample(name)) for time, name in sound_cues(script)]
+
+    for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
+        for job, family, scripts in BUFF_SCRIPTS:
+            base = CLIENT / 'assets' / pack / 'sound' / pc / family / 'skill'
+            for skill_id, script in scripts.items():
+                cues[f'{offset + job}/{skill_id}'] = [(time, add_sample(name))
+                                                      for time, name in sound_cues(base / f'{script}.mss')]
+
+    for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
+        for job, family, scripts in OFFENSIVE_PREP_SCRIPTS:
+            base = CLIENT / 'assets' / pack / 'sound' / pc / family / 'skill'
+            for skill_id, script in scripts.items():
+                excluded = {OFFENSIVE_RELEASE_FILES[skill_id]}
+                if skill_id == 106:
+                    excluded.add('sound/pc/shaman/skill/noejeon_explo.wav')
+                prep = [(time, add_sample(name)) for time, name in sound_cues(base / f'{script}.mss')
+                        if name not in excluded]
+                if prep:
+                    cues[f'{offset + job}/prep_{skill_id}'] = prep
+
+    for track in MUSIC:
+        files[f'music/{track}'] = CLIENT / 'bgm' / track
+    for race, pack, pc in ((2,'sound_m','pc'),(6,'sound2','pc2')):
+        base=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'
+        flame=sound_cues(base/'hwayeom.mss')
+        if any(sound_cues(base/f'hwayeom_{grade}.mss')!=flame for grade in (2,3,4)):
+            raise ValueError('Flame Strike sound cues differ by grade')
+        cues[f'{race}/hwayeom']=[(time,add_sample(name)) for time,name in flame]
+    for race, pack, pc in ((2,'sound_m','pc'),(6,'sound2','pc2')):
+        base=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'
+        spirit=sound_cues(base/'muyeong.mss')
+        if any(sound_cues(base/f'muyeong_{grade}.mss')!=spirit for grade in (2,3,4)):
+            raise ValueError('Flame Spirit sound cues differ by grade')
+        cues[f'{race}/78']=[(time,add_sample(name)) for time,name in spirit]
+    impact=sound_cues(CLIENT/'assets/sound_m/sound/pc/sura/effect/muyeong_blow.mss')
+    if len(impact)!=1 or impact[0][0]!=0.:
+        raise ValueError('Flame Spirit impact sound cue changed')
+    cues['2/muyeong_blow']=[(0.,add_sample(impact[0][1]))]
+    for race, pack, pc in ((2,'sound_m','pc'),(6,'sound2','pc2')):
+        base=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'
+        spirit_strike=sound_cues(base/'tusok.mss')
+        if any(sound_cues(base/f'tusok_{grade}.mss')!=spirit_strike for grade in (2,3,4)):
+            raise ValueError('Spirit Strike sound cues differ by grade')
+        cues[f'{race}/prep_80']=[(time,add_sample(name)) for time,name in spirit_strike]
+    for race, pack, pc, first in ((2,'sound_m','pc','mahwan_2'),(6,'sound2','pc2','mahwan')):
+        base=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'
+        dark_orb=sound_cues(base/f'{first}.mss')
+        if any(sound_cues(base/f'mahwan_{grade}.mss')!=dark_orb for grade in (2,3,4)):
+            raise ValueError('Dark Orb sound cues differ by grade')
+        cues[f'{race}/prep_81']=[(time,add_sample(name)) for time,name in dark_orb]
+    orb_impact=CLIENT/'assets/sound_m/sound/pc/sura/effect/geomhwangyeok_blow.mss'
+    if sound_cues(orb_impact)!=[(0.,OFFENSIVE_ARRIVAL_FILES[81])]:
+        raise ValueError('Dark Orb impact sound cue changed')
+    manifest = {'animations': cues, 'files': {}}
+    for key, catalog, base in (
+        ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),
+        ('skill_arrivals', OFFENSIVE_ARRIVAL_FILES, ARRIVAL_SOUND_BASE),
+    ):
+        rows = []
+        for skill_id, source in catalog.items():
+            sample = base + skill_id
+            path = f'sfx/{sample}.wav'
+            if path in files:
+                raise ValueError(f'Sample ID collision: {sample}')
+            files[path] = soundpool_sample(source)
+            rows.append([skill_id, sample])
+        manifest[key] = rows
+    for path, source in files.items():
+        payload = source.read_bytes()
+        archive.writestr(f'assets/audio/{path}', payload, compress_type=ZIP_STORED)
+        manifest['files'][path] = hashlib.sha256(payload).hexdigest()
+    archive.writestr('assets/audio/manifest.json', json.dumps(manifest, indent=2) + '\n')
+    return {'tracks': len(MUSIC), 'samples': len(files) - len(MUSIC), 'animations': len(cues),
+            'skill_releases': len(OFFENSIVE_RELEASE_FILES), 'skill_arrivals': len(OFFENSIVE_ARRIVAL_FILES)}

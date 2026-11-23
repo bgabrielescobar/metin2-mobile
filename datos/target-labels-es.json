@@ -1,0 +1,1294 @@
+{
+  "format": "m2target-labels-v1",
+  "actor_manifest_sha256": "3c9ded2e39c6d45df169c69d724033a5c6616d26081d09e3e435b8c01c74c679",
+  "sources": {
+    "server/share/conf/mob_names_es.txt": "e936b02bffb2fdfe74abaddbbbd639121c98b1e17b248ecf99fdc710c747d608",
+    "server/share/conf/mob_proto.txt": "b10fdd6d595b9cb546c7ee0d02d3df3d41b7f36c63d9fbf58ee011cd47cd582f"
+  },
+  "labels": [
+    {
+      "race": 101,
+      "name": "Perro Salvaje",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 102,
+      "name": "Lobo",
+      "level": 3,
+      "rank": "PAWN"
+    },
+    {
+      "race": 103,
+      "name": "Lobo Alfa",
+      "level": 4,
+      "rank": "PAWN"
+    },
+    {
+      "race": 108,
+      "name": "Jabalí",
+      "level": 7,
+      "rank": "PAWN"
+    },
+    {
+      "race": 110,
+      "name": "Oso",
+      "level": 12,
+      "rank": "PAWN"
+    },
+    {
+      "race": 114,
+      "name": "Tigre",
+      "level": 18,
+      "rank": "PAWN"
+    },
+    {
+      "race": 131,
+      "name": "Lobo Maldito",
+      "level": 8,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 132,
+      "name": "Lobo Alfa Maldito",
+      "level": 9,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 137,
+      "name": "Jabalí Maldito",
+      "level": 12,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 139,
+      "name": "Oso Maldito",
+      "level": 17,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 143,
+      "name": "Tigre Maldito",
+      "level": 24,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 171,
+      "name": "Perro Callejero Hambr.",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 172,
+      "name": "Lobo Hambriento",
+      "level": 3,
+      "rank": "PAWN"
+    },
+    {
+      "race": 173,
+      "name": "Lobo Alfa Hambriento",
+      "level": 4,
+      "rank": "PAWN"
+    },
+    {
+      "race": 178,
+      "name": "Jabalí Hambriento",
+      "level": 7,
+      "rank": "PAWN"
+    },
+    {
+      "race": 180,
+      "name": "Oso Hambriento",
+      "level": 12,
+      "rank": "PAWN"
+    },
+    {
+      "race": 184,
+      "name": "Tigre Hambriento",
+      "level": 18,
+      "rank": "PAWN"
+    },
+    {
+      "race": 193,
+      "name": "Bera",
+      "level": 33,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 301,
+      "name": "Soldado Juramento Blanco",
+      "level": 18,
+      "rank": "PAWN"
+    },
+    {
+      "race": 302,
+      "name": "Arquera Juramento Blanco",
+      "level": 20,
+      "rank": "PAWN"
+    },
+    {
+      "race": 303,
+      "name": "General Juramento Blanco",
+      "level": 25,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 304,
+      "name": "Comandante Juram. Blanco",
+      "level": 25,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 331,
+      "name": "Soldado Juramento Blanco",
+      "level": 18,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 332,
+      "name": "Arquera Juramento Blanco",
+      "level": 20,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 333,
+      "name": "General Juramento Blanco",
+      "level": 25,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 334,
+      "name": "Comandante Juram. Blanco",
+      "level": 25,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 351,
+      "name": "Soldado Jura Bl. Cobarde",
+      "level": 18,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 352,
+      "name": "Arquera Jura Bl. Cobarde",
+      "level": 20,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 353,
+      "name": "Gener. Jura Bl. Cobarde",
+      "level": 25,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 354,
+      "name": "Coman. Jura Bl. Cobarde",
+      "level": 25,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 401,
+      "name": "Soldado Viento Negro",
+      "level": 26,
+      "rank": "PAWN"
+    },
+    {
+      "race": 402,
+      "name": "Maníaco Viento Negro",
+      "level": 27,
+      "rank": "PAWN"
+    },
+    {
+      "race": 403,
+      "name": "Arquero Viento Negro",
+      "level": 29,
+      "rank": "PAWN"
+    },
+    {
+      "race": 404,
+      "name": "Jak-To Viento Negro",
+      "level": 30,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 405,
+      "name": "To-Su Viento Negro",
+      "level": 33,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 406,
+      "name": "Gu-Ryung Viento Negro",
+      "level": 35,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 431,
+      "name": "Soldado Tormenta Negra",
+      "level": 31,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 432,
+      "name": "Maníaco Tormenta Negra",
+      "level": 33,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 433,
+      "name": "Arquero Tormenta Negra",
+      "level": 35,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 434,
+      "name": "Joh-Hwan Tormenta Negra",
+      "level": 36,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 435,
+      "name": "Kyuk-Jang Tormenta Negra",
+      "level": 38,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 436,
+      "name": "Pho-Hwan Tormenta Negra",
+      "level": 40,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 451,
+      "name": "Soldado Torm. Negra Mal,",
+      "level": 26,
+      "rank": "PAWN"
+    },
+    {
+      "race": 452,
+      "name": "Maníaco Torm. Negra Mal.",
+      "level": 27,
+      "rank": "PAWN"
+    },
+    {
+      "race": 453,
+      "name": "Arquero Torm. Negra Mal.",
+      "level": 29,
+      "rank": "PAWN"
+    },
+    {
+      "race": 454,
+      "name": "Joh-Hwan Torm. Negra Mal",
+      "level": 30,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 455,
+      "name": "Kyuk-Ja Torm. Negra Mal.",
+      "level": 33,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 456,
+      "name": "Pho-Hwa Torm. Negra Mal.",
+      "level": 35,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 491,
+      "name": "Mahon",
+      "level": 32,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 492,
+      "name": "Bo",
+      "level": 37,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 493,
+      "name": "Goo-Pae",
+      "level": 39,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 494,
+      "name": "Chuong",
+      "level": 45,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 501,
+      "name": "Sold. Infantería Salvaje",
+      "level": 29,
+      "rank": "PAWN"
+    },
+    {
+      "race": 502,
+      "name": "Siervo Salvaje",
+      "level": 32,
+      "rank": "PAWN"
+    },
+    {
+      "race": 503,
+      "name": "Arquero Salvaje",
+      "level": 35,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 504,
+      "name": "General Salvaje",
+      "level": 36,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 531,
+      "name": "Soldado Bestial",
+      "level": 35,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 532,
+      "name": "Maníaco Bestial",
+      "level": 37,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 533,
+      "name": "Arquero Bestial",
+      "level": 40,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 534,
+      "name": "Especialista Bestial",
+      "level": 42,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 551,
+      "name": "Infantería Salv. Fuerte",
+      "level": 29,
+      "rank": "PAWN"
+    },
+    {
+      "race": 552,
+      "name": "Siervo Salvaje Fuerte",
+      "level": 32,
+      "rank": "PAWN"
+    },
+    {
+      "race": 553,
+      "name": "Arquero Salvaje Fuerte",
+      "level": 35,
+      "rank": "S_PAWN"
+    },
+    {
+      "race": 554,
+      "name": "General Salvaje Fuerte",
+      "level": 36,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 591,
+      "name": "Capitán Bestial",
+      "level": 42,
+      "rank": "BOSS"
+    },
+    {
+      "race": 595,
+      "name": "Geum-Chul Bestial",
+      "level": 42,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 8005,
+      "name": "Metin Negro",
+      "level": 25,
+      "rank": "KING"
+    },
+    {
+      "race": 8006,
+      "name": "Metin de Oscuridad",
+      "level": 30,
+      "rank": "KING"
+    },
+    {
+      "race": 8007,
+      "name": "Metin de Celos",
+      "level": 35,
+      "rank": "KING"
+    },
+    {
+      "race": 8501,
+      "name": "Perro Salvaje",
+      "level": 35,
+      "rank": "PAWN"
+    },
+    {
+      "race": 8502,
+      "name": "Jabalí Salvaje",
+      "level": 30,
+      "rank": "PAWN"
+    },
+    {
+      "race": 8503,
+      "name": "Oso",
+      "level": 25,
+      "rank": "PAWN"
+    },
+    {
+      "race": 9001,
+      "name": "Vendedor Tienda de Armas",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9002,
+      "name": "Vendedor Tienda Armadura",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9003,
+      "name": "Tienda General",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9005,
+      "name": "Encargado del almacén",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9006,
+      "name": "Anciana",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9007,
+      "name": "Vendedor Tienda de Armas",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9008,
+      "name": "Vendedor Tienda Armadura",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9009,
+      "name": "Pescador",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 9012,
+      "name": "Teletransportador",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 11000,
+      "name": "Guardián",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11001,
+      "name": "Alguacil de Batalla",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11002,
+      "name": "Guardián",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11003,
+      "name": "Alguacil de Batalla",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11004,
+      "name": "Guardián",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11005,
+      "name": "Alguacil de Batalla",
+      "level": 100,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11100,
+      "name": "Guardián",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11101,
+      "name": "Alguacil de Batalla",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11102,
+      "name": "Guardián",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11103,
+      "name": "Alguacil de Batalla",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11104,
+      "name": "Guardián",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11105,
+      "name": "Alguacil de Batalla",
+      "level": 50,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11106,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11107,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11108,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11109,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11110,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11111,
+      "name": "???",
+      "level": 70,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11112,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11113,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11114,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11115,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11116,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 11117,
+      "name": "???",
+      "level": 90,
+      "rank": "KNIGHT"
+    },
+    {
+      "race": 20001,
+      "name": "Alquimista",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20007,
+      "name": "Almacenero",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20009,
+      "name": "Anciano",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20010,
+      "name": "Peddler",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20012,
+      "name": "Yu-Rang",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20013,
+      "name": "Pescador",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20014,
+      "name": "Taurean",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20015,
+      "name": "Deokbae",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20016,
+      "name": "Herrero",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20017,
+      "name": "Yu-Hwan",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20019,
+      "name": "Yang-Shin",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20020,
+      "name": "Traidor Balso",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20021,
+      "name": "Ariyoung",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20022,
+      "name": "Huahn-So",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20024,
+      "name": "Harang",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20040,
+      "name": "Administrador de Tierras",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20042,
+      "name": "Vendedor Ambulante",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20044,
+      "name": "Herrero de armas",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20045,
+      "name": "Herrero de armaduras",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20046,
+      "name": "Joyero",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20047,
+      "name": "Veta de Diamante",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20049,
+      "name": "Veta de Madera Fósil",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20050,
+      "name": "Veta de Cobre",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20051,
+      "name": "Veta de Plata",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20052,
+      "name": "Veta de Oro",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20053,
+      "name": "Veta de Jade",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20054,
+      "name": "Veta de Ébano",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20060,
+      "name": "Alquimista Diamante",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20061,
+      "name": "Alquimista Ámbar",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20062,
+      "name": "Alquimista Madera Fósil",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20063,
+      "name": "Alquimista Cobre",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20064,
+      "name": "Alquimista Plata",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20065,
+      "name": "Alquimista Oro",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20066,
+      "name": "Alquimista Jade",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20067,
+      "name": "Alquimista Ébano",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20068,
+      "name": "Alquimista Perla",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20069,
+      "name": "Alquimista Oro Blanco",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20070,
+      "name": "Alquimista Cristal",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20071,
+      "name": "Alquimista Amatista",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20072,
+      "name": "Alquimista Lágrima Cielo",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20074,
+      "name": "Herr. Armas Torre Demon.",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20075,
+      "name": "Herr.Armad. Torre Demon.",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20076,
+      "name": "Dis. Acces. Torre Demon.",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20077,
+      "name": "Guardián del Altar",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20078,
+      "name": "Guardián del Altar",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20079,
+      "name": "Guardián del Altar",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20083,
+      "name": "Jegal-Tunseok",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20084,
+      "name": "Biólogo Chaegirab",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20093,
+      "name": "Koe-Pung",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20221,
+      "name": "Àü°©¹é¿õ",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20300,
+      "name": "Maestro Fuerza Corporal",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20301,
+      "name": "Maestro Lucha Mental",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20302,
+      "name": "Maestro Lucha con Hoja",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20303,
+      "name": "Maestro Arquero",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20304,
+      "name": "Maestro Armamento",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20305,
+      "name": "Maestro Magia Negra",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20306,
+      "name": "Maestro Fuerza Dragón",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20307,
+      "name": "Maestro Fuerza Curación",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20320,
+      "name": "Maestro Fuerza Corporal",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20321,
+      "name": "Maestro Lucha Mental",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20322,
+      "name": "Maestro Lucha con Hoja",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20323,
+      "name": "Maestro Arquero",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20324,
+      "name": "Maestro Armamento",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20325,
+      "name": "Maestro Magia Negra",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20326,
+      "name": "Maestro Fuerza Dragón",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20327,
+      "name": "Maestro Fuerza Curación",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20340,
+      "name": "Maestro Fuerza Corporal",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20341,
+      "name": "Maestro Lucha Mental",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20342,
+      "name": "Maestro Lucha con Hoja",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20343,
+      "name": "Maestro Arquero",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20344,
+      "name": "Maestro Armamento",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20345,
+      "name": "Maestro Magia Negra",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20346,
+      "name": "Maestro Fuerza Dragón",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20347,
+      "name": "Maestro Fuerza Curación",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20348,
+      "name": "Guardián Torre Demoníaca",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20349,
+      "name": "Chico del Establo",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20350,
+      "name": "Guardián Mazmorra",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20351,
+      "name": "Guardián Entrada",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20354,
+      "name": "Guardián de la Ciudad",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20355,
+      "name": "Capitán",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20364,
+      "name": "Nakajima",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20367,
+      "name": "Guardia de la Catacumba",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20368,
+      "name": "Vendedor ambulante",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20373,
+      "name": "Guardaespaldas",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20374,
+      "name": "Guardia",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20383,
+      "name": "Jae-Seon Kim",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 20394,
+      "name": "Guardián del fuego",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 20395,
+      "name": "Guardián Tierra de Hielo",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 33009,
+      "name": "Soul Crystal Alchemist",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 33010,
+      "name": "Rubin Alchemist",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 33011,
+      "name": "Garnet Alchemist",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 33012,
+      "name": "Smaragd Alchemist",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 33013,
+      "name": "Sapphire Alchemist",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 36001,
+      "name": "Colmillo",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 36002,
+      "name": "Brisa",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 36003,
+      "name": "Bastión",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 36004,
+      "name": "Aurora",
+      "level": 1,
+      "rank": "PAWN"
+    },
+    {
+      "race": 36050,
+      "name": "Entrenador de compañeros",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 36051,
+      "name": "Maestro de progresión",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 36052,
+      "name": "Comandante de guerra",
+      "level": 1,
+      "rank": "KING"
+    },
+    {
+      "race": 36053,
+      "name": "Premium: Accesorios",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36054,
+      "name": "Premium: Utilidades 1",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36055,
+      "name": "Premium: Utilidades 2",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36056,
+      "name": "Premium: Mejoras",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36057,
+      "name": "Premium: Cofres",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36058,
+      "name": "Premium: Vestuario 1",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36059,
+      "name": "Premium: Vestuario 2",
+      "level": 70,
+      "rank": "KING"
+    },
+    {
+      "race": 36193,
+      "name": "Prueba: Bera",
+      "level": 33,
+      "rank": "S_KNIGHT"
+    },
+    {
+      "race": 36591,
+      "name": "Prueba: Capitán Bestial",
+      "level": 42,
+      "rank": "BOSS"
+    }
+  ]
+}

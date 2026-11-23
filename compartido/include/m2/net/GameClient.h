@@ -1,0 +1,418 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <cstddef>
+#include <ctime>
+#include <deque>
+#include <memory>
+#include <map>
+#include <string>
+#include <m2/input/SwordCombo.h>
+#include <m2/net/NpcInteraction.h>
+#include <m2/net/QuestRoute.h>
+#include <m2/net/Inventory.h>
+#include <m2/net/WorldActions.h>
+#include <m2/net/Skills.h>
+#include <m2/net/OffensiveSkill.h>
+#include <m2/ui/PlayerHud.h>
+#include <vector>
+
+namespace m2::net {
+inline constexpr float BasicBowReach=1800.f;
+inline constexpr std::uint16_t EquippedArrowCell=279;
+struct GameEndpoint { std::string address; std::uint16_t port=0; };
+enum class GameState { Idle,Connecting,Handshake,LoggingIn,Roster,ManagingCharacter,Selecting,Loading,Entering,World,Transferring,Rejected,Failed,Cancelled };
+struct GameWorldTransfer {
+    bool pending=false,fromSelection=false;
+    unsigned sequence=0,completed=0;
+    std::int32_t x=0,y=0;
+    std::uint16_t port=0;
+};
+struct GameCharacter {
+    std::uint8_t slot=0;
+    std::uint32_t id=0;
+    std::string name;
+    std::uint8_t job=0;
+    std::uint16_t level=0;
+    std::uint8_t strength=0,vitality=0,dexterity=0,intelligence=0;
+    std::uint16_t armor=0,hair=0;
+    std::uint32_t playMinutes=0,guildId=0;
+    std::string guildName;
+    std::int32_t x=0,y=0;
+    // Address is the four raw network-order IPv4 bytes from the roster.
+    std::uint32_t address=0;
+    std::uint16_t port=0;
+    std::uint8_t skillGroup=0;
+    bool changeName=false;
+};
+
+struct GameWorld {
+    bool mainCharacterReady=false,pointsReady=false;
+    std::uint32_t vid=0,mountVnum=0;
+    std::uint16_t race=0,appearanceRace=0;
+    std::string name;
+    std::string music;
+    float musicVolume=.5f;
+    std::int32_t x=0,y=0,z=0;
+    std::uint8_t empire=0,skillGroup=0;
+    std::array<std::int32_t,255> points{};
+    std::uint32_t packetsReceived=0,ignoredPackets=0,entitiesSeen=0,itemsSeen=0;
+    std::uint64_t experienceGained=0;
+    // Only received server positions, never local prediction or a MOVE ack.
+    std::uint32_t positionUpdates=0;
+};
+
+enum class CharacterAttribute { Vitality, Intelligence, Strength, Dexterity };
+enum class AttributeUpgrade { Idle, Pending, Confirmed, Unconfirmed };
+constexpr std::array<unsigned,4> CharacterAttributePoints{13,15,12,14};
+constexpr unsigned UnspentAttributePoint=26;
+
+struct GameMovement {
+    bool clockReady=false,moving=false,hasRequestedPosition=false;
+    bool hasWalkingRequest=false,walkingRequested=false;
+    bool walkModeReady=false,walking=false;
+    // Queued and socket-sent frames are transport diagnostics, not acceptance.
+    std::uint32_t movePacketsQueued=0,stopPacketsQueued=0;
+    std::uint32_t movePacketsSent=0,stopPacketsSent=0;
+    std::uint32_t walkModePacketsQueued=0,walkModePacketsSent=0;
+    std::int32_t lastRequestedX=0,lastRequestedY=0;
+    std::uint32_t lastPacketTime=0;
+};
+
+// Actor identity and coordinates are received data. Names remain in memory;
+// diagnostics should expose aggregate counts rather than names or VIDs.
+struct RemoteSwordCast {
+    std::uint32_t serial=0,startedMs=0,target=0,targetGeneration=0;
+    std::int32_t x=0,y=0,targetX=0,targetY=0;
+    float heading=0;
+    bool active=false,aimed=false;
+};
+struct RemoteClassProjectile {
+    unsigned skill=0;
+    std::uint32_t startedMs=0,launchedMs=0;
+    std::int32_t x=0,y=0,targetX=0,targetY=0;
+    bool launched=false;
+    std::uint32_t target=0,targetGeneration=0;
+    float heading=0;
+    bool poseInterrupted=false;
+    unsigned grade=0;
+};
+struct RemoteBasicSwing {
+    unsigned step=0; // Zero is idle. The network's eight combo slots are 14 through 21.
+    std::uint32_t startedMs=0;
+    float heading=0;
+};
+inline constexpr unsigned RemoteBasicSwingStep(unsigned function,unsigned argument){
+    if(function==2||(function==3&&argument==13))return 1;
+    if(function==3&&argument>=14&&argument<=21)return argument-13;
+    return 0;
+}
+struct RemoteSkillMotion {
+    unsigned skill=0;
+    std::uint32_t startedMs=0;
+    std::int32_t x=0,y=0;
+    float heading=0;
+    unsigned grade=0;
+};
+struct RemoteSkillAura {unsigned skill,flag,alternate=0;};
+inline constexpr unsigned DarkProtectionAffectFlag=26,FlameSpiritAffectFlag=27;
+inline constexpr std::array<RemoteSkillAura,13> RemoteSkillAuras{{
+    {3,15}, {4,16}, {19,17,34},
+    {FeatherWalkSkillId,18}, {EnchantedBladeSkillId,20}, {EnchantedArmorSkillId,22},
+    {BlessingSkillId,23}, {ReflectSkillId,24}, {SwiftSkillId,25}, {DarkProtectionSkillId,DarkProtectionAffectFlag},
+    {DragonAidSkillId,30}, {AttackBuffSkillId,31}, {FlameSpiritSkillId,FlameSpiritAffectFlag}
+}};
+inline constexpr unsigned SkillAuraPulseDurationMs=780;
+inline constexpr std::uint16_t DarkSummonMaleRace=36100,DarkSummonFemaleRace=36101;
+inline constexpr bool IsDarkSummonRace(std::uint16_t race){
+    return race==DarkSummonMaleRace||race==DarkSummonFemaleRace;
+}
+
+struct GameActor {
+    float renderScale=1.f;
+    std::uint32_t vid=0;
+    std::uint8_t type=0;
+    std::uint16_t race=0,movingSpeed=0,attackSpeed=0;
+    std::int32_t x=0,y=0,z=0;
+    float rotation=0;
+    std::array<std::uint16_t,4> parts{};
+    std::array<std::uint32_t,2> affects{};
+    std::uint8_t stateFlags=0,empire=0,pkMode=0;
+    std::uint32_t guildId=0,level=0,mountVnum=0;
+    std::int16_t alignment=0;
+    std::string name;
+    bool nameReceived=false,walking=false,dead=false,stunned=false;
+    // Interpolation uses a local monotonic clock, independent of PING changes.
+    // x/y remain the last server coordinates while startX/Y is the sampled
+    // presentation position reached before the latest MOVE was received.
+    float startX=0,startY=0;
+    std::int32_t targetX=0,targetY=0;
+    std::uint32_t movementStartedMs=0,durationMs=0,moveServerTimeMs=0;
+    std::uint8_t moveFunction=0,moveArgument=0;
+    // Received presentation events, independent of locomotion snapshots.
+    std::uint32_t generation=0,attackSerial=0,attackStartedMs=0,hitSerial=0,hitStartedMs=0,deathStartedMs=0;
+    RemoteSwordCast swordCast;
+    RemoteClassProjectile classProjectile;
+    RemoteSkillMotion meleeSkill,buffCast;
+    RemoteBasicSwing basicSwing;
+    std::array<std::uint32_t,RemoteSkillAuras.size()> auraPulseStartedMs{};
+    std::uint32_t auraPulseMask=0;
+};
+struct GameActorPose {
+    float x=0,y=0,z=0,rotation=0;
+    bool moving=false,walking=false,dead=false,stunned=false;
+};
+struct GameActorStats {
+    std::uint32_t added=0,replaced=0,removed=0,updated=0,moves=0,synced=0,dropped=0,unknown=0,durationFallbacks=0,attackApproaches=0;
+    std::uint32_t attacks=0,hits=0,deaths=0;
+};
+
+// A request is not a server acknowledgement. Only GC_TARGET for requestedVid
+// confirms vid and exposes the real enemy HP percentage. The original client
+// does not display merchant/NPC HP. No absolute HP or name is in this packet.
+struct GameTarget {
+    std::uint32_t requestedVid=0,vid=0;
+    std::uint8_t hpPercent=0;
+    bool hpKnown=false;
+    std::uint32_t requestsQueued=0,requestsSent=0,clearRequestsQueued=0,clearRequestsSent=0;
+    std::uint32_t updatesReceived=0,staleUpdates=0,clears=0,revision=0;
+};
+
+inline bool IsCombatTargetType(std::uint8_t type){
+    // Original character types MONSTER and STONE.
+    return type==0||type==2;
+}
+inline bool ActorHasAffect(const GameActor& actor,unsigned flag){
+    // The server numbers affect flags starting at one.
+    if(!flag||flag>actor.affects.size()*32)return false;
+    const auto bit=flag-1;
+    return (actor.affects[bit/32]&(std::uint32_t(1)<<(bit%32)))!=0;
+}
+inline bool IsPlayerActor(const GameActor& actor){
+    constexpr unsigned invisibility=2,stealth=19;
+    return actor.type==6&&actor.race<8&&actor.nameReceived&&
+        !ActorHasAffect(actor,invisibility)&&!ActorHasAffect(actor,stealth);
+}
+inline std::uint32_t RemoteSkillAuraMask(const GameActor& actor){
+    if(actor.dead||!IsPlayerActor(actor))return 0;
+    std::uint32_t mask=0;
+    for(unsigned i=0;i<RemoteSkillAuras.size();++i){
+        const auto& aura=RemoteSkillAuras[i];
+        if(ActorHasAffect(actor,aura.flag)||ActorHasAffect(actor,aura.alternate))mask|=std::uint32_t(1)<<i;
+    }
+    return mask;
+}
+inline bool IsSelectableActorType(std::uint8_t type){
+    return IsCombatTargetType(type)||type==1;
+}
+inline bool IsSelectableActor(const GameActor& actor){
+    return IsSelectableActorType(actor.type)||IsPlayerActor(actor);
+}
+// GC_TARGET is rounded: 0% is not GC_DEAD. A server-stunned monster can
+// still receive the finishing hit, as in the original PC client.
+inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& target){
+    return actor.vid&&IsCombatTargetType(actor.type)&&!actor.dead&&target.requestedVid==actor.vid&&
+        target.vid==actor.vid&&target.hpKnown;
+}
+
+// Received damage is an event, not an attack acknowledgement or an HP total.
+// The latest event is diagnostic state; presentation must not subtract it from
+// POINT_HP or GC_TARGET. Flags and signed amount retain the server's bytes.
+struct GameDamage {
+    std::uint32_t victimVid=0;
+    std::uint8_t flags=0;
+    std::int32_t amount=0;
+};
+inline constexpr std::uint8_t DodgedDamageFlag=1u<<2;
+inline constexpr std::uint8_t BlockedDamageFlag=1u<<3;
+inline constexpr std::uint8_t AvoidedDamageFlags=DodgedDamageFlag|BlockedDamageFlag;
+inline constexpr std::uint8_t CriticalDamageFlag=1u<<5;
+struct GameDamagePopup {
+    GameDamage damage;
+    std::uint32_t receivedMs=0;
+    float x=0,y=0,z=0;
+    std::uint64_t sequence=0;
+    bool received=false;
+};
+struct GameExperienceFlight {
+    std::uint32_t receivedMs=0;
+    float x=0,y=0,z=0;
+};
+// GC_CREATE_FLY carries only the original effect type and two actor IDs.
+struct GameFlameSpiritFlight {
+    std::uint64_t sequence=0;
+    std::uint32_t receivedMs=0,source=0,target=0,targetGeneration=0;
+    GameActorPose origin;
+};
+struct GameChatLine {
+    std::uint8_t channel=0;
+    std::string text;
+    std::uint64_t sequence=0;
+    std::time_t receivedAt=0;
+};
+struct GameCombat {
+    bool dead=false,stunned=false;
+    std::uint32_t attacksQueued=0,attacksSent=0;
+    std::uint32_t damagePacketsReceived=0,unknownDamagePackets=0,revision=0;
+    std::uint32_t ownDamagePackets=0,targetDamagePackets=0,selectedEnemyDeaths=0;
+    std::uint32_t ownDeathPackets=0,deathPhases=0;
+    std::uint32_t comboMotionsQueued=0,comboMotionsSent=0;
+    GameDamage lastDamage;
+};
+
+// Single polling-thread owner. Numeric IPv4 only. Receives the real account
+// roster and explicitly selected world session. Actions require explicit calls.
+class GameClient {
+public:
+    using Endpoint=GameEndpoint;
+    using State=GameState;
+    GameClient();
+    ~GameClient();
+    GameClient(const GameClient&)=delete;
+    GameClient& operator=(const GameClient&)=delete;
+    bool Start(const Endpoint&,const std::string& login,std::uint32_t loginKey,std::uint32_t timeoutMs=10000);
+    bool SelectCharacter(std::uint8_t slot);
+    bool CanUpgradeAttribute() const;
+    bool UpgradeAttribute(CharacterAttribute attribute);
+    AttributeUpgrade AttributeUpgradeState() const;
+    const GameQuestJournal& Quests() const;
+    bool OpenQuest(std::uint16_t id,bool details);
+    const GameQuestRoute& QuestRoute() const;
+    bool ListQuestDestinations(std::uint16_t id);
+    bool StartQuestRoute(unsigned destination);
+    bool ReplanQuestRoute(QuestWaypoint obstacle);
+    void StopQuestRoute();
+    void FinishQuestRoute();
+    // Call only after the map resources have loaded. Requires MAIN and POINTS.
+    bool EnterWorld();
+    void EnableWorldTransfers(std::vector<std::uint16_t> gamePorts);
+    const GameWorldTransfer& WorldTransfer() const;
+    bool ContinueWorldTransfer();
+    void DeclineWorldTransfer();
+    // Global game coordinates and degrees, as in the PC CG_MOVE protocol.
+    // Nonblocking: true means queued, not accepted by the server. Poll drains
+    // the encrypted stream. World().x/y remain received server coordinates.
+    // MOVE is bounded to 500 units per request and one request per 100 ms;
+    // the caller must additionally check map bounds, collision and speed.
+    bool SendMove(std::int32_t x,std::int32_t y,float headingDegrees);
+    // FUNC_WAIT ends an active movement, including immediately after MOVE.
+    bool SendStop(std::int32_t x,std::int32_t y,float headingDegrees);
+    // Original fixed /set_walk_mode or /set_run_mode server command. The
+    // server consumes it before public chat; no arbitrary text is accepted.
+    // A request and received GC_WALK_MODE state are recorded separately.
+    bool SetWalking(bool walking);
+    // Original CG_TARGET, with zero to clear. Accepts only a live announced
+    // enemy/NPC; the caller must also check on-screen visibility and distance.
+    // Repeated identity requests are ignored, changes are limited to 100 ms,
+    // and clearing remains immediate. Returns true only when a frame is queued.
+    bool SendTarget(std::uint32_t vid);
+    const GameTarget& Target()const;
+    // One basic CG_ATTACK (type 0), never an automatic repeat or skill. Only
+    // the acknowledged, living enemy target within 250 units is eligible.
+    // Uses the latest requested player position for a conservative local
+    // distance guard; the server still decides position, range and damage.
+    // Caller must provide the matching melee weapon/motion and visibility.
+    // Rejects movement, modal NPC/item operations, death/stun and rapid calls.
+    // True means queued; neither it nor attacksSent confirms a landed hit.
+    bool SendMeleeAttack(std::uint32_t vid);
+    bool SendBowAttack(std::uint32_t vid,std::uint32_t bowVnum);
+    // Original warrior sword combo type 0. Queues CG_MOVE/FUNC_COMBO with
+    // arguments 14..17 at the current requested position, without displacement.
+    // A motion grants one timed impact; no hit is confirmed by this call.
+    bool BeginMeleeCombo(std::uint32_t vid,unsigned step,float headingDegrees,
+                         input::SwordStyle style=input::SwordStyle::OneHand);
+    // Stops future impacts, retaining recovery time to prevent restart spam.
+    // A combo begun with VID zero swings in place. Resolve its impact even
+    // if there is no enemy within range and in front of the actor.
+    // A preferred VID takes priority only if still selected and in the sweep.
+    bool ResolveFreeMeleeImpact(std::uint32_t preferredVid=0);
+    bool SyncMeleePosition(std::int32_t x,std::int32_t y,float headingDegrees);
+    void CancelMeleeCombo();
+    const GameCombat& Combat()const;
+    const std::deque<GameDamagePopup>& DamagePopups()const;
+    const std::deque<GameExperienceFlight>& ExperienceFlights()const;
+    const std::deque<GameFlameSpiritFlight>& FlameSpiritFlights()const;
+    bool SendLocalChat(const std::string& text);
+    const std::deque<GameChatLine>& ChatLines()const;
+    const GameSkills& Skills()const;
+    bool UseSelfSkill(unsigned id,float headingDegrees);
+    bool UseSupportSkill(unsigned id,std::uint32_t allyVid,float headingDegrees);
+    bool CanSupportTarget(unsigned id,std::uint32_t allyVid)const;
+    // Original player /skillup command; levels and points change only on GC.
+    bool UpgradeSelfSkill(unsigned id);
+    unsigned SkillCooldownMs(unsigned id)const;
+    unsigned SkillActiveMs(unsigned id)const;
+    const GameSkillEffect* SkillEffect(unsigned id)const;
+    unsigned SkillCastMs()const;
+    bool UpgradeSkill(unsigned id);
+    // Original circular palbang event: one typed hit per announced enemy,
+    // only in its 200 ms source window, within 200 units and at most 12.
+    bool BeginOffensiveSkill(unsigned id,std::uint32_t victim,float headingDegrees);
+    bool PulseOffensiveSkill(const std::vector<std::uint32_t>& visibleEnemies);
+    void CancelOffensiveSkill(); // retain cooldown/recovery
+    const GameOffensiveSkill& OffensiveSkill()const;
+    const GameGroundItems& GroundItems()const;
+    // Nearby announced item; foreign reservations rejected. DEL plus an
+    // inventory/Yang increase is observed, never inferred from socket send.
+    bool PickUpItem(std::uint32_t vid);
+    const GameRevival& Revival()const;
+    // Original /restart_here. Confirmation needs CloseRestartWindow, a fresh
+    // own ADD with non-dead state and positive server HP, in any packet order.
+    bool ReviveHere();
+    // Dialogues and NPC shop sessions. Item operations below remain server-authoritative.
+    bool ClickNpc(std::uint32_t vid);
+    bool AnswerDialogue(unsigned answer);
+    bool CloseDialogue();
+    bool CloseShop();
+    const GameNpcInteraction& NpcInteraction()const;
+    const GameInventory& Inventory()const;
+    bool SyncInventory();
+    bool MoveItem(ItemPosition from,ItemPosition to);
+    // One consumable from the main bag. Caller offers supported prototype
+    // types only and holds this complete snapshot across confirmation. Success
+    // requires a received one-unit decrease/removal, never just a socket write.
+    bool UseItem(ItemPosition,const InventoryItem& expected);
+    bool BuyShopItem(unsigned position,std::uint32_t expectedVnum,std::uint32_t expectedPrice);
+    bool QuoteSale(ItemPosition);
+    bool ConfirmSale(std::uint32_t token);
+    bool SortInventory();
+    bool ExpandInventory(unsigned expectedRank);
+    // Explicit account operations; not used by the Android UI in this phase.
+    bool ChooseEmpire(std::uint8_t empire);
+    bool CreateCharacter(std::uint8_t slot,const std::string& name,std::uint16_t race=0,std::uint8_t shape=0);
+    bool DeleteCharacter(std::uint8_t slot,const std::string& social);
+    // Keep polling while Connected(), including Roster: the existing socket
+    // stays open and answers encrypted server pings without extending login.
+    void Poll();
+    void Cancel();
+    State GetState() const;
+    bool Busy() const;
+    bool Connected() const;
+    bool Secure() const;
+    const std::string& Code() const;
+    const std::string& Message() const;
+    const std::array<GameCharacter,4>& Characters() const;
+    const GameWorld& World() const;
+    const m2::ui::PlayerHudState& PlayerHud()const;
+    const GameMovement& Movement() const;
+    static constexpr std::size_t MaxActors=4096;
+    const std::map<std::uint32_t,GameActor>& Actors()const;
+    const GameActorStats& ActorStats()const;
+    GameActorPose SampleActor(const GameActor&)const;
+    static GameActorPose SampleActorAt(const GameActor&,std::uint32_t monotonicMs);
+    static std::uint32_t ActorTimeMs();
+    // Estimated monotonic server milliseconds, synchronized from key/PING.
+    // GC_TIME is epoch metadata and never participates in this clock.
+    std::uint32_t ServerTimeMs() const;
+    std::uint8_t Empire() const;
+    std::uint32_t PingsAnswered() const;
+    std::uint16_t LastPacketHeader() const;
+    std::uint16_t LastPacketLength() const;
+    // Bounded header/length metadata only, never payloads or credentials.
+    const std::string& PacketTrace() const;
+    static const char* StateName(State);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

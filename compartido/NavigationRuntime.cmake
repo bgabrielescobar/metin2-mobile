@@ -1,0 +1,12 @@
+add_library(m2_navigation_runtime STATIC "${CMAKE_CURRENT_LIST_DIR}/src/TerrainNavigation.cpp")
+add_library(M2::NavigationRuntime ALIAS m2_navigation_runtime)
+target_link_libraries(m2_navigation_runtime PUBLIC M2::Core)
+target_compile_features(m2_navigation_runtime PUBLIC cxx_std_17)
+
+if(M2_CORE_BUILD_TESTS AND BUILD_TESTING)
+    add_executable(m2_terrain_navigation_test "${CMAKE_CURRENT_LIST_DIR}/tests/terrain_navigation_test.cpp")
+    target_link_libraries(m2_terrain_navigation_test PRIVATE M2::NavigationRuntime)
+    if(NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME m2_terrain_navigation_test COMMAND m2_terrain_navigation_test)
+    endif()
+endif()
