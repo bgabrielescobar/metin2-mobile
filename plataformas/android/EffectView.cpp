@@ -87,7 +87,7 @@ void main(){result=clamp(texture(diffuse,textureUV)*color,0.0,1.0);}
 }
 bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,const m2::model::Matrix4& camera,
                       const std::array<float,3>& position,float heading,const m2::model::Matrix4& bone,int width,int height,
-                      bool alphaBlend,ParticleSourceBlend source,float colorMultiplier){
+                      bool alphaBlend,ParticleSourceBlend source,float colorMultiplier,bool destinationAlpha){
     auto& a=*impl_;a.stats.live=0;
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||width<=0||height<=0||particles.empty()||particles.size()>m2::effects::MaxEffectParticles||!std::isfinite(heading))return false;
     for(auto v:camera)if(!std::isfinite(v))return false;for(auto v:bone)if(!std::isfinite(v))return false;for(auto v:position)if(!std::isfinite(v))return false;
@@ -95,7 +95,7 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
     const auto model=m2::model::ComposeAttachment({c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1},bone);
     const float lieRotation=-std::atan2(model[1],model[5]);
     m2fxgl::State state;
-    const auto destination=alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE;
+    const auto destination=destinationAlpha?GL_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE;
     a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],destination);
     const auto right=Normalize({camera[0],camera[4],camera[8]});
     const auto cameraUp=Normalize({camera[1],camera[5],camera[9]});

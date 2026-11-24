@@ -59,7 +59,7 @@
         if(allyVid&&!CanSupportTarget(id,allyVid))return false;
         if(rule->toggle&&SkillEffect(id))return output.size()+12<=MaxBuffer&&QueueSelfSkillUse(*rule,true);
         const auto speed=world.points[21];
-        if(SkillCooldownMs(id)||(!allyVid&&SkillActiveMs(id))||speed<=0||speed>1000||
+        if(SkillCooldownMs(id)||(!allyVid&&id!=FearSkillId&&SkillActiveMs(id))||speed<=0||speed>1000||
            world.points[7]<int(SkillMana(*rule,skills.levels[id].level)))return false;
         const auto cooldown=SkillCooldown(*rule,skills.levels[id].level,speed);
         // Aura needs a real equipped sword; unsupported polymorph/horse models

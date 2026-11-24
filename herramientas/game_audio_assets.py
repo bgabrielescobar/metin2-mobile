@@ -15,7 +15,7 @@ SOUND_PACKS = ('sound_m', 'sound2', 'Sound', 'patch2')
 SKILLS = ('geomgyeong', 'jeongwi', 'cheongeun', 'palbang', 'gigongcham', 'gyeoksan')
 BUFF_SCRIPTS = (
     (1, 'assassin', {49: 'gyeonggong'}),
-    (2, 'sura', {63: 'gwigeom', 65: 'jumagap', 79: 'heuksin'}),
+    (2, 'sura', {63: 'gwigeom', 64: 'gongpo', 65: 'jumagap', 79: 'heuksin'}),
     (3, 'shaman', {94: 'hosin_me', 95: 'boho_me', 96: 'gicheon_me',
                    109: 'jeongeop_me', 110: 'kwaesok_me', 111: 'jeungryeok_me'}),
 )

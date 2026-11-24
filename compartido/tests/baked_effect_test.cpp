@@ -824,6 +824,40 @@ void CheckDragonSwirl(const std::filesystem::path& root){
     std::cout<<"PASS Dragon Swirl: four grades, 24 particle layers, two original meshes and textures\n";
 }
 
+void CheckFear(const std::filesystem::path& root){
+    constexpr unsigned counts[]{6,6,10,12};
+    std::string error;
+    const auto read=[&](const std::string& name){
+        const auto bytes=Read(root/(name+".m2effect"));
+        m2::effects::BakedEffect layer;
+        Need(m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),layer,error)&&layer.framesPerSecond==60&&layer.textureCount==7,
+             "Original Fear particle layer rejected");
+        return layer;
+    };
+    for(unsigned grade=0;grade<4;++grade)for(unsigned i=0;i<counts[grade];++i){
+        const auto layer=read("cast"+std::to_string(grade)+"-"+std::to_string(i));
+        Need(m2::effects::SampleBakedEffect(layer,.05).empty()&&
+             std::any_of(layer.frames.begin(),layer.frames.end(),[](const auto& frame){return !frame.empty();}),
+             "Fear begins at the original cast event");
+    }
+    for(unsigned i=0;i<5;++i){
+        const auto layer=read("aura"+std::to_string(i));
+        Need(layer.frames.size()>180&&
+             std::any_of(layer.frames.begin()+120,layer.frames.begin()+180,[](const auto& frame){return !frame.empty();}),
+             "The original looping layer remains active after its warmup");
+    }
+    std::size_t bytesTotal=0;
+    for(const char* name:{"2-star.dds","blueburn copy.dds","fear.dds","mine_edge copy.dds","feared.dds",
+                         "shwe_ryoung _ji_core_edge copy_1.dds","v_ball_core copy.dds"}){
+        const auto bytes=Read(root/name);
+        m2::assets::DecodedTexture texture;
+        Need(m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,error),"Original Fear DDS rejected");
+        bytesTotal+=texture.rgba.size();
+    }
+    Need(bytesTotal<=2*1024*1024,"Fear exceeds the effect texture budget");
+    std::cout<<"PASS Fear: four original casts, five persistent layers and seven textures\n";
+}
+
 int main(int argc,char** argv){
     try{
         if(argc==3&&std::string(argv[1])=="--dark"){CheckDarkStrike(argv[2]);return 0;}
@@ -837,6 +871,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string(argv[1])=="--dark-orb"){CheckDarkOrb(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dark-aura"){CheckDarkAura(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dragon-swirl"){CheckDragonSwirl(argv[2]);return 0;}
+        if(argc==3&&std::string(argv[1])=="--fear"){CheckFear(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--finger"){CheckFingerStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--strike"){CheckStrike(argv[2]);return 0;}
         Need(argc==2,"Missing Pulso effect root");

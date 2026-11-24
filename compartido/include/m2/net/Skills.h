@@ -21,14 +21,15 @@ struct SelfSkillRule {
 inline constexpr unsigned StealthSkillId=34,FeatherWalkSkillId=49,EnchantedArmorSkillId=65,
     EnchantedBladeSkillId=63,DarkProtectionSkillId=79,BlessingSkillId=94,SwiftSkillId=110,
     FlameSpiritSkillId=78,ReflectSkillId=95,DragonAidSkillId=96,HealingSkillId=109,AttackBuffSkillId=111,DarkSummonSkillId=82;
-inline constexpr unsigned DarkAuraSkillId=83;
-inline constexpr std::array<SelfSkillRule,17> SelfSkillRules{{
+inline constexpr unsigned FearSkillId=64,DarkAuraSkillId=83;
+inline constexpr std::array<SelfSkillRule,18> SelfSkillRules{{
     {4,4,1,95,"Aura de espada","geomgyeong",100,200,30,10,2000,true},
     {3,3,1,17,"Berserk","jeongwi",50,140,63,10,2667,false},
     {19,19,2,96,"Cuerpo fuerte","cheongeun",80,220,63,10,2000,false},
     {StealthSkillId,4,1,0,"Sigilo",nullptr,30,60,60,0,900,false,1},
     {FeatherWalkSkillId,19,2,19,"Camino pluma",nullptr,30,40,30,30,900,false,1},
     {EnchantedArmorSkillId,5,1,96,"Armadura encantada",nullptr,70,170,33,140,1000,false,2},
+    {FearSkillId,4,1,68,"Miedo",nullptr,60,120,100,0,2000,false,2},
     {BlessingSkillId,4,1,99,"Bendición",nullptr,40,160,10,0,950,false,3,true,false,false,800},
     {SwiftSkillId,20,2,19,"Rapidez",nullptr,60,120,10,0,950,false,3,true,false,false,1000},
     {EnchantedBladeSkillId,3,1,95,"Hoja encantada",nullptr,20,240,0,0,950,true,2,false,true},

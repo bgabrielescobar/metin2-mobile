@@ -79,7 +79,7 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
         raise ValueError('Unsupported Flying Talisman preparation gravity')
     shape,direction=(int(scalar(e,key)) for key in ('EmitterShape','EmitterAdvancedType'))
     rotation=int(scalar(p,'RotationType'))
-    if (shape not in (0,1,2,3) or direction not in (0,1,2) or (direction==2 and shape==0) or
+    if (shape not in (0,1,2,3) or direction not in (0,1,2) or
         rotation not in (0,1,2,3,4) or animation not in (0,3,4) or billboard not in (0,1,2,3,4) or
         (not projectile and (billboard!=1 or stretch or animation or rotation==2 or any(rotation_limits)))):
         raise ValueError('Unsupported Flying Talisman emitter')

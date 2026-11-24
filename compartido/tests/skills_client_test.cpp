@@ -188,9 +188,9 @@ void ExerciseAllySupport(bool heal){
     const auto& support=client.Actors().at(5005).buffCast;
     Check(support.skill==id&&support.heading==90&&support.x==469900,
           "original Shaman motion survives WAIT");
-    const auto suraSkill=heal?DarkProtectionSkillId:0u;
+    const auto suraSkill=heal?DarkProtectionSkillId:FearSkillId;
     Check(client.Actors().at(5007).buffCast.skill==suraSkill,
-          "the same motion can be dark protection on a Sura, or an unsupported slot");
+          "the same motion index resolves to Dark Protection or Fear on a Sura");
     Check(!client.Actors().at(5005).auraPulseMask,"cast motion alone does not apply an aura or show a target heal");
     const auto hp=client.World().points[5];
     Check(client.CanSupportTarget(id,5005)&&client.UseSupportSkill(id,5005,90)&&!client.UseSupportSkill(id,5005,90),

@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -429,6 +429,7 @@ void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0){
     else if(id==49||id==79)baseMotion=19;
     else if(id==63)baseMotion=3;
     else if(id==DragonSwirlSkillId)baseMotion=2;
+    else if(id==FearSkillId)baseMotion=4;
     else if(id==65)baseMotion=5;
     const auto m=EncryptedReceive(s,c,19);Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==0&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");const auto p=EncryptedReceive(s,c,12);Check(p[0]==2&&p[1]==4&&p[2]==12&&Get32(p,4)==id&&Get32(p,8)==target,"self skill request has correct target");}
 void OffensiveProtocol(Socket s,ServerCipher& c,bool twoHand){
@@ -908,10 +909,11 @@ struct ClassBuffCase {
     unsigned race,group,id,point,cost,target;
     unsigned drain=0,secondary=0,alongside=0;
 };
-constexpr std::array<ClassBuffCase,11> ClassBuffCases{{
+constexpr std::array<ClassBuffCase,12> ClassBuffCases{{
     {Scenario::NinjaStealth,1,1,34,0,33,0},
     {Scenario::NinjaFeatherWalk,5,2,49,19,32,0},
     {Scenario::SuraArmor,6,1,65,96,78,0},
+    {Scenario::SuraFear,2,1,FearSkillId,68,66,0},
     {Scenario::ShamanBlessing,3,1,94,99,48,9001},
     {Scenario::ShamanSwift,7,2,110,19,66,9001},
     {Scenario::ShamanReflect,3,1,95,79,48,9001,0,0,94},

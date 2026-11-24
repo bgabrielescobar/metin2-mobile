@@ -11,6 +11,7 @@ MASTER_SUFFIXES = ('_2', '_3', '_4')
 SURA = {
     'swaeryeong': ('swaeryeong', ''),
     'yonggwon': ('yonggwon', ''),
+    'gongpo': ('gongpo', ''),
     'gwigeom': ('gwigeom', ''),
     'jumagap': ('jumagap', ''),
     'maryeong': ('maryeong', ''),
