@@ -178,27 +178,28 @@ void ExerciseMentalStomp(){
           "server SP, independent cooldown and no typed hits");
     actorPermit.store(4);client.Cancel();server.Join();
 }
-void ExerciseSuraFlameStrike(){
+void ExerciseSuraArea(unsigned id){
     actorPermit.store(0);
-    Server server([](Socket s){Protocol(s,Scenario::SuraFlameStrike);});
+    const bool swirl=id==DragonSwirlSkillId;
+    Server server([swirl](Socket s){Protocol(s,swirl?Scenario::SuraDragonSwirl:Scenario::SuraFlameStrike);});
     GameClient client;
-    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Flame Strike starts");
-    Wait(client);Check(client.SelectCharacter(0),"Flame Strike selects");Wait(client);
-    Check(client.EnterWorld(),"Flame Strike enters");Wait(client);
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Sura area starts");
+    Wait(client);Check(client.SelectCharacter(0),"Sura area selects");Wait(client);
+    Check(client.EnterWorld(),"Sura area enters");Wait(client);
     const auto stage=[&](unsigned n){
         const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
             client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Flame Strike server stage");
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Sura area server stage");
     };
     stage(1);
-    Check(!FindInventoryItem(client.Inventory(),{1,274})&&client.BeginOffensiveSkill(FlameStrikeSkillId,0,90)&&
-          client.OffensiveSkill().castsQueued==1,"Flame Strike sends its untargeted cast immediately without a weapon");
+    Check(!FindInventoryItem(client.Inventory(),{1,274})&&client.BeginOffensiveSkill(id,0,90)&&
+          client.OffensiveSkill().castsQueued==1,"Sura area sends its untargeted cast immediately without a weapon");
     actorPermit.store(1);stage(2);
-    Check(client.World().points[7]==133&&client.OffensiveSkill().manaObserved&&
+    Check(client.World().points[7]==(swirl?143:133)&&client.OffensiveSkill().manaObserved&&
           !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued,
-          "Flame Strike delegates area damage and mana to the server");
+          "Sura area delegates damage and mana to the server");
     actorPermit.store(2);client.Cancel();server.Join();
 }
 void ExerciseMentalSwordShot(){
@@ -420,7 +421,8 @@ int main(){try{
     ExerciseSpiritPulse();
     ExerciseMentalStrike();
     ExerciseMentalStomp();
-    ExerciseSuraFlameStrike();
+    ExerciseSuraArea(FlameStrikeSkillId);
+    ExerciseSuraArea(DragonSwirlSkillId);
     ExerciseMentalSwordShot();
     std::cout<<"PASS both weapon styles, offensive skill: original motion/use/typed attacks, timed circular and frontal areas, SP, twelve unique enemies, no fake damage, cooldown, cancellation, death and reset\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL offensive: "<<e.what()<<'\n';return 1;}}

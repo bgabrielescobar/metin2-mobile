@@ -54,6 +54,9 @@ inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
 inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkillId=61,
     DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
+inline constexpr unsigned DragonSwirlSkillId=62;
+inline constexpr double DragonSwirlDuration=1.333333;
+inline constexpr std::array<double,SkillMotionGrades> DragonSwirlImpact{.506083,.519059,.541768,.541768};
 inline constexpr std::array<unsigned,8> BlackMagicSkills{DarkStrikeSkillId,FlameStrikeSkillId,FlameSpiritSkillId,
     DarkProtectionSkillId,SpiritStrikeSkillId,DarkOrbSkillId,DarkSummonSkillId,DarkAuraSkillId};
 inline constexpr double FlameStrikeImpact=.693431,SpiritStrikeRelease=.738462,DarkOrbRelease=1.389744;
@@ -89,7 +92,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     const double radius=FingerStrikeRadius+defenseRadius;
     return distanceSquared<=radius*radius;
 }
-inline constexpr std::array<OffensiveRule,14> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,15> OffensiveRules{{
     {SpinSkillId,2,SpinGroup,SpinMaxVictims,50,130,2000,SpinName,SpinClip,SpinDuration,0,SpinRadius,
      {{{SpinImpact,SpinWindow,SpinRadius,0}}}},
     {PulseSkillId,16,2,4,60,120,1667,"Pulso espiritual","gigongcham",1.666667,125,350,
@@ -106,6 +109,8 @@ inline constexpr std::array<OffensiveRule,14> OffensiveRules{{
      {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,240,
      {{{FingerStrikeImpact[0],FingerStrikeHitWindow,0,0}}},10000,OffensiveDelivery::SelectedHit,2},
+    {DragonSwirlSkillId,2,1,12,50,150,1334,"Remolino de Dragón",nullptr,DragonSwirlDuration,0,0,
+     {{{DragonSwirlImpact[0],.2,0,0}}},15000,OffensiveDelivery::SelfArea,2},
     {DarkStrikeSkillId,16,2,1,30,140,1467,"Golpe oscuro",nullptr,DarkStrikeDuration,0,1500,
      {{{DarkStrikeRelease,.52,0,0}}},7000,OffensiveDelivery::Projectile,2},
     {FlyingTalismanSkillId,1,1,1,30,160,1500,"Talismán volador",nullptr,FlyingTalismanDuration,0,1800,
@@ -124,11 +129,13 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
     return nullptr;
 }
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
+    if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
     if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];
     if(rule.id==LightningShotSkillId)return LightningShotRelease[grade];
     return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]:rule.FirstImpact();
 }
 inline constexpr double OffensiveLastImpactEnd(const OffensiveRule& rule,unsigned grade){
+    if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade]+.2;
     return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]+FingerStrikeHitWindow:rule.LastImpactEnd();
 }
 inline constexpr unsigned OffensiveMotionIndex(const OffensiveRule& rule,unsigned grade){

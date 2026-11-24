@@ -602,6 +602,7 @@
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
+            if(rule.id==m2::net::DragonSwirlSkillId)BeginDragonSwirl();
             if(rule.id==m2::net::FireArrowSkillId)fireArrowGrade=game.Skills().levels[rule.id].master;
             if(rule.id==m2::net::LightningShotSkillId){
                 lightningShotGrade=game.Skills().levels[rule.id].master;

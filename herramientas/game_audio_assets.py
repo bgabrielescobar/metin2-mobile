@@ -124,6 +124,10 @@ def package_game_audio(archive):
         files[f'music/{track}'] = CLIENT / 'bgm' / track
     for race, pack, pc in ((2,'sound_m','pc'),(6,'sound2','pc2')):
         base=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'
+        swirl=sound_cues(base/'yonggwon.mss')
+        if any(sound_cues(base/f'yonggwon_{grade}.mss')!=swirl for grade in (2,3,4)):
+            raise ValueError('Dragon Swirl sound cues differ by grade')
+        cues[f'{race}/yonggwon']=[(time,add_sample(name)) for time,name in swirl]
         flame=sound_cues(base/'hwayeom.mss')
         if any(sound_cues(base/f'hwayeom_{grade}.mss')!=flame for grade in (2,3,4)):
             raise ValueError('Flame Strike sound cues differ by grade')

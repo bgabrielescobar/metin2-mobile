@@ -232,10 +232,11 @@
                     if(buff->job)remoteClassSoundRequests+=requests;
                     else remoteWarriorSoundRequests+=requests;
                 }
-            }else if(const auto& cast=actor.meleeSkill;cast.skill==m2::net::FlameStrikeSkillId){
+            }else if(const auto& cast=actor.meleeSkill;
+                     cast.skill==m2::net::FlameStrikeSkillId||cast.skill==m2::net::DragonSwirlSkillId){
                 const auto age=std::uint32_t(now-cast.startedMs);
                 if(age>=1500u||actor.dead||actor.stunned)continue;
-                if(const auto* cues=AnimationSoundCues(actor.race,"hwayeom")){
+                if(const auto* cues=AnimationSoundCues(actor.race,OriginalClassSkillMotion(cast.skill))){
                     auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
                     remoteClassSoundRequests+=ConsumeSoundCues(*cues,sound.next,age/1000.,[&](unsigned clip){
                         return play(clip,cast.x,cast.y);

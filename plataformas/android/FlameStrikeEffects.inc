@@ -63,11 +63,17 @@
                 consider(cue,elapsed-cue.seconds);
             }
         }
+        if(localDragonSwirl&&localDragonSwirl->grade<dragonSwirlGrades.size()&&characterView.CurrentAnimation()=="yonggwon"&&
+           !game.Combat().dead&&!game.Combat().stunned){
+            const auto& cue=dragonSwirlGrades[localDragonSwirl->grade].camera;
+            const auto age=std::uint32_t(now-localDragonSwirl->started);
+            if(CrossedCameraWaveCue(cue,age,frameMs))consider(cue,age/1000.-cue.seconds);
+        }
         for(const auto& [vid,actor]:game.Actors()){
             const auto& cast=actor.meleeSkill;
-            if(cast.skill!=m2::net::FlameStrikeSkillId||cast.grade>=FlameStrikeCameraCues.size()||
+            if((cast.skill!=m2::net::FlameStrikeSkillId&&cast.skill!=m2::net::DragonSwirlSkillId)||cast.grade>=FlameStrikeCameraCues.size()||
                !m2::net::IsPlayerActor(actor)||actor.dead||actor.stunned)continue;
-            const auto& cue=FlameStrikeCameraCues[cast.grade];
+            const auto& cue=cast.skill==m2::net::DragonSwirlSkillId?dragonSwirlGrades[cast.grade].camera:FlameStrikeCameraCues[cast.grade];
             const auto age=std::uint32_t(now-cast.startedMs);
             if(age>=1500u||!CrossedCameraWaveCue(cue,age,frameMs))continue;
             const auto sampled=m2::net::GameClient::SampleActorAt(actor,now);

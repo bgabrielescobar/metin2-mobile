@@ -790,6 +790,40 @@ void CheckDarkAura(const std::filesystem::path& root){
     std::cout<<"PASS Dark Aura: both smoke layers, continuous section boundaries and original textures\n";
 }
 
+void CheckDragonSwirl(const std::filesystem::path& root){
+    constexpr unsigned layers[]{4,6,6,8};
+    constexpr unsigned frames[]{16,25},indices[]{336,1056};
+    constexpr const char* meshes[]{"yonggwonpa.mde","yonggwonpabig.mde"};
+    std::string error;
+    for(unsigned i=0;i<2;++i){
+        const auto bytes=Read(root/meshes[i]);
+        std::vector<m2::effects::EffectMesh> parts;
+        Need(m2::effects::DecodeEffectMeshParts(bytes.data(),bytes.size(),parts,error)&&parts.size()==1,
+             "Original Dragon Swirl mesh rejected");
+        Need(parts[0].frames.size()==frames[i]&&parts[0].frames.back().size()==indices[i],"Original MDE layout changed");
+    }
+    for(unsigned grade=0;grade<4;++grade){
+        for(unsigned layer=0;layer<layers[grade];++layer){
+            const auto bytes=Read(root/("grade"+std::to_string(grade)+"-"+std::to_string(layer)+".m2effect"));
+            m2::effects::BakedEffect effect;
+            Need(m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),effect,error)&&effect.textureCount==4&&effect.framesPerSecond==60,
+                 "Original Dragon Swirl particle layer rejected");
+            Need(m2::effects::SampleBakedEffect(effect,.49).empty()&&
+                 std::any_of(effect.frames.begin(),effect.frames.end(),[](const auto& frame){return !frame.empty();}),
+                 "Particle effect must start at its original animation event");
+        }
+    }
+    std::size_t total=0;
+    for(const char* name:{"14.dds","2.dds","yong_gwon_pa copy.dds","gwangsinjugeomred.dds","wind.tga","yong_gwon_pa_twist-1 copy.tga"}){
+        const auto bytes=Read(root/name);
+        m2::assets::DecodedTexture texture;
+        Need(m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,error),"Original Dragon Swirl texture rejected");
+        total+=texture.rgba.size();
+    }
+    Need(total<=2*1024*1024,"Dragon Swirl exceeds the effect texture budget");
+    std::cout<<"PASS Dragon Swirl: four grades, 24 particle layers, two original meshes and textures\n";
+}
+
 int main(int argc,char** argv){
     try{
         if(argc==3&&std::string(argv[1])=="--dark"){CheckDarkStrike(argv[2]);return 0;}
@@ -802,6 +836,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string(argv[1])=="--spirit-strike"){CheckSpiritStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dark-orb"){CheckDarkOrb(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dark-aura"){CheckDarkAura(argv[2]);return 0;}
+        if(argc==3&&std::string(argv[1])=="--dragon-swirl"){CheckDragonSwirl(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--finger"){CheckFingerStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--strike"){CheckStrike(argv[2]);return 0;}
         Need(argc==2,"Missing Pulso effect root");

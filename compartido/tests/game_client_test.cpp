@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -428,6 +428,7 @@ void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0){
     else if(id==34)baseMotion=4;
     else if(id==49||id==79)baseMotion=19;
     else if(id==63)baseMotion=3;
+    else if(id==DragonSwirlSkillId)baseMotion=2;
     else if(id==65)baseMotion=5;
     const auto m=EncryptedReceive(s,c,19);Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==0&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");const auto p=EncryptedReceive(s,c,12);Check(p[0]==2&&p[1]==4&&p[2]==12&&Get32(p,4)==id&&Get32(p,8)==target,"self skill request has correct target");}
 void OffensiveProtocol(Socket s,ServerCipher& c,bool twoHand){
@@ -541,11 +542,11 @@ void MentalStompProtocol(Socket s,ServerCipher& c){
     SkillPoint(s,c,7,943);ActorBarrier(s,c,4);
     AwaitClose(s);
 }
-void SuraFlameStrikeProtocol(Socket s,ServerCipher& c){
-    EncryptedSend(s,c,SkillLevels(10,FlameStrikeSkillId,1));
+void SuraAreaProtocol(Socket s,ServerCipher& c,unsigned id){
+    EncryptedSend(s,c,SkillLevels(10,id,1));
     SkillPoint(s,c,7,200);SkillPoint(s,c,21,100);ActorBarrier(s,c,1);
-    ExpectSkill(s,c,FlameStrikeSkillId);
-    SkillPoint(s,c,7,133);ActorBarrier(s,c,2);
+    ExpectSkill(s,c,id);
+    SkillPoint(s,c,7,id==DragonSwirlSkillId?143:133);ActorBarrier(s,c,2);
     AwaitClose(s);
 }
 void MentalSwordShotProtocol(Socket s,ServerCipher& c){
@@ -1198,6 +1199,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         Put16(main,8,6);main[117]=2;
     }
     if(scenario==Scenario::SuraWeaponCombo)Put16(main,8,2);
+    if(scenario==Scenario::SuraDragonSwirl)Put16(main,8,2);
     if(scenario==Scenario::SuraMagicCombo){Put16(main,8,6);main[117]=2;}
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
@@ -1267,7 +1269,9 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         return;
     }
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
-    if(scenario==Scenario::SuraFlameStrike){SuraFlameStrikeProtocol(socket,cipher);return;}
+    if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){
+        SuraAreaProtocol(socket,cipher,scenario==Scenario::SuraDragonSwirl?DragonSwirlSkillId:FlameStrikeSkillId);return;
+    }
     if(scenario==Scenario::SuraDarkSummon){DarkSummonProtocol(socket,cipher);return;}
     if(scenario==Scenario::SuraDarkAura){DarkAuraProtocol(socket,cipher);return;}
     if(heal){ShamanHealProtocol(socket,cipher,scenario==Scenario::ShamanHealFull);return;}

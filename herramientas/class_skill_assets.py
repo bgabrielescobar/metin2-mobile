@@ -10,6 +10,7 @@ from export_models import motion_properties
 MASTER_SUFFIXES = ('_2', '_3', '_4')
 SURA = {
     'swaeryeong': ('swaeryeong', ''),
+    'yonggwon': ('yonggwon', ''),
     'gwigeom': ('gwigeom', ''),
     'jumagap': ('jumagap', ''),
     'maryeong': ('maryeong', ''),

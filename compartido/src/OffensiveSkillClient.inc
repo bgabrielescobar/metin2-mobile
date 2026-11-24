@@ -69,7 +69,7 @@
         if(!rule||!SkillContextReady(rule->job,rule->group)||!std::isfinite(heading)||!skills.levels[id].level||
            Remaining(OffensiveCooldown(*rule)))return false;
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
-        const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId;
+        const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
         if(selfArea?victim!=0:!MeleeEligible(victim,rule->castRange))return false;
         const auto* weapon=FindInventoryItem(inventory,{1,274});
         const auto cost=OffensiveMana(*rule,skills.levels[id].level),cooldown=OffensiveCooldownDuration(world.points[21],rule->cooldownMs);
