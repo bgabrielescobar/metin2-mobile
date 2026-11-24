@@ -1,19 +1,25 @@
 #define M2_GAME_FIXTURE_HELPERS_ONLY
 #include "game_client_test.cpp"
 #include <m2/input/SwordCombo.h>
-void ExerciseCombo(m2::input::SwordStyle style){
+void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     using m2::input::SwordStyle;
     actorPermit.store(0);
-    Server server([=](Socket s){Protocol(s,style==SwordStyle::TwoHand?Scenario::TwoHandCombo:Scenario::Combo);});GameClient client;
+    const auto scenario=race==2?Scenario::SuraWeaponCombo:race==6?Scenario::SuraMagicCombo:
+        style==SwordStyle::TwoHand?Scenario::TwoHandCombo:Scenario::Combo;
+    Server server([=](Socket s){Protocol(s,scenario);});GameClient client;
     Check(!client.BeginMeleeCombo(5002,0,90),"no combo before world");
     Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"combo start");Wait(client);
     Check(client.SelectCharacter(0),"combo selects fixture");Wait(client);Check(client.EnterWorld(),"combo enters world");Wait(client);
     auto until=[&](const std::function<bool()>& done){auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);while(client.Connected()&&!done()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(done(),"combo fixture timed out");};
-    until([&]{return client.PingsAnswered()>=11;});Check(client.SendTarget(5002),"combo requests target");actorPermit.store(1);
+    until([&]{return client.PingsAnswered()>=11;});
+    Check(client.World().race==race,"fixture uses the requested sword race");
+    if(m2::input::IsSuraSwordRace(race))
+        Check(!client.BeginMeleeCombo(0,0,90,style),"Sura requires an equipped sword");
+    Check(client.SendTarget(5002),"combo requests target");actorPermit.store(1);
     until([&]{return client.PingsAnswered()>=12;});actorPermit.store(2);
     Check(!client.BeginMeleeCombo(5002,1,90)&&!client.BeginMeleeCombo(5002,4,90)&&!client.BeginMeleeCombo(5002,0,std::numeric_limits<float>::quiet_NaN()),"combo rejects skipped, unknown and invalid rotation");
     for(unsigned step=0;step<4;++step){
-        const auto& t=m2::input::SwordComboForRace(0,style)[step];
+        const auto& t=m2::input::SwordComboForRace(race,style)[step];
         Check(client.BeginMeleeCombo(5002,step,90,style),"next original combo motion queues");const auto started=std::chrono::steady_clock::now();
         Check(!client.SendMeleeAttack(5002)&&!client.BeginMeleeCombo(5002,step,90,style),"motion cannot grant early or duplicate hits");
         const auto impact=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(t.impact/2+.006));
@@ -88,7 +94,9 @@ int main(){try{
     Check(sodium_init()>=0,"sodium initialization");
     ExerciseCombo(m2::input::SwordStyle::OneHand);
     ExerciseCombo(m2::input::SwordStyle::TwoHand);
+    ExerciseCombo(m2::input::SwordStyle::OneHand,2);
+    ExerciseCombo(m2::input::SwordStyle::OneHand,6);
     ExerciseFreeCombo(false);
     ExerciseFreeCombo(true);
-    std::cout<<"PASS both encrypted sword styles: four motions, four timed hits, original sequence and recovery\n";return 0;
+    std::cout<<"PASS Warrior and Sura sword combos: four encrypted motions, timed hits and recovery\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL combo: "<<e.what()<<'\n';return 1;}}

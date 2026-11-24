@@ -10,6 +10,13 @@
         std::optional<float> classSkillHeading{};
     };
     ActorFrameMotion SampleActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
+        if(m2::input::IsSuraSwordRace(actor.race)&&!pose.moving){
+            if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
+                const auto clip=AttackClip(m2::input::SwordStyle::OneHand,swing->step-1);
+                if(visual.view->HasAnimation(visual.key,clip))
+                    return {clip,swing->elapsed,false,false,actor.basicSwing.heading};
+            }
+        }
         if(const auto cast=ActiveRemoteWarriorCast(actor,frameActorTime);
            cast&&visual.view->HasAnimation(visual.key,cast->rule->clip))
             return {cast->rule->clip,cast->elapsed,false};

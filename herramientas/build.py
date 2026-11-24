@@ -28,7 +28,7 @@ from shaman_weapon_assets import package_shaman_weapons
 from ground_assets import package_ground_items
 from skinned_assets import package_armors
 from terrain_materials import package_materials
-from combo_assets import package_battle
+from combo_assets import package_battle, package_sura_battle
 from skill_assets import package_skills
 from class_skill_assets import package_sura_skills, package_ninja_shaman_skills
 from offensive_assets import package_offensive
@@ -211,6 +211,7 @@ def package_apk(args, sdk, abis):
         armors=package_armors(archive)
         terrain_materials=package_materials(archive)
         battle=package_battle(archive)
+        battle['sura']=package_sura_battle(archive)
         skills=package_skills(archive)
         sura_skills=package_sura_skills(archive)
         ninja_shaman_skills=package_ninja_shaman_skills(archive)

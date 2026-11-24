@@ -1,4 +1,4 @@
-// Original four-hit warrior combos, with one buffered input per swing.
+// Original four-hit sword combos, with one buffered input per swing.
     std::string AttackClip(m2::input::SwordStyle style,unsigned step)const {
         std::string name=style==m2::input::SwordStyle::TwoHand?"attack_twohand":"attack";
         return step?name+std::to_string(step+1):name;
@@ -83,7 +83,12 @@
         };
         if(modelRace<8)switch(modelRace%4){
         case 1:return loadClass(NinjaSkillIcons);
-        case 2:return loadClass(SuraSkillIcons)&&LoadBattleClip("dark_summon","sura-skills");
+        case 2:{
+            const auto& timings=m2::input::SwordComboForRace(modelRace);
+            for(unsigned step=0;step<timings.size();++step)
+                if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::OneHand,step),"sura-battle",timings[step].duration))return false;
+            return loadClass(SuraSkillIcons)&&LoadBattleClip("dark_summon","sura-skills");
+        }
         case 3:return loadClass(ShamanSkillIcons);
         }
         if(modelRace!=0&&modelRace!=4)return true;
@@ -151,18 +156,18 @@
         WorldReport();
         return true;
     }
-    bool WarriorShouldApproach()const{
+    bool SwordShouldApproach()const{
         const auto* target=SelectedActor();
         if(!target||!m2::net::IsAttackableMeleeTarget(*target,game.Target()))return false;
         if(targetApproach.vid)return true;
         const auto pose=game.SampleActor(*target);
         return !BasicTargetInReach(pose)&&!EnemyWithinSwordReach();
     }
-    bool IsSura()const{return modelRace==2||modelRace==6;}
+    bool IsSura()const{return m2::input::IsSuraSwordRace(modelRace);}
     bool IsShaman()const{return modelRace==3||modelRace==7;}
-    bool UsesTargetedBasicAttack()const{return IsNinja()||IsSura()||IsShaman();}
+    bool UsesTargetedBasicAttack()const{return IsNinja()||IsShaman();}
     bool TargetedBasicWeaponEquipped()const{
-        if(!UsesTargetedBasicAttack())return false;
+        if(!UsesTargetedBasicAttack()&&!IsSura())return false;
         const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
         if(!item||item->vnum!=weaponVnum||!weaponView.Ready())return false;
         if(IsNinja())return weaponHands==3||NinjaBowSelected();
@@ -170,7 +175,9 @@
     }
     bool BasicAttackWeaponEquipped()const{return WarriorSwordEquipped()||TargetedBasicWeaponEquipped();}
     bool BattleReady()const {
-        if(!WarriorSwordEquipped()||!armorError.empty()||!battleError.empty()||!characterView.HasAnimation("dead"))return false;
+        if(!armorError.empty()||!battleError.empty())return false;
+        if(IsSura()?(!TargetedBasicWeaponEquipped()||game.World().mountVnum||game.World().appearanceRace!=modelRace):
+                     (!WarriorSwordEquipped()||!characterView.HasAnimation("dead")))return false;
         const auto style=BattleStyle();
         for(unsigned step=0;step<4;++step)if(!characterView.HasAnimation(AttackClip(style,step)))return false;
         return true;
@@ -246,7 +253,7 @@
     }
     void AdvanceStrike(double impact){
         if(!strikeAdvancePending)return;
-        const auto [side,forward]=m2::input::SwordAdvance(strikeStyle)[strike.Step()];
+        const auto [side,forward]=m2::input::SwordAdvance(strikeStyle,modelRace)[strike.Step()];
         const float angle=heading*3.141592654f/180.f;
         const float dx=side*std::cos(angle)+forward*std::sin(angle);
         const float dy=forward*std::cos(angle)-side*std::sin(angle);
@@ -298,7 +305,7 @@
         const float radians=heading*3.141592654f/180.f;
         pose.position[0]+=std::sin(radians)*targetedAdvanceDistance*weight;
         pose.position[1]-=std::cos(radians)*targetedAdvanceDistance*weight;
-        const float twist=IsNinja()?18.f:(IsShaman()?9.f:14.f);
+        const float twist=IsNinja()?18.f:9.f;
         pose.heading+=twist*weight;
         return pose;
     }
@@ -311,7 +318,7 @@
         };
         if(!TargetedBasicWeaponEquipped()){
             if(IsShaman())return tell("Equipa una campana o un abanico");
-            return tell(IsNinja()?"Equipa dagas o un arco":"Equipa una espada de una mano");
+            return tell("Equipa dagas o un arco");
         }
         const bool bow=NinjaBowSelected();
         const auto& world=game.World();
@@ -366,7 +373,7 @@
         }else{
             basicBowFlight.reset();
             targetedSlashStarted=started;
-            const float advance=IsNinja()?42.f:(IsShaman()?24.f:36.f);
+            const float advance=IsNinja()?42.f:24.f;
             targetedAdvanceDistance=std::clamp(distance-90.f,0.f,advance);
             PlayGameSound(8);
         }
@@ -385,7 +392,7 @@
         const float t=float(age)/durationMs;
         const float x=sx*width,y=sy*height,stretch=scale*(.65f+t*.55f);
         const bool dual=IsNinja();
-        const std::uint32_t tint=dual?0x00b4f5ff:(IsShaman()?0x00ffdb87:0x00d99aff);
+        const std::uint32_t tint=dual?0x00b4f5ff:0x00ffdb87;
         const std::uint32_t color=(std::uint32_t(220.f*(1.f-t))<<24)|tint;
         for(unsigned i=0;i<(dual?2u:1u);++i){
             const float side=i?1.f:-1.f;
@@ -430,14 +437,14 @@
         if(!ManualEligible())return false;
         if(UsesTargetedBasicAttack())return RequestTargetedBasicAttack();
         if(!BattleReady()){
-            movementMessage="Equipa una espada de una mano o un arma de dos manos del guerrero";
+            movementMessage=IsSura()?"Equipa una espada de una mano":"Equipa una espada de una mano o un arma de dos manos del guerrero";
             WorldReport();return false;
         }
         if(strike.Active()){
             if(!strike.Queue(modelSeconds,.13))return false;
             ++comboInputsQueued;WorldReport();Report();return true;
         }
-        if(WarriorShouldApproach()&&ApproachToAttack())return true;
+        if(SwordShouldApproach()&&ApproachToAttack())return true;
         CancelQuestTravel();CancelLootApproach();CancelNpcApproach();CancelOffensiveApproach();
         SuspendManualMovement();StopMovement();
         return BeginStrike();
@@ -511,7 +518,7 @@
                 WorldReport();Report();
             }
             if(!strike.Active()){CancelCombat();characterView.SetAnimation("idle",modelSeconds,.14);WorldReport();Report();}
-        }else if(held&&StrikeEligible()&&!moving&&!(WarriorShouldApproach()&&ApproachToAttack()))BeginStrike();
+        }else if(held&&StrikeEligible()&&!moving&&!(SwordShouldApproach()&&ApproachToAttack()))BeginStrike();
     }
     void BattleDiagnostics(std::ostringstream& out)const {
         const auto& c=game.Combat();out<<",\"combat_ready\":"<<((UsesTargetedBasicAttack()?TargetedBasicWeaponEquipped():BattleReady())?"true":"false")<<",\"combat_active\":"<<(strike.Active()?"true":"false")

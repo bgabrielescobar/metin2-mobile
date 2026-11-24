@@ -397,6 +397,11 @@
             const auto style=battleGreatswords.count(actor.parts[WeaponPart])?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
             const auto& step=m2::input::SwordComboForRace(actor.race,style)[std::min(swing.step,4u)-1];
             duration=float(step.duration);impact=float(step.impact);
+        }else if(m2::input::IsSuraSwordRace(actor.race)){
+            if(!battleSwords.count(actor.parts[WeaponPart])||swing.step>m2::input::SuraSwordMotions.size())return std::nullopt;
+            const auto step=swing.step-1;
+            const auto& timing=step<4?m2::input::SwordComboForRace(actor.race)[step]:m2::input::SuraSwordMotions[step];
+            duration=float(timing.duration);impact=float(timing.impact);
         }
         if(elapsed>=duration)return std::nullopt;
         return RemoteSwingFrame{elapsed,impact,duration,swing.step};
@@ -434,7 +439,7 @@
             pose.heading=cast->heading;
             return pose;
         }
-        if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
+        if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);swing&&!m2::input::IsSuraSwordRace(actor.race)){
             pose.heading=actor.basicSwing.heading;
             return ApplySkillBodyPose(pose,RemoteSwingBody(*swing));
         }
@@ -459,6 +464,7 @@
             const auto found=game.Actors().find(vid);
             if(found==game.Actors().end())continue;
             const auto& actor=found->second;
+            if(m2::input::IsSuraSwordRace(actor.race))continue;
             const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);
             if(!swing||swing->elapsed<swing->impact)continue;
             const auto age=std::uint32_t((swing->elapsed-swing->impact)*1000.f);

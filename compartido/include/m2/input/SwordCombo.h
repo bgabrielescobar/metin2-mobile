@@ -28,13 +28,33 @@ inline constexpr std::array<SwordStrike,4> WarriorTwoHandCombo{{
     {1.333333,.509402,.283761,.878632,.998291},
     {1.6,.652308,1.530257,1.530257,1.530257}
 }};
+// Both Sura races and doctrines register these onehand_sword motions.
+inline constexpr std::array<SwordStrike,7> SuraSwordMotions{{
+    {1.0,.238462,.401709,.666667,1.072650},
+    {1.0,.212821,.304274,.541026,.746154},
+    {1.166667,.233333,.179487,.478633,.655128},
+    {1.166667,.545641,1.266667,1.266667,1.266667},
+    {1.0,.194647,.160584,.574209,.700730},
+    {1.166667,.207218,.139092,.615977,.769262},
+    {1.166667,.451338,1.166667,1.166667,1.166667}
+}};
+inline constexpr std::array<SwordStrike,4> SuraSwordCombo{{
+    SuraSwordMotions[0],SuraSwordMotions[1],SuraSwordMotions[2],SuraSwordMotions[3]
+}};
+inline constexpr auto SuraSwordComboFemale=[](){auto t=SuraSwordCombo;t[2].duration=1.0;return t;}();
+inline constexpr bool IsSuraSwordRace(unsigned race){return race==2||race==6;}
+inline constexpr bool SupportsSwordCombo(unsigned race,SwordStyle style){
+    return race==0||race==4||(IsSuraSwordRace(race)&&style==SwordStyle::OneHand);
+}
 inline constexpr const std::array<SwordStrike,4>& SwordComboForRace(unsigned race,SwordStyle style=SwordStyle::OneHand){
+    if(IsSuraSwordRace(race))return race==6?SuraSwordComboFemale:SuraSwordCombo;
     if(style==SwordStyle::TwoHand)return WarriorTwoHandCombo;
     return race==4?WarriorSwordComboFemale:WarriorSwordCombo;
 }
 // Ground-plane accumulation from combo_01..04.msa, identical for both races.
 // PC stores forward along negative Y. The second component here is forward distance.
-inline constexpr std::array<std::array<float,2>,4> SwordAdvance(SwordStyle style){
+inline constexpr std::array<std::array<float,2>,4> SwordAdvance(SwordStyle style,unsigned race=0){
+    if(IsSuraSwordRace(race))return {{{0,126.02f},{0,80.07f},{0,133.56f},{0,115.82f}}};
     if(style==SwordStyle::TwoHand)return {{{0,139.49f},{-12.75f,106.62f},{0,155.03f},{0,139.85f}}};
     return {{{0,131.76f},{0,85.25f},{0,143.01f},{-12.89f,105.52f}}};
 }
@@ -42,7 +62,7 @@ class SwordCombo {
 public:
     enum class Event {None,Impact,Next,Finished};
     bool Start(std::uint32_t victim,double now,unsigned race=0,SwordStyle style=SwordStyle::OneHand){
-        if(active_||!std::isfinite(now)||now<0||(race!=0&&race!=4))return false;
+        if(active_||!std::isfinite(now)||now<0||!SupportsSwordCombo(race,style))return false;
         active_=true;victim_=victim;step_=0;race_=race;style_=style;started_=now;queued_=hit_=false;return true;
     }
     bool Queue(double now,double earlyBuffer=0){

@@ -461,9 +461,11 @@ struct GameClient::Impl {
         return item?item->vnum:0;
     }
     bool BeginMeleeCombo(std::uint32_t vid,unsigned step,float heading,m2::input::SwordStyle style){
-        if(step>3||!(vid?MeleeEligible(vid):MeleeContextReady())||!movement.clockReady||!std::isfinite(heading)||(world.race!=0&&world.race!=4))return false;
+        if(step>3||!(vid?MeleeEligible(vid):MeleeContextReady())||!movement.clockReady||!std::isfinite(heading)||
+           !m2::input::SupportsSwordCombo(world.race,style))return false;
         const auto weapon=EquippedMeleeWeapon();
         if(style==m2::input::SwordStyle::TwoHand&&!weapon)return false;
+        if(m2::input::IsSuraSwordRace(world.race)&&(!weapon||world.mountVnum||world.appearanceRace!=world.race))return false;
         const auto now=Clock::now();
         if(step==0){if(now<comboRecovery)return false;}
         else{

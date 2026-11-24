@@ -1,10 +1,13 @@
-"""Export and package the original four-hit warrior sword combos."""
-import csv,json,math,re,shutil,struct,subprocess
+"""Export and package original Warrior and Sura sword combos."""
+import argparse,csv,json,math,re,shutil,struct,subprocess
 from pathlib import Path
 from weapon_assets import PROJECT,GAME,RACES,block,prop,canonical,disk_path,sha
 CLIPS=('attack','attack2','attack3','attack4','dead')
 TWO_HAND_CLIPS=tuple(clip.replace('attack','attack_twohand') for clip in CLIPS[:-1])
 SWORD_TYPES=('WEAPON_SWORD','WEAPON_TWO_HANDED')
+SURA_RACES=(2,6)
+SURA_CLIPS=('attack',*(f'attack{i}' for i in range(2,8)))
+SURA_ROOT=PROJECT/'dependencias/combos-sura'
 
 def root():
     for p in (PROJECT/'dependencias/combos-android',PROJECT/'build/combo-assets-19'):
@@ -47,6 +50,73 @@ def package_battle(archive):
     if m['format']!='m2battle-v3':raise ValueError('Ejecuta combo_assets.py para exportar ambos combos.')
     for p,n in entries:archive.write(p,'assets/battle/'+n)
     return dict(format=m['format'],files=len(entries),races=[0,4],manifest_sha256=sha(base/'manifest.json'))
+
+def sura_paths():
+    return {f'race{race}/{clip}.{ext}' for race in SURA_RACES for clip in SURA_CLIPS
+            for ext in ('m2bones','m2attach')}
+
+def package_sura_battle(archive):
+    manifest=SURA_ROOT/'manifest.json'
+    catalog=json.loads(manifest.read_bytes())
+    if catalog['format']!='m2sura-sword-v1' or set(catalog['files'])!=sura_paths():
+        raise ValueError('Catálogo de combo del Sura incompleto.')
+    for name,digest in catalog['files'].items():
+        source=SURA_ROOT/name
+        if source.is_symlink() or not source.resolve().is_relative_to(SURA_ROOT.resolve()) or sha(source)!=digest:
+            raise ValueError(f'Clip del Sura modificado: {name}')
+        archive.write(source,'assets/sura-battle/'+name)
+    archive.write(manifest,'assets/sura-battle/manifest.json')
+    return dict(files=len(catalog['files']),manifest_sha256=sha(manifest))
+
+def generate_sura():
+    from class_skill_assets import pc_asset
+
+    work=PROJECT/'build/sura-combo-conversion'
+    work.mkdir(parents=True,exist_ok=True)
+    skin=PROJECT/'build/skin-export17/Release/m2_skin_export.exe'
+    weapon=PROJECT/'build/weapon-export15/Release/m2_weapon_export.exe'
+    sample=GAME/'client/assets/item/ymir work/item/weapon/00010.gr2'
+    registration=GAME/'client/assets/root/playersettingmodule.py'
+    sura_registration=registration.read_text(encoding='utf-8-sig').split('def __LoadGameSuraEx(',1)[1]
+    sword_registration=sura_registration.split('## ONEHAND_SWORD BATTLE',1)[1].split('## FISHING',1)[0]
+    if re.findall(r'chr\.MOTION_COMBO_ATTACK_(\d+),\s*"combo_(\d+)\.msa"',sword_registration)!=[(str(i),f'{i:02}') for i in range(1,8)]:
+        raise ValueError('Cambió el registro de animaciones del Sura.')
+    if re.findall(r'COMBO_TYPE_1, COMBO_INDEX_(\d+), chr\.MOTION_COMBO_ATTACK_(\d+)',sword_registration)!=[(str(i),str(i)) for i in range(1,5)]:
+        raise ValueError('Cambió la secuencia básica del Sura.')
+
+    sources={registration,sample}
+    timings={}
+    for race in SURA_RACES:
+        script,pack,job=RACES[race]
+        base=f'ymir work/{pack}/{job}'
+        msm=GAME/'client/assets/root/msm'/(script+'.msm')
+        text=msm.read_text(encoding='utf-8-sig')
+        body=disk_path(canonical(prop(block(text,'ShapeData00'),'Model',prop(text,'BaseModelFileName')),base))
+        hair=disk_path(canonical(prop(block(text,'HairData00'),'Model'),base))
+        sources.update((msm,body,hair))
+        out=SURA_ROOT/f'race{race}'
+        out.mkdir(parents=True,exist_ok=True)
+        for step,clip in enumerate(SURA_CLIPS,1):
+            msa=pc_asset(f'{base}/onehand_sword/combo_{step:02}.msa')
+            text=msa.read_text(encoding='utf-8-sig')
+            motion=pc_asset(canonical(prop(text,'MotionFileName'),base))
+            sources.update((msa,motion))
+            keys=('MotionDuration','AttackingStartTime','PreInputTime','DirectInputTime','InputLimitTime')
+            rows=dict(re.findall(r'(?m)^[ \t]*(\w+)[ \t]+([^\r\n]+)',text))
+            timing={name:float(rows[key]) for name,key in zip(('duration','impact','pre','direct','limit'),keys)}
+            timing['accumulation']=[float(value) for value in rows.get('Accumulation','0 0 0').split()]
+            if timings.setdefault(clip,timing)!=timing:
+                raise ValueError(f'Los tiempos del combo difieren entre razas: {clip}')
+            dest=work/f'race{race}-{clip}.m2model'
+            attach=work/f'hand{race}-{clip}.m2model'
+            subprocess.run([skin,dest,body,motion,hair],check=True,timeout=60)
+            subprocess.run([weapon,attach,body,motion,'--attach',sample,'equip_right'],check=True,timeout=60)
+            shutil.copyfile(dest.with_suffix('.m2bones'),out/f'{clip}.m2bones')
+            shutil.copyfile(attach.with_suffix('.m2attach'),out/f'{clip}.m2attach')
+    data=dict(format='m2sura-sword-v1',timings=timings,
+              sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
+              files={n:sha(SURA_ROOT/n) for n in sorted(sura_paths())})
+    (SURA_ROOT/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')
 
 def generate():
     out=PROJECT/'dependencias/combos-android';out.mkdir(exist_ok=True);work=PROJECT/'build/combo-conversion19';work.mkdir(exist_ok=True)
@@ -97,4 +167,7 @@ def generate():
     (out/'manifest.json').write_text(json.dumps(m,indent=2)+'\n',encoding='utf-8');files(out)
     print(json.dumps(dict(success=True,clips=len(names)//2,files=len(names),bytes=sum(r['bytes'] for r in m['files']))))
 
-if __name__=='__main__':generate()
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sura',action='store_true')
+    (generate_sura if parser.parse_args().sura else generate)()

@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -685,10 +685,11 @@ void SkillsProtocol(Socket s,ServerCipher& c,bool twoHand){
     EncryptedSend(s,c,ActorIdBytes(0x0217,9001));ActorBarrier(s,c,11);
     EncryptedSend(s,c,SkillLevels(10,4,41));AwaitClose(s);
 }
-void ComboProtocol(Socket socket,ServerCipher& cipher,bool twoHand){
+void ComboProtocol(Socket socket,ServerCipher& cipher,bool twoHand,bool sura){
     auto actor=AddActorBytes(5002,101,0);Put32(actor,12,469500);Put32(actor,16,964200);EncryptedSend(socket,cipher,actor);
     auto speed=ActorIdBytes(0x0215,9001,17);speed[8]=17;Put32(speed,13,1000);EncryptedSend(socket,cipher,speed);ActorBarrier(socket,cipher,1);
     if(twoHand)EncryptedSend(socket,cipher,InventorySet(274,3000));
+    if(sura)EncryptedSend(socket,cipher,InventorySet(274,15));
     ExpectTarget(socket,cipher,5002);EncryptedSend(socket,cipher,TargetBytes(5002,80));ActorBarrier(socket,cipher,2);
     for(unsigned step=0;step<4;++step){
         const auto motion=EncryptedReceive(socket,cipher,19);
@@ -1196,6 +1197,8 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDarkSummon||scenario==Scenario::SuraDarkAura){
         Put16(main,8,6);main[117]=2;
     }
+    if(scenario==Scenario::SuraWeaponCombo)Put16(main,8,2);
+    if(scenario==Scenario::SuraMagicCombo){Put16(main,8,6);main[117]=2;}
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
     if(heal||ally){Put16(main,8,7);main[117]=scenario==Scenario::ShamanAllyBuff?1:2;}
@@ -1277,7 +1280,10 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::MentalStomp){MentalStompProtocol(socket,cipher);return;}
     if(scenario==Scenario::MentalSwordShot){MentalSwordShotProtocol(socket,cipher);return;}
     if(scenario==Scenario::Skills||scenario==Scenario::TwoHandSkills){SkillsProtocol(socket,cipher,scenario==Scenario::TwoHandSkills);return;}
-    if(scenario==Scenario::Combo||scenario==Scenario::TwoHandCombo){ComboProtocol(socket,cipher,scenario==Scenario::TwoHandCombo);return;}
+    const bool suraCombo=scenario==Scenario::SuraWeaponCombo||scenario==Scenario::SuraMagicCombo;
+    if(scenario==Scenario::Combo||scenario==Scenario::TwoHandCombo||suraCombo){
+        ComboProtocol(socket,cipher,scenario==Scenario::TwoHandCombo,suraCombo);return;
+    }
     if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo){FreeComboProtocol(socket,cipher,scenario==Scenario::AssistedFreeCombo);return;}
     if(scenario>=Scenario::WorldActions&&scenario<=Scenario::GroundCapacity){WorldActionsProtocol(socket,cipher,scenario);return;}
     AwaitClose(socket);

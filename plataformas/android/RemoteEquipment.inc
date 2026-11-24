@@ -58,6 +58,13 @@
             clips.emplace(name,std::move(clip));
         };
         const auto* classFolder=OriginalClassSkillFolder(job);
+        if(m2::input::IsSuraSwordRace(race)){
+            for(unsigned step=0;step<m2::input::SuraSwordMotions.size();++step){
+                const auto name=AttackClip(m2::input::SwordStyle::OneHand,step);
+                const auto duration=step<4?m2::input::SwordComboForRace(race)[step].duration:m2::input::SuraSwordMotions[step].duration;
+                load(name.c_str(),"sura-battle",duration,false);
+            }
+        }
         for(const auto& rule:m2::net::OffensiveRules)
             if(rule.job==job)load(job?OriginalClassSkillMotion(rule.id):rule.clip,
                                   job?classFolder:"offensive",job?0:rule.duration,false);
