@@ -141,7 +141,7 @@ struct GameActor {
     std::uint32_t guildId=0,level=0,mountVnum=0;
     std::int16_t alignment=0;
     std::string name;
-    bool nameReceived=false,walking=false,dead=false,stunned=false;
+    bool nameReceived=false,walking=false,dead=false,stunned=false,pvpFightWithLocal=false;
     // Interpolation uses a local monotonic clock, independent of PING changes.
     // x/y remain the last server coordinates while startX/Y is the sampled
     // presentation position reached before the latest MOVE was received.
@@ -213,6 +213,13 @@ inline bool IsSelectableActor(const GameActor& actor){
 inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& target){
     return actor.vid&&IsCombatTargetType(actor.type)&&!actor.dead&&target.requestedVid==actor.vid&&
         target.vid==actor.vid&&target.hpKnown;
+}
+inline bool IsDispelPlayerTarget(const GameActor& actor){
+    return actor.vid&&!actor.dead&&actor.pvpFightWithLocal&&IsPlayerActor(actor);
+}
+inline bool IsAttackableOffensiveTarget(unsigned skill,const GameActor& actor,const GameTarget& target){
+    return IsAttackableMeleeTarget(actor,target)||
+        (skill==DispelSkillId&&IsDispelPlayerTarget(actor)&&actor.vid==target.requestedVid&&actor.vid==target.vid);
 }
 
 // Received damage is an event, not an attack acknowledgement or an HP total.

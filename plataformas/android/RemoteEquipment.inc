@@ -59,7 +59,6 @@
         };
         const auto* classFolder=OriginalClassSkillFolder(job);
         if(m2::input::IsSuraSwordRace(race)){
-            load("pabeop",classFolder,0,false);
             for(unsigned step=0;step<m2::input::SuraSwordMotions.size();++step){
                 const auto name=AttackClip(m2::input::SwordStyle::OneHand,step);
                 const auto duration=step<4?m2::input::SwordComboForRace(race)[step].duration:m2::input::SuraSwordMotions[step].duration;

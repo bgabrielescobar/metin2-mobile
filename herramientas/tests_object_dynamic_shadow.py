@@ -40,7 +40,7 @@ class ObjectDynamicShadowContracts(unittest.TestCase):
 
     def test_android_version_identifies_receiver_build(self):
         manifest = (PROJECT / 'plataformas/android/AndroidManifest.xml').read_text(encoding='utf-8')
-        self.assertIn('android:versionCode="207" android:versionName="1.0.105"', manifest)
+        self.assertIn('android:versionCode="208" android:versionName="1.0.106"', manifest)
 
 
 if __name__ == '__main__':

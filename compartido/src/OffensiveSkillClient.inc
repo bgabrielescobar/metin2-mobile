@@ -22,22 +22,27 @@
         return state==GameState::World&&cipher.active&&world.mainCharacterReady&&world.pointsReady&&world.race<8&&world.race%4==rule.job&&
             world.appearanceRace==world.race&&!world.mountVnum&&world.skillGroup==rule.group&&skills.levels[rule.id].level&&world.points[5]>0&&!combat.dead&&!combat.stunned&&!movement.moving&&
             !skills.pending&&!inventory.action.pending&&!ground.pending&&!revival.pending&&!npc.awaitingReply&&!npc.answerPending&&!npc.shop.open&&!npc.shopClosing&&!npc.dialogue.visible&&
-            (rule.delivery==OffensiveDelivery::SelfArea||(weapon&&weapon->vnum==offensiveWeapon))&&
+            (!OffensiveRequiresWeapon(rule)||(weapon&&weapon->vnum==offensiveWeapon))&&
             (offensive.windowClosed||OffensiveArrowsReady(rule));
     }
     bool QueueOffensiveUse(const OffensiveRule& rule,std::uint32_t victim,unsigned cooldown){
-        std::array<unsigned char,12> use{};
-        Write16(use.data(),0x0402);Write16(use.data()+2,use.size());
-        Write32(use.data()+4,rule.id);Write32(use.data()+8,victim);
-        if(!Queue(use.data(),use.size()))return false;
+        std::array<unsigned char,28> frames{};
+        const unsigned aimBytes=rule.id==DispelSkillId?16:0;
+        if(aimBytes)WriteFlyTarget(frames.data(),actors.at(victim));
+        auto* use=frames.data()+aimBytes;
+        Write16(use,0x0402);Write16(use+2,12);
+        Write32(use+4,rule.id);Write32(use+8,victim);
+        if(!Queue(frames.data(),aimBytes+12))return false;
         offensiveFrames.push_back({output.size(),1});
         OffensiveCooldown(rule)=Clock::now()+std::chrono::milliseconds(cooldown+250);
         ++offensive.castsQueued;
         return true;
     }
     const GameActor* OffensiveVictimInRange(const OffensiveRule& rule)const{
-        const auto* victim=SelectedCombatTarget(offensiveTarget);
-        if(!victim||victim->generation!=offensiveTargetGeneration)return nullptr;
+        const auto found=actors.find(offensiveTarget);
+        if(found==actors.end()||found->second.generation!=offensiveTargetGeneration||
+           !IsAttackableOffensiveTarget(rule.id,found->second,target))return nullptr;
+        const auto* victim=&found->second;
         const auto pose=GameClient::SampleActorAt(*victim,MonotonicMs());
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
@@ -46,7 +51,11 @@
     bool QueueOffensiveShot(const OffensiveRule& rule){
         const auto* victim=OffensiveVictimInRange(rule);
         if(!victim)return false;
-        if(!QueueTargetedShot(*victim,static_cast<unsigned char>(rule.id)))return false;
+        if(rule.id==DispelSkillId){
+            std::array<unsigned char,5> shot{};
+            Write16(shot.data(),0x0403);Write16(shot.data()+2,shot.size());shot[4]=DispelSkillId;
+            if(!Queue(shot.data(),shot.size()))return false;
+        }else if(!QueueTargetedShot(*victim,static_cast<unsigned char>(rule.id)))return false;
         offensiveFrames.push_back({output.size(),3});
         offensiveVictims.insert(offensiveTarget);
         offensive.latestVictims=1;
@@ -70,14 +79,17 @@
            Remaining(OffensiveCooldown(*rule)))return false;
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
         const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
-        if(selfArea?victim!=0:!MeleeEligible(victim,rule->castRange))return false;
+        const auto found=actors.find(victim);
+        if(selfArea?victim!=0:(!MeleeContextReady()||found==actors.end()||
+           !IsAttackableOffensiveTarget(id,found->second,target)))return false;
         const auto* weapon=FindInventoryItem(inventory,{1,274});
         const auto cost=OffensiveMana(*rule,skills.levels[id].level),cooldown=OffensiveCooldownDuration(world.points[21],rule->cooldownMs);
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x,y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
-        if(!cooldown||world.points[7]<int(cost)||output.size()+31>MaxBuffer)return false;
+        const unsigned castBytes=id==DispelSkillId?47:31;
+        if(!cooldown||world.points[7]<int(cost)||output.size()+castBytes>MaxBuffer)return false;
         if(!selfArea){
-            if(!weapon||!weapon->vnum||!OffensiveArrowsReady(*rule))return false;
-            const auto pose=GameClient::SampleActorAt(actors.at(victim),MonotonicMs());
+            if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
+            const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
             const auto distance=std::hypot(double(pose.x)-x,double(pose.y)-y);
             if(distance<rule->minimumRange||distance>rule->castRange)return false;
         }

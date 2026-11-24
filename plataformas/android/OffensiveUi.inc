@@ -587,7 +587,7 @@
     }
     bool OffensivePresentationReady(const m2::net::OffensiveRule& rule)const{
         if(rule.job){
-            if(rule.delivery!=m2::net::OffensiveDelivery::SelfArea&&!TargetedBasicWeaponEquipped())return false;
+            if(m2::net::OffensiveRequiresWeapon(rule)&&!TargetedBasicWeaponEquipped())return false;
             const auto* clip=OriginalClassSkillMotion(rule.id);
             if(!clip||!characterView.HasAnimation(clip))return false;
             if(rule.job!=1)return true;
@@ -603,6 +603,10 @@
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
             if(rule.id==m2::net::DragonSwirlSkillId)BeginDragonSwirl();
+            if(rule.id==m2::net::DispelSkillId){
+                dispelLocalGrade=game.Skills().levels[rule.id].master;
+                BeginClassSkillFlight(rule.id);
+            }
             if(rule.id==m2::net::FireArrowSkillId)fireArrowGrade=game.Skills().levels[rule.id].master;
             if(rule.id==m2::net::LightningShotSkillId){
                 lightningShotGrade=game.Skills().levels[rule.id].master;
@@ -646,7 +650,8 @@
         if(!level){OpenSkills();skillMessage="Aprende "+std::string(rule.name)+" con un punto";Report();return false;}
         if(!OffensivePresentationReady(rule)){
             skillMessage=movementMessage=rule.job?(rule.arrows?"Equipa un arco":rule.job==1?"Equipa dagas":
-                rule.job==2&&TargetedBasicWeaponEquipped()?"La animación todavía no está preparada":"Equipa un arma de tu clase"):
+                rule.job==2&&(!m2::net::OffensiveRequiresWeapon(rule)||TargetedBasicWeaponEquipped())?
+                "La animación todavía no está preparada":"Equipa un arma de tu clase"):
                 rule.delivery==m2::net::OffensiveDelivery::SelfArea?"La animación todavía no está preparada":"Equipa una espada o un arma de dos manos del guerrero";
             WorldReport();Report();return false;
         }
@@ -667,7 +672,14 @@
             else skillMessage=movementMessage="Espera antes de lanzar";
             WorldReport();Report();return started;
         }
-        auto* actor=SelectedActor();std::uint32_t id=actor&&m2::net::IsCombatTargetType(actor->type)&&!actor->dead?actor->vid:0;
+        const auto* actor=SelectedActor();
+        std::uint32_t id=actor&&m2::net::IsCombatTargetType(actor->type)&&!actor->dead?actor->vid:0;
+        if(rule.id==m2::net::DispelSkillId&&actor&&m2::net::IsPlayerActor(*actor)){
+            if(!m2::net::IsDispelPlayerTarget(*actor)){
+                skillMessage=movementMessage="Necesitas un PvP activo con este jugador";WorldReport();Report();return false;
+            }
+            id=actor->vid;
+        }
         if(!id){const auto list=NearbyEnemies();if(list.empty()){movementMessage="No hay enemigos cerca";WorldReport();return false;}id=list.front();}
         PrepareOffensive();
         if(game.Target().requestedVid!=id&&!game.SendTarget(id))return false;
@@ -684,8 +696,9 @@
             if(!rule||game.GetState()!=m2::net::GameState::World||!OffensivePresentationReady(*rule)||
                game.Target().requestedVid!=offensiveEnemy||now-offensiveApproachStarted>std::chrono::seconds(15)){
                 CancelOffensiveApproach();movementMessage="Acercamiento cancelado";return;}
-            if(game.Target().vid!=offensiveEnemy||!game.Target().hpKnown)return;
-            const auto* actor=SelectedActor();if(!actor||!m2::net::IsAttackableMeleeTarget(*actor,game.Target())){CancelOffensiveApproach();return;}
+            if(game.Target().vid!=offensiveEnemy)return;
+            const auto* actor=SelectedActor();
+            if(!actor||!m2::net::IsAttackableOffensiveTarget(rule->id,*actor,game.Target())){CancelOffensiveApproach();return;}
             const auto pose=game.SampleActor(*actor);const float distance=std::hypot(pose.x-GlobalX(),pose.y-GlobalY());
             const auto& cell=terrainScene.Center();
             const float x=pose.x-cell.baseX,y=pose.y-cell.baseY;

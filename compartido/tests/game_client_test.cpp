@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -418,7 +418,7 @@ void CombatProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
 Bytes SkillLevels(unsigned stride,unsigned id=0,unsigned level=0){auto p=Frame(stride==1?0x021a:0x021b,4+255*stride);if(id)p[4+stride*id+(stride==1?0:1)]=level;return p;}
 void SkillPoint(Socket s,ServerCipher& c,unsigned point,unsigned value){auto p=Frame(0x0215,17);Put32(p,4,9001);p[8]=point;Put32(p,13,value);EncryptedSend(s,c,p);}
 void SkillEffect(Socket s,ServerCipher& c,unsigned id,unsigned point){auto p=Frame(0x0a20,25);Put32(p,4,id);p[8]=point;Put32(p,9,5);Put32(p,17,65);EncryptedSend(s,c,p);}
-void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0){
+void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0,unsigned aimX=0){
     const bool shamanSupport=(id>=94&&id<=96)||(id>=109&&id<=111);
     unsigned baseMotion=shamanSupport?id-90:id;
     if(id==31||id==61||id==91)baseMotion=1;
@@ -431,7 +431,16 @@ void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0){
     else if(id==DragonSwirlSkillId)baseMotion=2;
     else if(id==FearSkillId)baseMotion=4;
     else if(id==65)baseMotion=5;
-    const auto m=EncryptedReceive(s,c,19);Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==0&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");const auto p=EncryptedReceive(s,c,12);Check(p[0]==2&&p[1]==4&&p[2]==12&&Get32(p,4)==id&&Get32(p,8)==target,"self skill request has correct target");}
+    else if(id==DispelSkillId)baseMotion=6;
+    const auto m=EncryptedReceive(s,c,19);
+    Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==0&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");
+    if(aimX){
+        auto aim=ActorIdBytes(0x0404,target,16);Put32(aim,8,aimX);Put32(aim,12,964200);
+        Check(EncryptedReceive(s,c,16)==aim,"Dispel advertises the target before casting");
+    }
+    const auto p=EncryptedReceive(s,c,12);
+    Check(p[0]==2&&p[1]==4&&p[2]==12&&Get32(p,4)==id&&Get32(p,8)==target,"skill request has correct target");
+}
 void OffensiveProtocol(Socket s,ServerCipher& c,bool twoHand){
     EncryptedSend(s,c,SkillLevels(10));SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);SkillPoint(s,c,28,4);EncryptedSend(s,c,InventorySet(274,twoHand?3000:15));
     for(unsigned i=0;i<13;++i){
@@ -1102,10 +1111,12 @@ struct ClassAttackCase {
     unsigned race,group,id,weapon,cost,range;
     bool projectile,arrows=false;
 };
-constexpr std::array<ClassAttackCase,8> ClassAttackCases{{
+constexpr std::array<ClassAttackCase,10> ClassAttackCases{{
     {Scenario::NinjaAmbush,1,1,31,1000,48,240,false},
     {Scenario::NinjaFireArrow,5,2,48,2000,56,2500,true,true},
     {Scenario::SuraFinger,2,1,61,15,37,240,false},
+    {Scenario::SuraDispel,2,1,66,0,36,1800,true},
+    {Scenario::SuraDispelDuel,6,1,66,0,36,1800,true},
     {Scenario::SuraDark,6,2,76,15,37,1500,true},
     {Scenario::SuraSpirit,2,2,80,15,46,1200,true},
     {Scenario::SuraOrb,6,2,81,15,91,1500,true},
@@ -1113,9 +1124,12 @@ constexpr std::array<ClassAttackCase,8> ClassAttackCases{{
     {Scenario::ShamanLightning,7,2,106,5000,37,1800,true}
 }};
 void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack){
-    auto mob=AddActorBytes(5002,101,0);
+    const bool duel=attack.scenario==Scenario::SuraDispelDuel;
+    auto mob=AddActorBytes(5002,duel?4:101,duel?6:0);
     Put32(mob,12,469300+attack.range+20);Put32(mob,16,964200);
+    if(duel){Put32(mob,30,1u<<16);Put32(mob,34,0);}
     EncryptedSend(s,c,mob);
+    if(duel)EncryptedSend(s,c,AdditionalBytes(5002,"Opponent",12));
     if(attack.id==FingerStrikeSkillId){
         for(unsigned vid=5003;vid<=5007;++vid){
             auto secondary=AddActorBytes(vid,101,0);
@@ -1124,7 +1138,7 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
         }
         EncryptedSend(s,c,ActorIdBytes(0x0217,5007,8));
     }
-    EncryptedSend(s,c,InventorySet(274,attack.weapon));
+    if(attack.weapon)EncryptedSend(s,c,InventorySet(274,attack.weapon));
     if(attack.arrows)EncryptedSend(s,c,InventorySet(279,8000));
     SkillPoint(s,c,7,200);SkillPoint(s,c,21,100);SkillPoint(s,c,28,1);
     ActorBarrier(s,c,1);
@@ -1132,15 +1146,20 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     auto learned=SkillLevels(10,attack.id,1);
     learned[4+10*SpinSkillId+1]=1;
     EncryptedSend(s,c,learned);SkillPoint(s,c,28,0);
-    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,80));
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,duel?0:80));
     ActorBarrier(s,c,2);
     const unsigned enemyX=469300+attack.range-35;
     EncryptedSend(s,c,ActorMoveBytes(5002,enemyX,964200,0,0));
     if(attack.arrows)EncryptedSend(s,c,InventoryDel(279));
     ActorBarrier(s,c,3);
     if(attack.arrows)EncryptedSend(s,c,InventorySet(279,8000));
+    auto pvp=Frame(0x0414,13);
+    if(duel){
+        Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=2;
+        EncryptedSend(s,c,pvp);
+    }
     ActorBarrier(s,c,4);
-    ExpectSkill(s,c,attack.id,5002);
+    ExpectSkill(s,c,attack.id,5002,attack.id==DispelSkillId?enemyX:0);
     const auto castReceived=std::chrono::steady_clock::now();
     ActorBarrier(s,c,5);
     const unsigned releaseX=enemyX-20;
@@ -1148,9 +1167,13 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     SkillPoint(s,c,7,200-attack.cost);
     if(attack.projectile){
         auto aim=ActorIdBytes(0x0404,5002,16);Put32(aim,8,releaseX);Put32(aim,12,964200);
-        Check(EncryptedReceive(s,c,16)==aim,"targeted class projectile aim");
+        if(attack.id!=DispelSkillId)Check(EncryptedReceive(s,c,16)==aim,"targeted class projectile aim");
         auto shot=Frame(0x0403,5);shot[4]=static_cast<unsigned char>(attack.id);
         Check(EncryptedReceive(s,c,5)==shot,"targeted class projectile type");
+        if(attack.id==DispelSkillId){
+            const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-castReceived).count();
+            Check(elapsed>=DispelRelease-.05&&elapsed<=DispelRelease+.12,"Dispel shoots at the original left hand event");
+        }
         if(attack.id==DarkStrikeSkillId){
             const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-castReceived).count();
             Check(elapsed>=DarkStrikeRelease-.05&&elapsed<=DarkStrikeRelease+.1,"Dark Strike release follows PC event");
@@ -1192,7 +1215,14 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
         Check(EncryptedReceive(s,c,11)==hit,"single typed class attack to selected enemy");
     }
     auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,150);
-    EncryptedSend(s,c,damage);EncryptedSend(s,c,TargetBytes(5002,55));
+    EncryptedSend(s,c,damage);EncryptedSend(s,c,TargetBytes(5002,duel?0:55));
+    if(duel){
+        auto outfit=ActorIdBytes(0x0209,5002,38);
+        Put32(outfit,23,1);
+        EncryptedSend(s,c,outfit);
+        pvp[12]=0;
+        EncryptedSend(s,c,pvp);
+    }
     if(attack.arrows)EncryptedSend(s,c,InventoryDel(279));
     ActorBarrier(s,c,6);AwaitClose(s);
 }

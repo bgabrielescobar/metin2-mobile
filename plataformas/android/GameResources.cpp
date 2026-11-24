@@ -2049,7 +2049,7 @@ struct GameResources::Impl {
             if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
             if(characterView.CurrentAnimation().rfind("attack",0)==0)++strikeDraws;
             DrawWeapon(renderPose);
-            DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalFlameStrikeEffects(renderPose);
+            DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalFlameStrikeEffects(renderPose);
             DrawLocalFlameSpiritSummon(renderPose);
             if(localFlameSpirit)DrawFlameSpiritOrbit(*localFlameSpirit,renderPose);
             DrawDarkProtection(localDarkProtection,renderPose);

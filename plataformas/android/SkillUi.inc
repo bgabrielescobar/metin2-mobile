@@ -1,9 +1,10 @@
 // Original skill icons, slots, thin boards and buttons; no generated UI art.
-    static constexpr std::array<std::pair<unsigned,const char*>,11> SuraSkillIcons{{
+    static constexpr std::array<std::pair<unsigned,const char*>,12> SuraSkillIcons{{
         {m2::net::FingerStrikeSkillId,"swaeryeong"},{m2::net::DragonSwirlSkillId,"yonggwon"},
         {m2::net::EnchantedBladeSkillId,"gwigeom"},
         {m2::net::FearSkillId,"gongpo"},
-        {m2::net::EnchantedArmorSkillId,"jumagap"},{m2::net::DarkStrikeSkillId,"maryeong"},
+        {m2::net::EnchantedArmorSkillId,"jumagap"},{m2::net::DispelSkillId,"pabeop"},
+        {m2::net::DarkStrikeSkillId,"maryeong"},
         {m2::net::FlameStrikeSkillId,"hwayeom"},{m2::net::FlameSpiritSkillId,"muyeong"},
         {m2::net::DarkProtectionSkillId,"heuksin"},{m2::net::SpiritStrikeSkillId,"tusok"},
         {m2::net::DarkOrbSkillId,"geomhwan"}
@@ -23,7 +24,6 @@
             if(skill==id)return clip;
         switch(id){
         case m2::net::FlyingTalismanSkillId:case m2::net::LightningShotSkillId:return "shoot";
-        case m2::net::DispelSkillId:return "pabeop";
         case m2::net::ReflectSkillId:case m2::net::AttackBuffSkillId:return "me";
         case m2::net::BlessingSkillId:case m2::net::DragonAidSkillId:
         case m2::net::SwiftSkillId:case m2::net::HealingSkillId:return "target";

@@ -1,5 +1,6 @@
     EffectView dispelView;
     std::string dispelError;
+    unsigned dispelLocalGrade=0;
     std::array<m2::model::AttachmentPose,2> dispelFinger,dispelHand;
     static constexpr std::array<unsigned,4> DispelChargeLayers{5,6,6,6},DispelImpactLayers{6,6,6,7};
     std::array<std::array<m2::effects::BakedEffect,6>,4> dispelCharge;
@@ -57,23 +58,34 @@
         return dispelView.Load(textures,dispelError);
     }
 
-    void DrawRemoteDispelPrep(const m2::net::GameActor& actor,double elapsed,const LocalRenderPose& pose){
-        const auto grade=actor.classProjectile.grade;
-        if((actor.race!=2&&actor.race!=6)||actor.classProjectile.skill!=m2::net::DispelSkillId||
-           grade>=DispelChargeLayers.size()||!dispelView.Ready())return;
-        const auto& track=dispelFinger[actor.race/4];
-        m2::model::FrameSample frame;
+    void DrawDispelPrep(unsigned race,unsigned grade,double elapsed,const LocalRenderPose& pose,
+                        const m2::model::FrameSample& frame){
+        if((race!=2&&race!=6)||grade>=DispelChargeLayers.size()||!dispelView.Ready())return;
         m2::model::Matrix4 finger;
-        if(!SampleRemoteHandFrame(track,elapsed,false,frame)||
-           !m2::model::SampleAttachment(track,frame,0,finger))return;
+        if(!m2::model::SampleAttachment(dispelFinger[race/4],frame,0,finger))return;
         constexpr m2::model::Matrix4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
         for(unsigned i=0;i<DispelChargeLayers[grade];++i){
             const bool detached=i==2;
-            const auto& effect=detached?dispelDetachedCharge[actor.race/4][grade]:dispelCharge[grade][i];
+            const auto& effect=detached?dispelDetachedCharge[race/4][grade]:dispelCharge[grade][i];
             const auto particles=m2::effects::SampleBakedEffect(effect,elapsed);
             if(!particles.empty())dispelView.Draw(particles,terrainView.WorldToClip(),pose.position,
                 pose.heading,detached?identity:finger,width,height,i==0||detached);
         }
+    }
+
+    void DrawRemoteDispelPrep(const m2::net::GameActor& actor,double elapsed,const LocalRenderPose& pose){
+        if((actor.race!=2&&actor.race!=6)||actor.classProjectile.skill!=m2::net::DispelSkillId)return;
+        m2::model::FrameSample frame;
+        if(SampleRemoteHandFrame(dispelFinger[actor.race/4],elapsed,false,frame))
+            DrawDispelPrep(actor.race,actor.classProjectile.grade,elapsed,pose,frame);
+    }
+
+    void DrawLocalDispelPrep(const LocalRenderPose& pose){
+        if(game.OffensiveSkill().id!=m2::net::DispelSkillId||!classSkillMotionEnds||
+           characterView.CurrentAnimation()!="pabeop"||game.Combat().dead||game.Combat().stunned)return;
+        m2::model::FrameSample frame;
+        if(characterView.SamplePose(modelSeconds,frame))
+            DrawDispelPrep(modelRace,dispelLocalGrade,modelSeconds-classSkillMotionEnds+m2::net::DispelDuration,pose,frame);
     }
 
     void DrawDispelFlight(const ClassSkillFlight& shot,float baseX,float baseY){

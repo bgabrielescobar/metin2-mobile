@@ -94,7 +94,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     const double radius=FingerStrikeRadius+defenseRadius;
     return distanceSquared<=radius*radius;
 }
-inline constexpr std::array<OffensiveRule,15> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,16> OffensiveRules{{
     {SpinSkillId,2,SpinGroup,SpinMaxVictims,50,130,2000,SpinName,SpinClip,SpinDuration,0,SpinRadius,
      {{{SpinImpact,SpinWindow,SpinRadius,0}}}},
     {PulseSkillId,16,2,4,60,120,1667,"Pulso espiritual","gigongcham",1.666667,125,350,
@@ -113,6 +113,8 @@ inline constexpr std::array<OffensiveRule,15> OffensiveRules{{
      {{{FingerStrikeImpact[0],FingerStrikeHitWindow,0,0}}},10000,OffensiveDelivery::SelectedHit,2},
     {DragonSwirlSkillId,2,1,12,50,150,1334,"Remolino de Dragón",nullptr,DragonSwirlDuration,0,0,
      {{{DragonSwirlImpact[0],.2,0,0}}},15000,OffensiveDelivery::SelfArea,2},
+    {DispelSkillId,6,1,5,30,120,2000,"Anular magia",nullptr,DispelDuration,0,1800,
+     {{{DispelRelease,DispelDuration-DispelRelease,0,0}}},12000,OffensiveDelivery::Projectile,2},
     {DarkStrikeSkillId,16,2,1,30,140,1467,"Golpe oscuro",nullptr,DarkStrikeDuration,0,1500,
      {{{DarkStrikeRelease,.52,0,0}}},7000,OffensiveDelivery::Projectile,2},
     {FlyingTalismanSkillId,1,1,1,30,160,1500,"Talismán volador",nullptr,FlyingTalismanDuration,0,1800,
@@ -130,12 +132,8 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
     for(const auto& rule:OffensiveRules)if(rule.id==id)return &rule;
     return nullptr;
 }
-// Receive the original PC cast while local targeting for this skill is pending.
-inline constexpr OffensiveRule DispelRemoteRule{
-    DispelSkillId,6,1,5,30,120,2000,"Anular magia",nullptr,DispelDuration,0,1800,
-    {{{DispelRelease,DispelDuration-DispelRelease,0,0}}},12000,OffensiveDelivery::Projectile,2};
-inline const OffensiveRule* RemoteOffensiveSkillRule(unsigned id){
-    return id==DispelSkillId?&DispelRemoteRule:OffensiveSkillRule(id);
+inline constexpr bool OffensiveRequiresWeapon(const OffensiveRule& rule){
+    return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId;
 }
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
@@ -152,7 +150,6 @@ inline constexpr unsigned OffensiveMotionIndex(const OffensiveRule& rule,unsigne
 }
 inline const OffensiveRule* OffensiveSkillForMotion(unsigned job,unsigned index){
     if(index>=SkillMotionGradeGap*SkillMotionGrades)return nullptr;
-    if(job==DispelRemoteRule.job&&index%SkillMotionGradeGap==DispelRemoteRule.motionIndex)return &DispelRemoteRule;
     for(const auto& rule:OffensiveRules)
         if(rule.job==job&&rule.motionIndex==index%SkillMotionGradeGap)return &rule;
     return nullptr;

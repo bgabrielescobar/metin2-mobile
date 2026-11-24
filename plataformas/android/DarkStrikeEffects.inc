@@ -233,6 +233,7 @@
                 const unsigned grade=attack.id==m2::net::DarkStrikeSkillId?darkStrikeLocalGrade:
                     attack.id==m2::net::SpiritStrikeSkillId?spiritStrikeLocalGrade:
                     attack.id==m2::net::DarkOrbSkillId?darkOrbLocalGrade:
+                    attack.id==m2::net::DispelSkillId?dispelLocalGrade:
                     attack.id==m2::net::LightningShotSkillId?lightningShotGrade:game.Skills().levels[attack.id].master;
                 const auto skill=std::find(OriginalClassFlightSkills.begin(),OriginalClassFlightSkills.end(),attack.id);
                 if(skill!=OriginalClassFlightSkills.end())

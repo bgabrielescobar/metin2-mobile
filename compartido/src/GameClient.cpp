@@ -94,6 +94,7 @@ bool WorldFrameSize(std::uint16_t header,std::uint16_t size){
     case 0x021c:case 0x021d:return size==5;case 0x0302:return size==27;case 0x0304:return (size-4)%12==0;
     case 0x0a10:return size==9;case 0x0a41:return size==12;
     case 0x0410:case 0x0413:return size==13;
+    case 0x0414:return size==13;
     case 0x0411:case 0x0412:return size==20;
     case 0x0510:case 0x0831:case 0x0843:return size==7;
     case 0x0511:case 0x0830:case 0x0842:return size==66;
@@ -546,14 +547,17 @@ struct GameClient::Impl {
         // update carries attack movement without starting a walk or a new swing.
         return comboLive&&!comboVictim&&MeleeContextReady()&&SendMovement(x,y,heading,true,true);
     }
+    static void WriteFlyTarget(unsigned char* frame,const GameActor& victim){
+        Write16(frame,0x0404);Write16(frame+2,16);
+        Write32(frame+4,victim.vid);
+        // The server resolves the VID against its current actor position.
+        Write32(frame+8,std::uint32_t(victim.x));Write32(frame+12,std::uint32_t(victim.y));
+    }
     bool QueueTargetedShot(const GameActor& victim,unsigned char type){
         // Queue the target and shot together to keep their order under encryption.
         std::array<unsigned char,21> frames{};
         if(output.size()+frames.size()>MaxBuffer)return false;
-        Write16(frames.data(),0x0404);Write16(frames.data()+2,16);
-        Write32(frames.data()+4,victim.vid);
-        // The server resolves the VID against its current actor position.
-        Write32(frames.data()+8,std::uint32_t(victim.x));Write32(frames.data()+12,std::uint32_t(victim.y));
+        WriteFlyTarget(frames.data(),victim);
         Write16(frames.data()+16,0x0403);Write16(frames.data()+18,5);
         frames[20]=type;
         return Queue(frames.data(),frames.size());
@@ -1008,7 +1012,7 @@ struct GameClient::Impl {
     void ReceiveRemoteClassProjectile(GameActor& actor,const unsigned char* packet){
         auto& projectile=actor.classProjectile;
         if(!projectile.skill||projectile.launched||actor.dead||actor.stunned||!IsPlayerActor(actor))return;
-        const auto* rule=RemoteOffensiveSkillRule(projectile.skill);
+        const auto* rule=OffensiveSkillRule(projectile.skill);
         const auto now=MonotonicMs();
         const auto target=Read32(packet+8);
         const auto x=Signed32(packet+12),y=Signed32(packet+16);
@@ -1087,6 +1091,12 @@ struct GameClient::Impl {
         }else if(header==0x0410){ReceiveDamage(packet);
         }else if(header==0x0411){ReceiveRemoteFlyTarget(packet);
         }else if(header==0x0413){ReceiveExperienceFlight(packet);ReceiveFlameSpiritFlight(packet);
+        }else if(header==0x0414){
+            const auto source=Read32(packet+4),destination=Read32(packet+8);
+            if(packet[12]<=3&&source!=destination&&(source==world.vid||destination==world.vid)){
+                const auto opponent=actors.find(source==world.vid?destination:source);
+                if(opponent!=actors.end()&&opponent->second.type==6)opponent->second.pvpFightWithLocal=packet[12]==2;
+            }
         }else if(header==0x0515||header==0x0516||header==0x0517){if(!GroundPacket(header,packet))return false;
         }else if(header==0x0518){PickupNotification(packet);
         }else if(header==0x0912){

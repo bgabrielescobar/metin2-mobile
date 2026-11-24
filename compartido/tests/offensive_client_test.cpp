@@ -308,6 +308,7 @@ void ExerciseMentalSwordShot(){
     client.Cancel();server.Join();
 }
 void ExerciseClassAttack(const ClassAttackCase& attack){
+    const bool duel=attack.scenario==Scenario::SuraDispelDuel;
     actorPermit.store(0);
     Server server([&attack](Socket s){Protocol(s,attack.scenario);});
     GameClient client;
@@ -336,16 +337,18 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
     Check(!client.UpgradeSkill(SpinSkillId)&&!client.BeginOffensiveSkill(attack.id,5002,90)&&
           client.UpgradeSkill(attack.id)&&client.SendTarget(5002),"class skill training and enemy selection");
     actorPermit.store(1);stage(2);
-    Check(client.Skills().trainingConfirmed==1&&client.Target().hpKnown&&
+    Check(client.Skills().trainingConfirmed==1&&client.Target().hpKnown!=duel&&
           !client.BeginOffensiveSkill(attack.id,5002,90),"out-of-range confirmed enemy rejected");
     actorPermit.store(2);stage(3);
+    if(duel)Check(!client.Actors().at(5002).pvpFightWithLocal&&
+                  !client.BeginOffensiveSkill(attack.id,5002,90),"Target acknowledgement and range do not authorize a PvP cast");
     if(attack.arrows)Check(!client.BeginOffensiveSkill(attack.id,5002,90),"fire arrow requires equipped ammunition");
     actorPermit.store(3);stage(4);
     Check(!client.BeginOffensiveSkill(SpinSkillId,5002,90)&&client.BeginOffensiveSkill(attack.id,5002,90)&&
           !client.BeginOffensiveSkill(attack.id,5002,90),"rejects trained wrong-class skill and duplicate");
     actorPermit.store(4);stage(5);
     Check(client.OffensiveSkill().castsSent==1&&!client.OffensiveSkill().manaObserved&&
-          !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued&&client.Target().hpPercent==80,
+          !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued&&client.Target().hpPercent==(duel?0:80),
           "cast waits for authoritative mana before release");
     actorPermit.store(5);stage(6);
     if(attack.id==FingerStrikeSkillId)
@@ -354,7 +357,7 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
     const auto& cast=client.OffensiveSkill();
     const auto expectedHits=attack.id==FingerStrikeSkillId?4u:unsigned(!attack.projectile);
     Check(cast.hitsSent==expectedHits&&cast.shotsSent==unsigned(attack.projectile)&&
-          cast.positiveDamageEvents==std::max(1u,expectedHits)&&client.Target().hpPercent==55&&client.SkillCooldownMs(attack.id),
+          cast.positiveDamageEvents==std::max(1u,expectedHits)&&client.Target().hpPercent==(duel?0:55)&&client.SkillCooldownMs(attack.id),
           "Expected release count and confirmed damage with cooldown");
     if(attack.id==FingerStrikeSkillId)
         Check(cast.windowClosed&&cast.latestVictims==4&&!client.PulseOffensiveSkill({5006}),
@@ -365,6 +368,11 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
               "presentation uses the target lifetime and latest aim sent in the shot");
     else Check(!cast.shotAimX&&!cast.shotAimY,"a melee hit does not carry projectile aim");
     if(attack.arrows)Check(!FindInventoryItem(client.Inventory(),{1,279}),"server consumes the arrow");
+    if(duel){
+        const auto& opponent=client.Actors().at(5002);
+        Check(!opponent.pvpFightWithLocal&&!ActorHasAffect(opponent,17)&&ActorHasAffect(opponent,33),
+              "Server ends the fight and replaces the opponent's buff with the Dispel affect");
+    }
     actorPermit.store(6);client.Cancel();server.Join();
 }
 void OffensiveMotionContracts(){

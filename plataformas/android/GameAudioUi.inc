@@ -110,7 +110,7 @@
                 if(std::uint32_t(now-projectile.launchedMs)>150)return std::nullopt;
                 return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,true,projectile.x,projectile.y};
             }
-            const auto* rule=m2::net::RemoteOffensiveSkillRule(projectile.skill);
+            const auto* rule=m2::net::OffensiveSkillRule(projectile.skill);
             if(!rule||std::uint32_t(now-projectile.startedMs)>=RemoteReleaseMs(*rule,projectile.grade))return std::nullopt;
             return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,false,projectile.x,projectile.y};
         }
