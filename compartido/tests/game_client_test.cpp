@@ -580,6 +580,12 @@ void MentalSwordShotProtocol(Socket s,ServerCipher& c){
         EncryptedSend(s,c,AdditionalBytes(6010+i,"RemoteCaster",12));
     }
     flyTarget(6010,5002,470400);
+    for(unsigned grade=0;grade<m2::net::SkillMotionGrades;++grade){
+        auto observer=AddActorBytes(6040+grade,grade%2?6u:2u,6);
+        Put32(observer,30,0);Put32(observer,34,0);
+        EncryptedSend(s,c,observer);
+        EncryptedSend(s,c,AdditionalBytes(6040+grade,"DispelCaster",12));
+    }
     constexpr unsigned meleeRaces[]{1,6,4};
     for(unsigned i=0;i<3;++i){
         auto observer=AddActorBytes(6020+i,meleeRaces[i],6);
@@ -624,6 +630,11 @@ void MentalSwordShotProtocol(Socket s,ServerCipher& c){
     flyTarget(9001,5002,470400);
     flyTarget(6001,5002,470400);
     for(unsigned i=0;i<5;++i)flyTarget(6010+i,i==1?5003:5002,i==1?470600:470400);
+    for(unsigned grade=0;grade<m2::net::SkillMotionGrades;++grade){
+        const auto motion=6u+grade*m2::net::SkillMotionGradeGap;
+        EncryptedSend(s,c,ActorMoveBytes(6040+grade,469900,964200,0,0x80|motion));
+        flyTarget(6040+grade,9001,469300);
+    }
     flyTarget(6010,5003,470600);
     auto bowWait=ActorMoveBytes(6010,469900,964200,0,0);
     bowWait[6]=0;

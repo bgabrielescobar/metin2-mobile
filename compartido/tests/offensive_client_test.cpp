@@ -256,6 +256,12 @@ void ExerciseMentalSwordShot(){
     Check(client.Actors().at(6010).rotation==0&&client.Actors().at(6010).classProjectile.heading==90,
           "turning after launch does not overwrite the launch heading");
     Check(!client.Actors().at(6014).classProjectile.launched,"wrong class cannot present a projectile");
+    for(unsigned grade=0;grade<SkillMotionGrades;++grade){
+        const auto& cast=client.Actors().at(6040+grade).classProjectile;
+        Check(cast.launched&&cast.skill==DispelSkillId&&cast.grade==grade&&cast.target==9001&&
+              cast.targetX==469300&&cast.launchedMs-cast.startedMs==1190,
+              "Dispel preserves the grade and waits for the release motion after the early PC aim packet");
+    }
     Check(client.Actors().at(6020).meleeSkill.skill==AmbushSkillId&&
           client.Actors().at(6021).meleeSkill.skill==FingerStrikeSkillId&&client.Actors().at(6021).meleeSkill.grade==3&&
           !client.Actors().at(6022).meleeSkill.skill&&!client.Actors().at(6020).classProjectile.launched,

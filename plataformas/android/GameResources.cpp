@@ -1174,6 +1174,7 @@ struct GameResources::Impl {
                     DrawRemoteSpiritStrikePrep(actor,elapsed,body);
                 }
                 if(clip=="geomhwan")DrawRemoteDarkOrbPrep(actor,elapsed,body);
+                if(clip=="pabeop")DrawRemoteDispelPrep(actor,elapsed,body);
                 DrawRemoteFlyingTalismanPrep(actor);
                 if(clip=="shoot")DrawRemoteLightningShotPrep(actor,elapsed,body);
                 if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
@@ -2256,6 +2257,7 @@ struct GameResources::Impl {
 #include "DarkStrikeEffects.inc"
 #include "SpiritStrikeEffects.inc"
 #include "DarkOrbEffects.inc"
+#include "DispelEffects.inc"
 #include "FlyingTalismanEffects.inc"
 #include "LightningShotEffects.inc"
 #include "FireArrowEffects.inc"
@@ -2296,6 +2298,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(!a.LoadDarkStrikeEffects())throw std::runtime_error("Preparacion de Golpe oscuro incompatible: "+a.darkStrikeError);
         if(!a.LoadSpiritStrikeEffects())throw std::runtime_error("Efectos de Golpe espiritual incompatibles: "+a.spiritStrikeError);
         if(!a.LoadDarkOrbEffects())throw std::runtime_error("Efectos de Orbe oscuro incompatibles: "+a.darkOrbError);
+        if(!a.LoadDispelEffects())throw std::runtime_error("Efectos de Anular magia incompatibles: "+a.dispelError);
         if(!a.LoadFlyingTalismanEffects()||!a.LoadFlyingTalismanFlight())throw std::runtime_error("Preparacion de Talisman volador incompatible: "+a.flyingTalismanError);
         if(!a.LoadLightningShotEffects())throw std::runtime_error("Efectos de Tiro relampago incompatibles: "+a.lightningShotError);
         if(!a.LoadFireArrowEffects())throw std::runtime_error("Preparacion de Flecha de fuego incompatible: "+a.fireArrowError);
@@ -2439,7 +2442,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);

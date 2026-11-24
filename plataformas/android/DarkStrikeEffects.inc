@@ -91,13 +91,14 @@
         unsigned skill=0,grade=0;
         bool arrivalSoundPlayed=false;
         m2::model::Matrix4 SampleEmitter(){
-            if(skill==m2::net::SpiritStrikeSkillId||skill==m2::net::DarkOrbSkillId)return straightAttachment.Update(motion);
+            if(skill==m2::net::SpiritStrikeSkillId||skill==m2::net::DarkOrbSkillId||
+               skill==m2::net::DispelSkillId)return straightAttachment.Update(motion);
             return skill==m2::net::DarkStrikeSkillId?motion.Transform():shamanAttachment.Update(motion);
         }
     };
-    static constexpr std::array<unsigned,5> OriginalClassFlightSkills{
+    static constexpr std::array<unsigned,6> OriginalClassFlightSkills{
         m2::net::DarkStrikeSkillId,m2::net::SpiritStrikeSkillId,m2::net::DarkOrbSkillId,
-        m2::net::FlyingTalismanSkillId,m2::net::LightningShotSkillId};
+        m2::net::FlyingTalismanSkillId,m2::net::LightningShotSkillId,m2::net::DispelSkillId};
     std::array<ClassSkillFlight,OriginalClassFlightSkills.size()> localClassSkillFlights;
     unsigned expectedClassSkillShot=0,expectedClassSkill=0;
     std::map<std::tuple<std::uint32_t,std::uint32_t,std::uint32_t>,ClassSkillFlight> remoteClassSkillFlights;
@@ -190,6 +191,8 @@
             if(!SampleShamanProjectileLaunch(skill,race,grade,hand))return false;
         }else if(skill==m2::net::DarkOrbSkillId){
             if((race!=2&&race!=6)||!SampleSwordShotHand(darkOrbRightHand[race/4],m2::net::DarkOrbRelease,hand))return false;
+        }else if(skill==m2::net::DispelSkillId){
+            if((race!=2&&race!=6)||!SampleSwordShotHand(dispelHand[race/4],m2::net::DispelRelease,hand))return false;
         }else if((race!=2&&race!=6)||
                  !SampleSwordShotHand(darkStrikeLaunchHand[race/4],
                     skill==m2::net::SpiritStrikeSkillId?m2::net::SpiritStrikeRelease:m2::net::DarkStrikeRelease,hand))return false;
@@ -200,7 +203,8 @@
         shot.launched=launched;shot.target=target;shot.generation=generation;shot.skill=skill;shot.grade=grade;
         shot.goal={float(aimX),-float(aimY),ground+80.f};
         FollowClassSkillTarget(shot,now);
-        const auto& profile=skill==m2::net::DarkOrbSkillId?m2::effects::DarkOrbFlightProfile:
+        const auto profile=skill==m2::net::DispelSkillId?m2::effects::DispelFlightProfile(grade):
+            skill==m2::net::DarkOrbSkillId?m2::effects::DarkOrbFlightProfile:
             skill==m2::net::SpiritStrikeSkillId?m2::effects::SpiritStrikeFlightProfile:
             shaman?m2::effects::ShamanProjectileFlightProfile:m2::effects::DarkStrikeFlightProfile;
         shot.motion.Start(WorldHandPosition(hand,origin,heading),shot.goal,profile);
@@ -315,6 +319,10 @@
             {{68.293282f,0.f}},{{68.292999f,112.274002f}},{{68.292999f,108.736f}},{{68.292999f,108.736f}}}};
         const auto& cell=terrainScene.Center();
         const auto draw=[&](const ClassSkillFlight& shot){
+            if(shot.skill==m2::net::DispelSkillId){
+                DrawDispelFlight(shot,float(cell.baseX),float(cell.baseY));
+                return;
+            }
             if(shot.skill==m2::net::DarkOrbSkillId){
                 DrawDarkOrbFlight(shot,float(cell.baseX),float(cell.baseY));
                 return;

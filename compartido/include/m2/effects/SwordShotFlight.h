@@ -17,6 +17,9 @@ struct HomingEffectProfile {
 inline constexpr HomingEffectProfile DarkStrikeFlightProfile{3000.f,100.f,3.141592654f,4.,10000.f};
 inline constexpr HomingEffectProfile SpiritStrikeFlightProfile{3000.f,100.f,3.141592654f,3.34,10000.f,true,.001f,true};
 inline constexpr HomingEffectProfile DarkOrbFlightProfile{3000.f,100.f,3.141592654f,3.34,10000.f,true,.001f,true,50.f};
+inline constexpr HomingEffectProfile DispelFlightProfile(unsigned grade){
+    return {grade==3?1500.f:1000.f,100.f,3.141592654f,3.,10000.f,true,.001f,true,10.f};
+}
 
 // Presentation only. The server resolves the shot independently.
 class SwordShotFlight {

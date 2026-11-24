@@ -55,6 +55,8 @@ inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkill
     DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
+inline constexpr unsigned DispelSkillId=66;
+inline constexpr double DispelRelease=1.189744,DispelDuration=2.;
 inline constexpr double DragonSwirlDuration=1.333333;
 inline constexpr std::array<double,SkillMotionGrades> DragonSwirlImpact{.506083,.519059,.541768,.541768};
 inline constexpr std::array<unsigned,8> BlackMagicSkills{DarkStrikeSkillId,FlameStrikeSkillId,FlameSpiritSkillId,
@@ -128,6 +130,13 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
     for(const auto& rule:OffensiveRules)if(rule.id==id)return &rule;
     return nullptr;
 }
+// Receive the original PC cast while local targeting for this skill is pending.
+inline constexpr OffensiveRule DispelRemoteRule{
+    DispelSkillId,6,1,5,30,120,2000,"Anular magia",nullptr,DispelDuration,0,1800,
+    {{{DispelRelease,DispelDuration-DispelRelease,0,0}}},12000,OffensiveDelivery::Projectile,2};
+inline const OffensiveRule* RemoteOffensiveSkillRule(unsigned id){
+    return id==DispelSkillId?&DispelRemoteRule:OffensiveSkillRule(id);
+}
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
     if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];
@@ -143,6 +152,7 @@ inline constexpr unsigned OffensiveMotionIndex(const OffensiveRule& rule,unsigne
 }
 inline const OffensiveRule* OffensiveSkillForMotion(unsigned job,unsigned index){
     if(index>=SkillMotionGradeGap*SkillMotionGrades)return nullptr;
+    if(job==DispelRemoteRule.job&&index%SkillMotionGradeGap==DispelRemoteRule.motionIndex)return &DispelRemoteRule;
     for(const auto& rule:OffensiveRules)
         if(rule.job==job&&rule.motionIndex==index%SkillMotionGradeGap)return &rule;
     return nullptr;

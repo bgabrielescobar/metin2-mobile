@@ -889,6 +889,18 @@ void CheckDispel(const std::filesystem::path& root){
     check("affect0",0.);
     check("affect1",0.);
     Need(layerCount==86,"Dispel sequence set incomplete");
+    m2::effects::SwordShotFlight standard,perfect;
+    constexpr m2::effects::SwordShotFlight::Position launch{0,0,0},target{0,1800,0},moving{250,1750,0};
+    standard.Start(launch,target,m2::effects::DispelFlightProfile(0));
+    perfect.Start(launch,target,m2::effects::DispelFlightProfile(3));
+    standard.Advance(.30,target);perfect.Advance(.30,target);
+    Need(standard.Location()[1]>280.f&&standard.Location()[1]<320.f&&
+         perfect.Location()[1]>420.f&&perfect.Location()[1]<470.f,"Dispel grade changes the original launch speed");
+    standard.Advance(1.4,moving);perfect.Advance(1.4,moving);
+    Need(standard.Flying()&&perfect.Impacted(),"Dispel follows the moving target at the original grade-specific speed");
+    standard.Advance(2.,moving);
+    Need(standard.Impacted()&&std::abs(standard.Location()[0]-moving[0])<20.f,
+         "Standard Dispel arrives at the moved target");
     for(unsigned i=0;i<10;++i){
         const auto bytes=Read(root/("texture"+std::to_string(i)+".dds"));
         m2::assets::DecodedTexture texture;

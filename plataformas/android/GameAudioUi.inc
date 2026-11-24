@@ -106,11 +106,11 @@
         if(!m2::net::IsPlayerActor(actor)||actor.dead||actor.stunned)return std::nullopt;
         const auto& projectile=actor.classProjectile;
         if(projectile.skill){
-            if(projectile.launched){
+            if(projectile.launched&&std::uint32_t(now-projectile.launchedMs)<=0x7fffffffu){
                 if(std::uint32_t(now-projectile.launchedMs)>150)return std::nullopt;
                 return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,true,projectile.x,projectile.y};
             }
-            const auto* rule=m2::net::OffensiveSkillRule(projectile.skill);
+            const auto* rule=m2::net::RemoteOffensiveSkillRule(projectile.skill);
             if(!rule||std::uint32_t(now-projectile.startedMs)>=RemoteReleaseMs(*rule,projectile.grade))return std::nullopt;
             return RemoteClassSoundEvent{projectile.skill,projectile.startedMs,false,projectile.x,projectile.y};
         }
@@ -152,6 +152,10 @@
     }
 
     unsigned OffensiveArrivalClip(unsigned id,unsigned grade=0)const{
+        if(id==m2::net::DispelSkillId){
+            const auto* cues=grade==0?AnimationSoundCues(2,"pabeopsul_blow"):nullptr;
+            return cues&&!cues->empty()?cues->front().second:0u;
+        }
         // Only geomhwangyeok_blow.mse has an impact sound in the PC packs.
         if(id==m2::net::DarkOrbSkillId&&grade!=0)return 0;
         return id<skillArrivalSounds.size()?skillArrivalSounds[id]:0u;

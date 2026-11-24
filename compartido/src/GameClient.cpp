@@ -915,8 +915,11 @@ struct GameClient::Impl {
                         }
                     }
                 }else if(packet[4]!=0){
-                    if(!actor->classProjectile.launched)actor->classProjectile={};
-                    else actor->classProjectile.poseInterrupted=true;
+                    auto& projectile=actor->classProjectile;
+                    if(!projectile.launched||
+                       (projectile.skill==DispelSkillId&&std::uint32_t(now-projectile.launchedMs)>0x7fffffffu))
+                        projectile={};
+                    else projectile.poseInterrupted=true;
                     actor->meleeSkill={};actor->buffCast={};
                 }
                 const double distance=std::hypot(double(x)-pose.x,double(y)-pose.y);
@@ -1005,18 +1008,21 @@ struct GameClient::Impl {
     void ReceiveRemoteClassProjectile(GameActor& actor,const unsigned char* packet){
         auto& projectile=actor.classProjectile;
         if(!projectile.skill||projectile.launched||actor.dead||actor.stunned||!IsPlayerActor(actor))return;
-        const auto* rule=OffensiveSkillRule(projectile.skill);
+        const auto* rule=RemoteOffensiveSkillRule(projectile.skill);
         const auto now=MonotonicMs();
         const auto target=Read32(packet+8);
         const auto x=Signed32(packet+12),y=Signed32(packet+16);
         const unsigned launchWindow=rule&&(rule->job==3||rule->id==FireArrowSkillId||
-            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId)?rule->recoveryMs:1400u;
+            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId||rule->id==DispelSkillId)?rule->recoveryMs:1400u;
         if(!rule||std::uint32_t(now-projectile.startedMs)>launchWindow||!target||target==actor.vid||x<0||y<0||
            std::hypot(double(x)-projectile.x,double(y)-projectile.y)>rule->castRange+150.)return;
         projectile.targetX=x;projectile.targetY=y;projectile.target=target;
         const auto recipient=actors.find(target);
         projectile.targetGeneration=recipient==actors.end()?0:recipient->second.generation;
-        projectile.launchedMs=now;projectile.launched=true;
+        const unsigned releaseMs=unsigned(DispelRelease*1000.+.5);
+        const auto elapsed=std::uint32_t(now-projectile.startedMs);
+        projectile.launchedMs=rule->id==DispelSkillId&&elapsed<releaseMs?projectile.startedMs+releaseMs:now;
+        projectile.launched=true;
     }
     void ReceiveRemoteFlyTarget(const unsigned char* packet){
         const auto shooter=actors.find(Read32(packet+4));

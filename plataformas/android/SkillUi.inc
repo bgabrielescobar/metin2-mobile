@@ -23,6 +23,7 @@
             if(skill==id)return clip;
         switch(id){
         case m2::net::FlyingTalismanSkillId:case m2::net::LightningShotSkillId:return "shoot";
+        case m2::net::DispelSkillId:return "pabeop";
         case m2::net::ReflectSkillId:case m2::net::AttackBuffSkillId:return "me";
         case m2::net::BlessingSkillId:case m2::net::DragonAidSkillId:
         case m2::net::SwiftSkillId:case m2::net::HealingSkillId:return "target";
