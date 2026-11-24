@@ -3,7 +3,12 @@ from pathlib import Path
 import armor_assets as a
 class ArmorAssetsTests(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):cls.base=a.root();cls.m,cls.entries=a.files(cls.base)
+    def setUpClass(cls):
+        try:
+            cls.base=a.root()
+        except RuntimeError as error:
+            raise unittest.SkipTest('Requiere la exportación histórica de armaduras v1') from error
+        cls.m,cls.entries=a.files(cls.base)
     def test_catalogue_and_source_provenance(self):
         self.assertEqual((len(self.m['models']),len(self.m['appearances']),len(self.m['items'])),(60,136,544))
         self.assertEqual(len(self.entries),339)

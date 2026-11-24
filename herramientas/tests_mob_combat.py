@@ -177,6 +177,7 @@ class MobCatalog(unittest.TestCase):
             with self.assertRaises(RuntimeError):actor_files(root)
     def test_legacy_catalog_is_still_readable(self):
         choices=[PROJECT/'build/actor-assets-hito10',PROJECT/'dependencias/actores-android']
-        root=next(p for p in choices if (p/'manifest.json').exists())
+        root=next((p for p in choices if (p/'manifest.json').is_file()),None)
+        if root is None:self.skipTest('Requiere la exportación histórica de actores del hito 10')
         manifest,_=actor_files(root);self.assertEqual(manifest['animation_count'],9)
 if __name__=='__main__':unittest.main()
