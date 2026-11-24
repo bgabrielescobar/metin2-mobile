@@ -157,6 +157,15 @@ def package_game_audio(archive):
     orb_impact=CLIENT/'assets/sound_m/sound/pc/sura/effect/geomhwangyeok_blow.mss'
     if sound_cues(orb_impact)!=[(0.,OFFENSIVE_ARRIVAL_FILES[81])]:
         raise ValueError('Dark Orb impact sound cue changed')
+    for race, pack, pc in ((2, 'sound_m', 'pc'), (6, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'sura/skill'
+        dispel = sound_cues(base / 'pabeop.mss')
+        if any(sound_cues(base / f'pabeop_{grade}.mss') != dispel for grade in (2, 3, 4)):
+            raise ValueError('Dispel sound cues differ by grade')
+        cues[f'{race}/prep_66'] = [(time, add_sample(name)) for time, name in dispel]
+    # Only the ungraded impact MSE has a corresponding PC sound script.
+    dispel_impact = CLIENT / 'assets/sound_m/sound/pc/sura/effect/pabeopsul_blow.mss'
+    cues['2/pabeopsul_blow'] = [(time, add_sample(name)) for time, name in sound_cues(dispel_impact)]
     manifest = {'animations': cues, 'files': {}}
     for key, catalog, base in (
         ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),

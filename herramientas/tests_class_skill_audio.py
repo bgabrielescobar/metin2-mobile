@@ -78,7 +78,18 @@ class ClassSkillAudioTests(unittest.TestCase):
                 '7/prep_106': (0., 'sound/pc2/shaman/skill/nuejunryung.wav'),
             }
             actual_prep = {key for key in manifest['animations'] if '/prep_' in key}
-            self.assertEqual(actual_prep, set(expected_prep) | {'2/prep_80','6/prep_80','2/prep_81','6/prep_81'})
+            self.assertEqual(actual_prep, set(expected_prep) |
+                             {f'{race}/prep_{skill}' for race in (2, 6) for skill in (66, 80, 81)})
+            for key, path in {
+                '2/prep_66': 'sound_m/sound/pc/sura/skill/pabeop.mss',
+                '6/prep_66': 'sound2/sound/pc2/sura/skill/pabeop.mss',
+                '2/pabeopsul_blow': 'sound_m/sound/pc/sura/effect/pabeopsul_blow.mss',
+            }.items():
+                cues = [(time, archive.read(f'assets/audio/sfx/{sample}.wav'))
+                        for time, sample in manifest['animations'][key]]
+                expected = [(time, sound_file(source).read_bytes())
+                            for time, source in sound_cues(CLIENT / 'assets' / path)]
+                self.assertEqual(cues, expected)
             for race,pack,pc in ((2,'sound_m','pc'),(6,'sound2','pc2')):
                 script=CLIENT/'assets'/pack/'sound'/pc/'sura'/'skill'/'tusok.mss'
                 expected=sound_cues(script)

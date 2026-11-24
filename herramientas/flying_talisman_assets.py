@@ -74,7 +74,7 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
     expect(p,dict(SrcBlendType=source_blend,DestBlendType=dest_blend,ColorOperationType=6 if modulate4x else 5 if modulate2x else 4,AttachEnable=attach))
     billboard,stretch,animation=(int(scalar(p,k)) for k in ('BillboardType','StretchEnable','TexAniType'))
     rotation_limits=tuple(scalar(p,'RotationRandomStarting'+k) for k in ('Begin','End'))
-    gravity=curve(p,'TimeEventGravity')
+    gravity=curve(p,'TimeEventGravity',min_time=-.02 if projectile and allow_gravity else 0.)
     if not allow_gravity and any(v for _,v in gravity):
         raise ValueError('Unsupported Flying Talisman preparation gravity')
     shape,direction=(int(scalar(e,key)) for key in ('EmitterShape','EmitterAdvancedType'))

@@ -32,6 +32,7 @@ from combo_assets import package_battle, package_sura_battle
 from dark_aura_assets import package_dark_aura
 from dragon_swirl_assets import package_dragon_swirl
 from fear_assets import package_fear
+from dispel_effect_assets import package_dispel_effects
 from skill_assets import package_skills
 from class_skill_assets import package_sura_skills, package_ninja_shaman_skills
 from offensive_assets import package_offensive
@@ -243,6 +244,7 @@ def package_apk(args, sdk, abis):
         dark_aura=package_dark_aura(archive)
         dragon_swirl=package_dragon_swirl(archive)
         fear=package_fear(archive)
+        dispel_effects=package_dispel_effects(archive)
         strike_effects=package_strike_effects(archive)
         stomp_effects=package_stomp_effects(archive)
         sword_shot_effects=package_sword_shot_effects(archive)
@@ -288,7 +290,8 @@ def package_apk(args, sdk, abis):
     return dict(path=str(destination.relative_to(PROJECT)), sha256=digest, abis=abis,
                 kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
                 original_packs=resources,python=python_metadata,models=models,actors=actors,weapons=weapons,ground_items=ground_items,armors=armors,terrain_materials=terrain_materials,target_labels=labels,item_labels=item_labels,auth_endpoint=dict(host=host,port=args.auth_port),
-                game_endpoint=dict(host=host,port=args.game_port), audio=game_audio, damage_digits=damage_digits, experience_effects=experience_effects, click_effects=click_effects)
+                game_endpoint=dict(host=host,port=args.game_port), audio=game_audio, damage_digits=damage_digits, experience_effects=experience_effects, click_effects=click_effects,
+                dispel_effects=dispel_effects)
 
 def main():
     sys.stdout.reconfigure(encoding='utf-8')

@@ -858,6 +858,45 @@ void CheckFear(const std::filesystem::path& root){
     std::cout<<"PASS Fear: four original casts, five persistent layers and seven textures\n";
 }
 
+void CheckDispel(const std::filesystem::path& root){
+    std::string error;
+    unsigned layerCount=0;
+    const auto check=[&](const std::string& name,double earliest){
+        const auto bytes=Read(root/(name+".m2effect"));
+        m2::effects::BakedEffect layer;
+        Need(m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),layer,error)&&
+             layer.framesPerSecond==60&&layer.textureCount==10,("Dispel layer rejected: "+name).c_str());
+        Need(std::any_of(layer.frames.begin(),layer.frames.end(),[](const auto& frame){return !frame.empty();})&&
+             m2::effects::SampleBakedEffect(layer,earliest).empty(),("Dispel layer has invalid timing: "+name).c_str());
+        ++layerCount;
+        return bytes;
+    };
+    constexpr unsigned chargeLayers[]{5,6,6,6};
+    constexpr unsigned impactLayers[]{6,6,6,7};
+    for(unsigned grade=0;grade<4;++grade){
+        for(unsigned i=0;i<chargeLayers[grade];++i){
+            const auto name="charge"+std::to_string(grade)+"-"+std::to_string(i);
+            if(i==2){
+                const auto male=check(name+"-race2",.29),female=check(name+"-race6",.29);
+                Need(male!=female,"Detached Dispel particles lost their distinct bone tracks");
+            }else{
+                check(name,.29);
+            }
+        }
+        for(unsigned i=0;i<8;++i)check("flight"+std::to_string(grade)+"-"+std::to_string(i),0.);
+        for(unsigned i=0;i<impactLayers[grade];++i)check("impact"+std::to_string(grade)+"-"+std::to_string(i),0.);
+    }
+    check("affect0",0.);
+    check("affect1",0.);
+    Need(layerCount==86,"Dispel sequence set incomplete");
+    for(unsigned i=0;i<10;++i){
+        const auto bytes=Read(root/("texture"+std::to_string(i)+".dds"));
+        m2::assets::DecodedTexture texture;
+        Need(m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,error),"Original Dispel DDS rejected");
+    }
+    std::cout<<"PASS Dispel: four original grades, 86 particle sequences and 10 textures\n";
+}
+
 int main(int argc,char** argv){
     try{
         if(argc==3&&std::string(argv[1])=="--dark"){CheckDarkStrike(argv[2]);return 0;}
@@ -872,6 +911,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string(argv[1])=="--dark-aura"){CheckDarkAura(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dragon-swirl"){CheckDragonSwirl(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--fear"){CheckFear(argv[2]);return 0;}
+        if(argc==3&&std::string(argv[1])=="--dispel"){CheckDispel(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--finger"){CheckFingerStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--strike"){CheckStrike(argv[2]);return 0;}
         Need(argc==2,"Missing Pulso effect root");
