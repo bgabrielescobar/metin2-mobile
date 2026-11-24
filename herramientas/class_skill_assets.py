@@ -14,6 +14,7 @@ SURA = {
     'gongpo': ('gongpo', ''),
     'gwigeom': ('gwigeom', ''),
     'jumagap': ('jumagap', ''),
+    'pabeop': ('pabeop', ''),
     'maryeong': ('maryeong', ''),
     'hwayeom': ('hwayeom', ''),
     'muyeong': ('muyeong', ''),
@@ -37,6 +38,7 @@ SHAMAN = {
 SURA_CATALOG = {2: SURA, 6: SURA}
 OTHER_CATALOG = {1: NINJA, 3: SHAMAN, 5: NINJA, 7: SHAMAN}
 SURA_EXTRA_ICONS = ('invocar_01.tga','aura_01.tga')
+DISPEL_BONES = {'charge': 'Bip01 L Finger1Nub', 'launch': 'Bip01 L Hand'}
 
 
 def paths(catalog):
@@ -44,6 +46,8 @@ def paths(catalog):
            for clip in {name for name, _ in skills.values()} for ext in ('m2bones', 'm2attach')]
     if catalog==SURA_CATALOG:
         files.extend(SURA_EXTRA_ICONS)
+        files.extend(f'race{race}/pabeop-{phase}.m2attach'
+                     for race in catalog for phase in DISPEL_BONES)
     return sorted(files)
 
 
@@ -75,6 +79,56 @@ def pc_asset(virtual_path):
     return patch if patch.is_file() else disk_path(virtual_path)
 
 
+def dispel_grade_sources(msa, suffix):
+    from game_audio_assets import sound_cues, soundpool_sample
+    from pulse_effect_assets import expect, vector
+
+    motion_script = msa.read_text(encoding='utf-8-sig')
+    expect(motion_script, dict(MotionDuration=2., MotionEventDataCount=2))
+    charge = block(motion_script, 'Event00')
+    launch = block(motion_script, 'Event01')
+    expect(charge, dict(MotionEventType=1, StartingTime=.292308, IndependentFlag=0,
+                        AttachingEnable=1, FollowingEnable=1))
+    expect(launch, dict(MotionEventType=6, StartingTime=1.189744, AttachingEnable=1))
+    if (prop(charge, 'AttachingBoneName') != DISPEL_BONES['charge']
+            or prop(launch, 'AttachingBoneName') != DISPEL_BONES['launch']
+            or any(vector(charge, 'EffectPosition')) or any(vector(launch, 'FlyPosition'))):
+        raise ValueError(f'Changed original Dispel attachments: {msa}')
+
+    effect_root = 'ymir work/pc/sura/effect/'
+    making = canonical(prop(charge, 'EffectFileName'))
+    projectile = canonical(prop(launch, 'FlyFileName', prop(launch, 'flyfilename', '')))
+    if (making != effect_root + f'pabeopsul{suffix}_making.mse'
+            or projectile != effect_root + f'pabeop{suffix}_throw.msf'):
+        raise ValueError(f'Changed original Dispel effect registration: {msa}')
+    flight = disk_path(projectile)
+    data = flight.read_text(encoding='utf-8-sig')
+    expect(data, dict(SpreadingFlag=0, InitialVelocity=1500 if suffix == '_4' else 1000,
+                      HomingFlag=1, HomingStartTime=0, HomingMaxAngle=180, Gravity=0,
+                      BombRange=10, Range=10000, HitOnBackground=0, HitOnAnotherMonster=0,
+                      PierceCount=0))
+    attach = block(data, 'AttachData')
+    expect(attach, dict(Type=1, FlyType=1, TailFlag=0))
+    trail = prop(attach, 'AttachFile')
+    impact = prop(data, 'BombEffect')
+    if (vector(data, 'Acceleration') != (0., -100., 0.)
+            or trail != f'pabeopsul{suffix}_throw.mse' or impact != f'pabeopsul{suffix}_blow.mse'):
+        raise ValueError(f'Changed original Dispel projectile: {flight}')
+
+    pack = canonical(prop(motion_script, 'MotionFileName')).split('/')[1]
+    sound_pack = 'sound_m' if pack == 'pc' else 'sound2'
+    assets = GAME / 'client/assets'
+    cast_audio = assets / sound_pack / 'sound' / pack / 'sura/skill' / msa.with_suffix('.mss').name
+    impact_audio = assets / 'sound_m/sound/pc/sura/effect' / f'{impact[:-4]}.mss'
+    # PC ships an impact sound script only for the normal-grade MSE.
+    scripts = (cast_audio, impact_audio) if impact_audio.is_file() else (cast_audio,)
+    return {
+        flight, disk_path(making), disk_path(effect_root + trail),
+        disk_path(effect_root + impact), *scripts,
+        *(soundpool_sample(name) for script in scripts for _, name in sound_cues(script)),
+    }
+
+
 def write_track(source, target, duration, allow_short_source=False):
     data = bytearray(source.read_bytes())
     frames, transforms, _, sampled_duration = struct.unpack_from('<IIff', data, 12)
@@ -102,6 +156,12 @@ def generate(folder, catalog):
     registration = GAME / 'client/assets/root/playersettingmodule.py'
     hands = attachment_bones(registration.read_text(encoding='utf-8-sig'))
     sources = {sample, registration}
+    if catalog == SURA_CATALOG:
+        settings = registration.read_text(encoding='utf-8-sig')
+        if ('+6, "pabeop" + END_STRING + ".msa")' not in settings
+                or 'EFFECT_AFFECT+32, "Bip01 Head", "d:/ymir work/pc/sura/effect/pabeop_loop.mse"' not in settings):
+            raise ValueError('Changed original Dispel motion or affect registration')
+        sources.add(pc_asset('ymir work/pc/sura/effect/pabeop_loop.mse'))
     for race, skills in catalog.items():
         script, pack, job = RACES[race]
         base = f'ymir work/{pack}/{job}'
@@ -117,6 +177,11 @@ def generate(folder, catalog):
             for suffix in (('',) if shared else (base_suffix, *MASTER_SUFFIXES)):
                 location=f'{base}/skill/{skill}{suffix}.msa'
                 msa=GAME/'client/assets/root'/location if shared else pc_asset(location)
+                if skill == 'pabeop':
+                    # The PC loader registers pc/pc2 after the patch packs and
+                    # replaces duplicate entries with the last registration.
+                    msa = disk_path(location)
+                    sources.update(dispel_grade_sources(msa, suffix))
                 motion_script = msa.read_text(encoding='utf-8-sig')
                 location=canonical(prop(motion_script, 'MotionFileName'), base)
                 motion=GAME/'client/assets/root'/location if shared else pc_asset(location)
@@ -153,6 +218,13 @@ def generate(folder, catalog):
             # Dark Aura's MSA holds the cast state for 1.35 s; the GR2 poses end at 4/3 s.
             write_track(body_out.with_suffix('.m2bones'), out / f'{clip}.m2bones', duration, clip == 'dark_aura')
             write_track(hand_out.with_suffix('.m2attach'), out / f'{clip}.m2attach', duration, clip == 'dark_aura')
+            if clip == 'pabeop':
+                for phase, bone in DISPEL_BONES.items():
+                    effect_out = work / f'race{race}_{clip}-{phase}.m2model'
+                    subprocess.run([weapon, effect_out, body, motion, '--attach', sample, bone],
+                                   check=True, timeout=60)
+                    write_track(effect_out.with_suffix('.m2attach'),
+                                out / f'{clip}-{phase}.m2attach', duration)
     if catalog==SURA_CATALOG:
         for name in SURA_EXTRA_ICONS:
             image=GAME/'client/assets/root/ymir work/ui/skill/sura'/name
