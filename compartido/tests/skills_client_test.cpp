@@ -268,6 +268,40 @@ void ExerciseDarkSummon(){
           "a recycled summoned actor does not inherit the old scale");
     actorPermit.store(5);client.Cancel();server.Join();
 }
+void ExerciseDarkAura(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::SuraDarkAura);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Dark Aura login");
+    Wait(client);Check(client.SelectCharacter(0),"Dark Aura character select");Wait(client);
+    Check(client.EnterWorld(),"Dark Aura world enter");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
+            client.Poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(client.GetState()==GameState::World&&client.PingsAnswered()==10+n)return;
+        auto error="Dark Aura protocol stage "+std::to_string(n)+" trace="+client.PacketTrace();
+        client.Cancel();
+        try{server.Join();}catch(const std::exception& e){error+=" server="+std::string(e.what());}
+        throw std::runtime_error(error);
+    };
+    stage(1);
+    Check(client.DarkAuraAimRadius()==322&&client.DarkAuras().empty(),"only valid radius updates the preview");
+    Check(!client.UseSelfSkill(DarkAuraSkillId,0)&&!client.UseAimedSkill(DarkAuraSkillId,469300,965401,960000,0),
+          "Dark Aura requires a reachable point");
+    Check(client.UseAimedSkill(DarkAuraSkillId,469300,964600,960000,0),"original Dark Aura cast queued");
+    actorPermit.store(1);stage(2);
+    const auto& aura=client.DarkAuras().at(100);
+    Check(aura.x==469300&&aura.y==964600&&aura.radius==322&&aura.expiresMs-aura.appearsMs==8400&&
+          static_cast<std::int32_t>(aura.appearsMs-GameClient::ActorTimeMs())>0,"server area data and PC visual delay");
+    Check(client.Skills().confirmed==1&&client.SkillCooldownMs(DarkAuraSkillId)>28000&&client.ChatLines().empty(),
+          "launch consumes server SP and applies the PC cooldown");
+    actorPermit.store(2);stage(3);
+    Check(client.DarkAuras().empty(),"end command cancels an area that has not appeared");
+    actorPermit.store(3);client.Cancel();server.Join();
+}
 void CheckRemoteSkillAuraFlags(){
     GameActor actor;
     actor.type=6;actor.race=2;actor.nameReceived=true;
@@ -306,6 +340,7 @@ int main(){try{
     ExerciseBuffs(false);
     ExerciseBuffs(true);
     ExerciseDarkSummon();
+    ExerciseDarkAura();
     ExerciseShamanHeal(false);
     ExerciseShamanHeal(true);
     ExerciseAllySupport(false);

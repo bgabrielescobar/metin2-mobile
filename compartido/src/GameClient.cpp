@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -648,13 +649,52 @@ struct GameClient::Impl {
             ++actorStats.updated;
         }
     }
+    void ReceiveDarkAuraCommand(std::string_view text){
+        const auto split=text.find(' ');
+        if(split==std::string_view::npos)return;
+        const auto command=text.substr(0,split);
+        text.remove_prefix(split+1);
+        const auto number=[&text](auto& value){
+            if(text.empty())return false;
+            const auto end=text.data()+text.size();
+            const auto result=std::from_chars(text.data(),end,value);
+            if(result.ec!=std::errc{}||(result.ptr!=end&&*result.ptr!=' '))return false;
+            text.remove_prefix(std::size_t(result.ptr-text.data())+(result.ptr!=end));
+            return true;
+        };
+        if(command=="AimRadius"){
+            unsigned id=0,radius=0,learnedRadius=darkAuraAimRadius;
+            while(!text.empty()){
+                if(!number(id)||!number(radius))return;
+                if(id==DarkAuraSkillId&&radius>=50&&radius<=3000)learnedRadius=radius;
+            }
+            darkAuraAimRadius=learnedRadius;
+        }else if(command=="DarkAuraEnd"){
+            std::uint32_t id=0;
+            if(number(id)&&text.empty())darkAuras.erase(id);
+        }else if(command=="DarkAura"){
+            std::uint32_t id=0;
+            unsigned tenths=0;
+            GameDarkAura aura;
+            if(!number(id)||!number(aura.x)||!number(aura.y)||!number(aura.radius)||!number(tenths)||!text.empty()||
+               !id||aura.radius<50||aura.radius>3000||!tenths||tenths>6000)return;
+            if(darkAuras.size()>=GameClient::MaxActors&&!darkAuras.count(id))return;
+            // PC delays the presentation by 0.60 s and keeps it alive for at least 1 s.
+            aura.appearsMs=MonotonicMs()+600;
+            aura.expiresMs=aura.appearsMs+100*(tenths>16?tenths-6:10);
+            darkAuras.insert_or_assign(id,aura);
+        }
+    }
     void ReceiveChat(const unsigned char* packet,std::size_t size){
         const auto channel=packet[4];
         if(channel==7||channel>8||size>523)return;
         const char* begin=reinterpret_cast<const char*>(packet+10);
         const auto* end=std::find(begin,begin+size-10,'\0');
         if(channel==5){
-            if(state==GameState::World&&Read32(packet+5)==0&&end<begin+size-10)ReceiveSummonScale(begin,end);
+            if(Read32(packet+5)==0&&end<begin+size-10){
+                if(state==GameState::World)ReceiveSummonScale(begin,end);
+                ReceiveDarkAuraCommand(std::string_view(begin,std::size_t(end-begin)));
+            }
             return;
         }
         std::string text(begin,end);
@@ -1240,6 +1280,14 @@ bool GameClient::UseSelfSkill(unsigned id,float heading){return impl_->UseSelfSk
 bool GameClient::UseSupportSkill(unsigned id,std::uint32_t allyVid,float heading){
     return allyVid&&impl_->UseSelfSkill(id,heading,allyVid);
 }
+bool GameClient::UseAimedSkill(unsigned id,std::int32_t x,std::int32_t y,std::int32_t mapBaseY,float heading){
+    // The PC point cast transmits renderer Y for the fly target and map Y for /aim.
+    const auto flyY=std::int64_t(mapBaseY)*2-y;
+    if(flyY<std::numeric_limits<std::int32_t>::min()||flyY>std::numeric_limits<std::int32_t>::max())return false;
+    return impl_->UseSelfSkill(id,heading,0,Impl::GroundAim{x,y,static_cast<std::int32_t>(flyY)});
+}
+unsigned GameClient::DarkAuraAimRadius()const{return impl_->darkAuraAimRadius;}
+const std::map<std::uint32_t,GameDarkAura>& GameClient::DarkAuras()const{return impl_->darkAuras;}
 bool GameClient::CanSupportTarget(unsigned id,std::uint32_t allyVid)const{return impl_->CanSupportTarget(id,allyVid);}
 bool GameClient::UpgradeSelfSkill(unsigned id){return impl_->UpgradeSelfSkill(id);}
 unsigned GameClient::SkillCooldownMs(unsigned id)const{return impl_->SkillCooldownMs(id);}

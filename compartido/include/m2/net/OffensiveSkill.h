@@ -53,8 +53,7 @@ inline constexpr std::array<double,SkillMotionGrades> LightningShotRelease{1.076
 inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
 inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkillId=61,
     DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
-inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81,
-    DarkAuraSkillId=83;
+inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr std::array<unsigned,8> BlackMagicSkills{DarkStrikeSkillId,FlameStrikeSkillId,FlameSpiritSkillId,
     DarkProtectionSkillId,SpiritStrikeSkillId,DarkOrbSkillId,DarkSummonSkillId,DarkAuraSkillId};
 inline constexpr double FlameStrikeImpact=.693431,SpiritStrikeRelease=.738462,DarkOrbRelease=1.389744;

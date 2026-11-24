@@ -262,6 +262,12 @@ struct GameCombat {
 
 // Single polling-thread owner. Numeric IPv4 only. Receives the real account
 // roster and explicitly selected world session. Actions require explicit calls.
+struct GameDarkAura {
+    std::int32_t x=0,y=0;
+    unsigned radius=0;
+    std::uint32_t appearsMs=0,expiresMs=0;
+};
+
 class GameClient {
 public:
     using Endpoint=GameEndpoint;
@@ -337,6 +343,9 @@ public:
     const GameSkills& Skills()const;
     bool UseSelfSkill(unsigned id,float headingDegrees);
     bool UseSupportSkill(unsigned id,std::uint32_t allyVid,float headingDegrees);
+    bool UseAimedSkill(unsigned id,std::int32_t x,std::int32_t y,std::int32_t mapBaseY,float headingDegrees);
+    unsigned DarkAuraAimRadius()const;
+    const std::map<std::uint32_t,GameDarkAura>& DarkAuras()const;
     bool CanSupportTarget(unsigned id,std::uint32_t allyVid)const;
     // Original player /skillup command; levels and points change only on GC.
     bool UpgradeSelfSkill(unsigned id);

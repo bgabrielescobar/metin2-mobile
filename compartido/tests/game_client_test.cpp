@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -991,6 +991,34 @@ void DarkSummonProtocol(Socket s,ServerCipher& c){
     EncryptedSend(s,c,AddActorBytes(5007,DarkSummonMaleRace,1));ActorBarrier(s,c,5);
     AwaitClose(s);
 }
+void DarkAuraProtocol(Socket s,ServerCipher& c){
+    const auto command=[&](const std::string& text){
+        auto chat=Frame(0x0603,11+text.size());
+        chat[4]=5;
+        std::copy(text.begin(),text.end(),chat.begin()+10);
+        EncryptedSend(s,c,chat);
+    };
+    SkillPoint(s,c,7,205);
+    SkillPoint(s,c,21,100);
+    EncryptedSend(s,c,SkillLevels(10,DarkAuraSkillId,1));
+    command("AimRadius 76 200 83 322");
+    command("AimRadius 83 500 76 nope");
+    ActorBarrier(s,c,1);
+    const auto fly=EncryptedReceive(s,c,16);
+    Check(Get32(fly,0)==(16u<<16|0x0404)&&Get32(fly,4)==0&&
+          Get32(fly,8)==469300&&Get32(fly,12)==955400,"ground fly coordinates use PC renderer Y");
+    const auto motion=EncryptedReceive(s,c,19);
+    Check(motion[0]==1&&motion[1]==3&&motion[4]==(0x80|23)&&motion[6]==0&&
+          Get32(motion,7)==469300&&Get32(motion,11)==964200,"original Dark Aura motion at standing position");
+    InventoryCommand(s,c,"/aim 83 469300 964600");
+    SkillPoint(s,c,7,105);
+    command("DarkAura 100 469300 964600 322 90");
+    command("DarkAura 100 469301 964600 0 90");
+    ActorBarrier(s,c,2);
+    command("DarkAuraEnd 100");
+    ActorBarrier(s,c,3);
+    AwaitClose(s);
+}
 void ShamanHealProtocol(Socket socket,ServerCipher& cipher,bool full){
     SkillPoint(socket,cipher,5,full?60000:19000);
     SkillPoint(socket,cipher,7,49);SkillPoint(socket,cipher,21,100);SkillPoint(socket,cipher,28,1);
@@ -1165,7 +1193,9 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     const auto attack=std::find_if(ClassAttackCases.begin(),ClassAttackCases.end(),
         [scenario](const auto& entry){return entry.scenario==scenario;});
     if(attack!=ClassAttackCases.end()){Put16(main,8,attack->race);main[117]=attack->group;}
-    if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDarkSummon){Put16(main,8,6);main[117]=2;}
+    if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDarkSummon||scenario==Scenario::SuraDarkAura){
+        Put16(main,8,6);main[117]=2;
+    }
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
     if(heal||ally){Put16(main,8,7);main[117]=scenario==Scenario::ShamanAllyBuff?1:2;}
@@ -1236,6 +1266,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
     if(scenario==Scenario::SuraFlameStrike){SuraFlameStrikeProtocol(socket,cipher);return;}
     if(scenario==Scenario::SuraDarkSummon){DarkSummonProtocol(socket,cipher);return;}
+    if(scenario==Scenario::SuraDarkAura){DarkAuraProtocol(socket,cipher);return;}
     if(heal){ShamanHealProtocol(socket,cipher,scenario==Scenario::ShamanHealFull);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
     if(scenario==Scenario::NinjaBow){NinjaBowProtocol(socket,cipher);return;}

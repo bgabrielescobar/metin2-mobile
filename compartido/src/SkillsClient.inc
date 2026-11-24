@@ -1,4 +1,7 @@
     GameSkills skills;
+    std::map<std::uint32_t,GameDarkAura> darkAuras;
+    unsigned darkAuraAimRadius=300;
+    struct GroundAim {std::int32_t x,y,flyY;};
     std::array<Clock::time_point,SelfSkillRules.size()> skillCooldown{},skillExpiry{};
     Clock::time_point skillStarted{},skillCast{};
     unsigned skillOldLevel=0;int skillOldMana=0;bool skillManaSeen=false;
@@ -12,7 +15,7 @@
         return i<skills.effects.size()&&skills.effects[i].id?&skills.effects[i]:nullptr;
     }
     unsigned SkillCastMs()const{return std::max(Remaining(skillCast),Remaining(offensiveRecovery));}
-    void ResetSkills(){ResetOffensive();skills={};skillCooldown={};skillExpiry={};skillStarted=skillCast={};skillFrames.clear();skillOldLevel=0;skillOldMana=0;skillManaSeen=false;}
+    void ResetSkills(){ResetOffensive();skills={};skillCooldown={};skillExpiry={};skillStarted=skillCast={};skillFrames.clear();skillOldLevel=0;skillOldMana=0;skillManaSeen=false;darkAuras.clear();darkAuraAimRadius=300;}
     bool SkillContextReady(unsigned job,unsigned group)const{
         return state==GameState::World&&cipher.active&&movement.clockReady&&world.mainCharacterReady&&world.pointsReady&&skills.ready&&
             world.race<8&&world.race%4==job&&world.appearanceRace==world.race&&!world.mountVnum&&world.skillGroup==group&&world.points[1]>=5&&world.points[5]>0&&
@@ -37,17 +40,22 @@
         Write16(use.data(),0x0402);Write16(use.data()+2,use.size());Write32(use.data()+4,rule.id);
         if(rule.explicitSelfTarget)Write32(use.data()+8,allyVid?allyVid:world.vid);
         if(!Queue(use.data(),use.size()))return false;
+        RecordSkillUse(rule,deactivate,allyVid);
+        return true;
+    }
+    void RecordSkillUse(const SelfSkillRule& rule,bool deactivate,std::uint32_t allyVid){
         skillFrames.push_back({output.size(),1});
         skills.pending=true;skills.training=false;skills.deactivating=deactivate;skills.requested=rule.id;
         skills.targetVid=allyVid?allyVid:world.vid;
         skills.targetGeneration=allyVid?actors.at(allyVid).generation:0;
         skillOldMana=world.points[7];skillManaSeen=deactivate;skillStarted=Clock::now();
         ++skills.usesQueued;++skills.revision;
-        return true;
     }
-    bool UseSelfSkill(unsigned id,float heading,std::uint32_t allyVid){
+    bool UseSelfSkill(unsigned id,float heading,std::uint32_t allyVid,
+                      std::optional<GroundAim> aim={}){
         const auto* rule=SelfSkill(id);
         if(!rule||!SkillContextReady(rule->job,rule->group)||!std::isfinite(heading)||!skills.levels[id].level)return false;
+        if(bool(rule->aimRange)!=aim.has_value())return false;
         if(allyVid&&!CanSupportTarget(id,allyVid))return false;
         if(rule->toggle&&SkillEffect(id))return output.size()+12<=MaxBuffer&&QueueSelfSkillUse(*rule,true);
         const auto speed=world.points[21];
@@ -58,15 +66,34 @@
         // are rejected by the race guard. The server repeats every authority check.
         const auto* weapon=FindInventoryItem(inventory,{1,274});
         if(rule->weapon&&(!weapon||!weapon->vnum))return false;
-        // Reserve both frames before encrypting either, preserving stream state.
-        if(output.size()+31>MaxBuffer)return false;
+        const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
+        const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
+        if(aim&&std::hypot(double(aim->x)-x,double(aim->y)-y)>rule->aimRange)return false;
         std::array<unsigned char,19> motion{};Write16(motion.data(),0x0301);Write16(motion.data()+2,motion.size());
         motion[4]=static_cast<unsigned char>(0x80|SelfSkillMotionIndex(*rule,skills.levels[id].master));
         motion[6]=static_cast<unsigned char>(Rotation(heading)/5.f);
-        Write32(motion.data()+7,unsigned(movement.hasRequestedPosition?movement.lastRequestedX:world.x));
-        Write32(motion.data()+11,unsigned(movement.hasRequestedPosition?movement.lastRequestedY:world.y));Write32(motion.data()+15,ServerTimeMs());
-        if(!Queue(motion.data(),motion.size()))return false;skillFrames.push_back({output.size(),0});
-        if(!QueueSelfSkillUse(*rule,false,allyVid))return false;
+        Write32(motion.data()+7,unsigned(x));Write32(motion.data()+11,unsigned(y));Write32(motion.data()+15,ServerTimeMs());
+        if(aim){
+            const auto command="/aim "+std::to_string(id)+" "+std::to_string(aim->x)+" "+std::to_string(aim->y);
+            constexpr std::size_t flySize=16;
+            const auto motionEnd=flySize+motion.size();
+            if(output.size()+motionEnd+6+command.size()>MaxBuffer)return false;
+            std::vector<unsigned char> frames(motionEnd+6+command.size(),0);
+            Write16(frames.data(),0x0404);Write16(frames.data()+2,flySize);
+            Write32(frames.data()+8,unsigned(aim->x));Write32(frames.data()+12,unsigned(aim->flyY));
+            std::copy(motion.begin(),motion.end(),frames.begin()+flySize);
+            auto* chat=frames.data()+motionEnd;
+            Write16(chat,0x0601);Write16(chat+2,std::uint16_t(6+command.size()));
+            std::memcpy(chat+5,command.data(),command.size());
+            const auto start=output.size();
+            if(!Queue(frames.data(),frames.size()))return false;
+            skillFrames.push_back({start+motionEnd,0});
+            RecordSkillUse(*rule,false,0);
+        }else{
+            if(output.size()+31>MaxBuffer||!Queue(motion.data(),motion.size()))return false;
+            skillFrames.push_back({output.size(),0});
+            if(!QueueSelfSkillUse(*rule,false,allyVid))return false;
+        }
         CancelMeleeCombo();
         skillCast=skillStarted+std::chrono::milliseconds(rule->castMs);
         if(cooldown)skillCooldown[SkillIndex(id)]=skillStarted+std::chrono::milliseconds(cooldown+250);
@@ -128,6 +155,11 @@
         return true;
     }
     void CheckSkills(){
+        const auto nowMs=MonotonicMs();
+        for(auto it=darkAuras.begin();it!=darkAuras.end();){
+            if(std::int32_t(nowMs-it->second.expiresMs)>=0)it=darkAuras.erase(it);
+            else ++it;
+        }
         if(skills.requested&&!skills.training&&!skillManaSeen&&Clock::now()-skillStarted<std::chrono::seconds(5)&&world.points[7]<skillOldMana){skillManaSeen=true;++skills.manaChanges;++skills.revision;}
         if(skills.pending&&(combat.dead||Clock::now()-skillStarted>std::chrono::seconds(5))){skills.pending=skills.deactivating=false;++skills.timeouts;++skills.revision;}
         if(combat.dead)skillCast={};

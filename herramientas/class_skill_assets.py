@@ -19,6 +19,7 @@ SURA = {
     'tusok': ('maryeong', ''),
     'mahwan': ('geomhwan', ''),
     'dark_summon': ('dark_summon', ''),
+    'dark_aura': ('dark_aura', ''),
 }
 NINJA = {clip: (clip, '') for clip in ('amseup', 'hwajo', 'eunhyeong', 'gyeonggong')}
 SHAMAN = {
@@ -72,10 +73,11 @@ def pc_asset(virtual_path):
     return patch if patch.is_file() else disk_path(virtual_path)
 
 
-def write_track(source, target, duration):
+def write_track(source, target, duration, allow_short_source=False):
     data = bytearray(source.read_bytes())
     frames, transforms, _, sampled_duration = struct.unpack_from('<IIff', data, 12)
-    if abs(sampled_duration - duration) > .00001:
+    short_source = allow_short_source and 0 < duration - sampled_duration < 1 / 30
+    if not short_source and abs(sampled_duration - duration) > .00001:
         # The PC motion script can end before the GR2. Keep the registered
         # segment only when its end is already a sampled frame.
         end_frame = round(duration * (frames - 1) / sampled_duration)
@@ -109,14 +111,16 @@ def generate(folder, catalog):
         tracks = {}
         for skill, (clip, base_suffix) in skills.items():
             variants = set()
-            for suffix in (('',) if skill=='dark_summon' else (base_suffix, *MASTER_SUFFIXES)):
+            shared = skill in ('dark_summon', 'dark_aura')
+            for suffix in (('',) if shared else (base_suffix, *MASTER_SUFFIXES)):
                 location=f'{base}/skill/{skill}{suffix}.msa'
-                shared=skill=='dark_summon'
                 msa=GAME/'client/assets/root'/location if shared else pc_asset(location)
                 motion_script = msa.read_text(encoding='utf-8-sig')
                 location=canonical(prop(motion_script, 'MotionFileName'), base)
                 motion=GAME/'client/assets/root'/location if shared else pc_asset(location)
-                if shared:
+                if skill=='dark_aura' and '+23, "dark_aura.msa")' not in registration.read_text(encoding='utf-8-sig'):
+                    raise ValueError('Dark Aura motion registration changed')
+                if skill=='dark_summon':
                     from pulse_effect_assets import expect, vector
                     if '+22, "dark_summon.msa")' not in registration.read_text(encoding='utf-8-sig'):
                         raise ValueError('Dark Summon motion registration changed')
@@ -144,8 +148,9 @@ def generate(folder, catalog):
             subprocess.run([skin, body_out, body, motion, hair], check=True, timeout=60)
             subprocess.run([weapon, hand_out, body, motion, *attachments],
                            check=True, timeout=60)
-            write_track(body_out.with_suffix('.m2bones'), out / f'{clip}.m2bones', duration)
-            write_track(hand_out.with_suffix('.m2attach'), out / f'{clip}.m2attach', duration)
+            # Dark Aura's MSA holds the cast state for 1.35 s; the GR2 poses end at 4/3 s.
+            write_track(body_out.with_suffix('.m2bones'), out / f'{clip}.m2bones', duration, clip == 'dark_aura')
+            write_track(hand_out.with_suffix('.m2attach'), out / f'{clip}.m2attach', duration, clip == 'dark_aura')
     if catalog==SURA_CATALOG:
         for name in SURA_EXTRA_ICONS:
             image=GAME/'client/assets/root/ymir work/ui/skill/sura'/name

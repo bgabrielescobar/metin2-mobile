@@ -16,11 +16,13 @@ struct SelfSkillRule {
     bool toggle=false;
     bool instant=false;
     unsigned allyRange=0;
+    unsigned aimRange=0;
 };
 inline constexpr unsigned StealthSkillId=34,FeatherWalkSkillId=49,EnchantedArmorSkillId=65,
     EnchantedBladeSkillId=63,DarkProtectionSkillId=79,BlessingSkillId=94,SwiftSkillId=110,
     FlameSpiritSkillId=78,ReflectSkillId=95,DragonAidSkillId=96,HealingSkillId=109,AttackBuffSkillId=111,DarkSummonSkillId=82;
-inline constexpr std::array<SelfSkillRule,16> SelfSkillRules{{
+inline constexpr unsigned DarkAuraSkillId=83;
+inline constexpr std::array<SelfSkillRule,17> SelfSkillRules{{
     {4,4,1,95,"Aura de espada","geomgyeong",100,200,30,10,2000,true},
     {3,3,1,17,"Berserk","jeongwi",50,140,63,10,2667,false},
     {19,19,2,96,"Cuerpo fuerte","cheongeun",80,220,63,10,2000,false},
@@ -36,7 +38,8 @@ inline constexpr std::array<SelfSkillRule,16> SelfSkillRules{{
     {AttackBuffSkillId,21,2,95,"Ataque",nullptr,60,120,10,0,950,false,3,true,false,false,1000},
     {HealingSkillId,19,2,5,"Curación",nullptr,40,200,10,0,950,false,3,true,false,true,1000},
     {FlameSpiritSkillId,18,2,0,"Espíritu de la llama",nullptr,20,30,43,30,2000,false,2,false,true},
-    {DarkSummonSkillId,22,2,0,"Invocación oscura",nullptr,70,170,70,-30,2200,false,2,false,false,true}
+    {DarkSummonSkillId,22,2,0,"Invocación oscura",nullptr,70,170,70,-30,2200,false,2,false,false,true},
+    {DarkAuraSkillId,23,2,0,"Aura oscura",nullptr,90,210,30,-12,1350,false,2,false,false,true,0,1200}
 }};
 inline const SelfSkillRule* SelfSkill(unsigned id){for(const auto& s:SelfSkillRules)if(s.id==id)return &s;return nullptr;}
 // PC skilldesc places 25 slots between consecutive grades.
