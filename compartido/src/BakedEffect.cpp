@@ -26,7 +26,7 @@ bool Range(float v,float low,float high){
 }
 }
 
-bool DecodeBakedEffect(const void* bytes,std::size_t size,BakedEffect& out,std::string& error){
+bool DecodeBakedEffect(const void* bytes,std::size_t size,BakedEffect& out,std::string& error,bool continuous){
     out={};
     error.clear();
     const auto fail=[&](){error="Secuencia de partículas incompatible";return false;};
@@ -81,7 +81,7 @@ bool DecodeBakedEffect(const void* bytes,std::size_t size,BakedEffect& out,std::
             frame.push_back(entry);
         }
     }
-    if(offset!=size||!next.frames.front().empty()||!next.frames.back().empty())return fail();
+    if(offset!=size||(!continuous&&(!next.frames.front().empty()||!next.frames.back().empty())))return fail();
     out=std::move(next);
     return true;
 }

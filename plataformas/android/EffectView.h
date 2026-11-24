@@ -5,6 +5,10 @@
 #include <memory>
 struct EffectViewStats {unsigned draws=0,quads=0,textureMask=0,live=0,meshDraws=0,meshTriangles=0,liveMeshes=0;std::size_t textureBytes=0;};
 enum class ParticleSourceBlend {Alpha,Zero,One,Color};
+struct EffectOverlayVertex {
+    std::array<float,3> position;
+    std::array<float,4> color;
+};
 class EffectView {
 public:
     EffectView();~EffectView();
@@ -19,6 +23,8 @@ public:
                     bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Color);
     bool DrawTrail(const std::vector<std::array<float,3>>& points,unsigned texture,
                    const m2::model::Matrix4& camera,int width,int height);
+    void DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,
+                     const m2::model::Matrix4& camera,int width,int height,bool depth);
     const EffectViewStats& Stats()const;
     void ResetStats();
 private:

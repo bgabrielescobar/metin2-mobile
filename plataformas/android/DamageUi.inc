@@ -74,6 +74,11 @@
 
     void DrawCombatNotice(d3dlite::Device& dev){
         if(!WorldToolbarAvailable()||chatOpen||game.Combat().dead)return;
+        if(darkAuraAiming){
+            const bool out=darkAuraPoint&&!DarkAuraInReach(*darkAuraPoint);
+            DrawCombatNoticeLabel(dev,out?"Fuera de alcance":"Toca el suelo para lanzar",1.f,out?0x00ffa099:0x00e3caff);
+            return;
+        }
         if(targetDefeatStarted){
             constexpr unsigned durationMs=1550;
             const auto age=std::uint32_t(frameActorTime-*targetDefeatStarted);

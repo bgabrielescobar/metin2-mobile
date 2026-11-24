@@ -87,7 +87,7 @@
             const auto& timings=m2::input::SwordComboForRace(modelRace);
             for(unsigned step=0;step<timings.size();++step)
                 if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::OneHand,step),"sura-battle",timings[step].duration))return false;
-            return loadClass(SuraSkillIcons)&&LoadBattleClip("dark_summon","sura-skills");
+            return loadClass(SuraSkillIcons)&&LoadBattleClip("dark_summon","sura-skills")&&LoadBattleClip("dark_aura","sura-skills");
         }
         case 3:return loadClass(ShamanSkillIcons);
         }
@@ -435,6 +435,7 @@
     }
     bool RequestAttack(){
         if(!ManualEligible())return false;
+        CancelDarkAuraAim();
         if(UsesTargetedBasicAttack())return RequestTargetedBasicAttack();
         if(!BattleReady()){
             movementMessage=IsSura()?"Equipa una espada de una mano":"Equipa una espada de una mano o un arma de dos manos del guerrero";

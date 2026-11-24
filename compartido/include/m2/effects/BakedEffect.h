@@ -13,6 +13,6 @@ struct BakedEffect {
     std::vector<std::vector<ParticleFrameEntry>> frames;
 };
 
-bool DecodeBakedEffect(const void*,std::size_t,BakedEffect&,std::string&);
+bool DecodeBakedEffect(const void*,std::size_t,BakedEffect&,std::string&,bool continuous=false);
 std::vector<FlatParticle> SampleBakedEffect(const BakedEffect&,double seconds,bool omitTransparent=true);
 }

@@ -623,6 +623,7 @@ struct GameResources::Impl {
         terrainView.Destroy();terrainScene.Clear();terrainAttempted=false;terrainError.clear();
         selectStartPressed=worldBackPressed=false;reportedWorldPackets=0;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
+        CancelDarkAuraAim();darkAuraSurfaces.clear();
         walkSpeed=runSpeed=0;modelSeconds=0;moving=settingsButtonPressed=groundPressed=false;runMode=true;CloseSettings();
         movementArrivals=seenPositionUpdates=0;movementMessage.clear();worldWalkTest={};lastMovement={};lastMovePacket={};
         movementCellValid=true;
@@ -1630,6 +1631,7 @@ struct GameResources::Impl {
         if(lastGamePings!=game.PingsAnswered()){lastGamePings=game.PingsAnswered();GameReport();WorldReport();}
         LoadWorld();
         UpdateSkills();
+        UpdateDarkAuraAim();
         if(journalOpen&&(DeathModal()||NpcModal()))CloseJournal(false);
         if(characterOpen&&(DeathModal()||NpcModal()))CloseCharacter();
         UpdateMovement();
@@ -2057,6 +2059,8 @@ struct GameResources::Impl {
             }
         }
         DrawRemoteWarriorEffects();
+        DrawDarkAuras();
+        DrawDarkAuraAim();
         const auto waterPose=waterAnimation.Update(std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
         waterView.Draw(terrainView.WorldToClip(),cameraPosition,width,height,fogEnvironment,waterFogSplit,waterPose);
         objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,true);
@@ -2254,6 +2258,7 @@ struct GameResources::Impl {
 #include "FlameSpiritEffects.inc"
 #include "DarkProtectionEffects.inc"
 #include "DarkSummon.inc"
+#include "DarkAura.inc"
 #include "GameAudioUi.inc"
 #include "SwordShotUi.inc"
 };
@@ -2290,6 +2295,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(!a.LoadFlameStrikeEffects())throw std::runtime_error("Efectos de Golpe de Llama incompatibles: "+a.flameStrikeError);
         if(!a.LoadFlameSpiritEffects())throw std::runtime_error("Efectos de Espiritu de la llama incompatibles: "+a.flameSpiritError);
         if(!a.LoadDarkProtectionEffects())throw std::runtime_error("Efectos de Protección oscura incompatibles: "+a.darkProtectionError);
+        if(!a.LoadDarkAuraEffects())throw std::runtime_error("Efectos de Aura oscura incompatibles: "+a.darkAuraError);
         if(!a.LoadFingerStrikeEffects())throw std::runtime_error("Efectos de Golpe de dedo incompatibles: "+a.fingerStrikeError);
         if(!a.LoadPulseEffects())throw std::runtime_error("Efectos originales de Pulso incompatibles: "+a.pulseEffectError);
         if(!a.LoadStrikeEffects())throw std::runtime_error("Efectos originales de Golpe incompatibles: "+a.strikeEffectError);
@@ -2424,7 +2430,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);
@@ -2483,6 +2489,7 @@ void GameResources::Motion(m2::input::TouchAction action,int changedId,const std
     else if(action==m2::input::TouchAction::Move)legacy=AMOTION_EVENT_ACTION_MOVE;
     if(a.page!=4){a.camera.CancelGesture();Input(touches.size()==1?legacy:AMOTION_EVENT_ACTION_CANCEL,point.x,point.y);return;}
     if(a.WorldMenuOpen()){Input(touches.size()==1?legacy:AMOTION_EVENT_ACTION_CANCEL,point.x,point.y);return;}
+    if(a.DarkAuraTouch(action,changedId,touches))return;
     if(action==m2::input::TouchAction::Cancel){a.CancelChatGesture();a.settingsPressed=-1;a.CancelMobileControls();a.WorldReport();a.Report();return;}
     if(a.WorldTransferView()||a.journalOpen||a.characterOpen||a.WorldActionModal()||!a.ShowMobileControls()){a.CancelMobileControls(false);Input(touches.size()==1?legacy:AMOTION_EVENT_ACTION_CANCEL,point.x,point.y);return;}
     auto layout=a.MobileLayout();
@@ -2698,6 +2705,9 @@ bool GameResources::Key(int key) {
     if(a.settingsOpen){
         a.SettingsKey(key);
         return true;
+    }
+    if(a.darkAuraAiming&&(key==AKEYCODE_BACK||key==AKEYCODE_ESCAPE||key==AKEYCODE_BUTTON_B)){
+        a.CancelDarkAuraAim();a.WorldReport();a.Report();return true;
     }
     if(key==AKEYCODE_BACK) {
         if(a.chatOpen){if(a.editing==m2::input::Field::Chat)m2::input::Hide(a.activity);else a.CloseChat();return true;}

@@ -7,6 +7,7 @@
 
 namespace {
 constexpr std::array<GLenum,4> ParticleSources{GL_SRC_ALPHA,GL_ZERO,GL_ONE,GL_SRC_COLOR};
+constexpr auto MaxEffectVertices=std::max(m2::effects::MaxEffectParticles*12,m2::effects::MaxEffectMeshIndices);
 struct Vertex {float x,y,z,u,v,r,g,b,a;};
 struct Vec {float x,y,z;};
 Vec operator+(Vec a,Vec b){return {a.x+b.x,a.y+b.y,a.z+b.z};}
@@ -71,8 +72,7 @@ void main(){result=clamp(texture(diffuse,textureUV)*color,0.0,1.0);}
     GLint okay=0;glGetProgramiv(a.program,GL_LINK_STATUS,&okay);if(!okay){Destroy();error="No se pudo enlazar el efecto";return false;}
     a.camera=glGetUniformLocation(a.program,"camera");a.diffuse=glGetUniformLocation(a.program,"diffuse");
     glGenVertexArrays(1,&a.vao);glBindVertexArray(a.vao);glGenBuffers(1,&a.buffer);glBindBuffer(GL_ARRAY_BUFFER,a.buffer);
-    constexpr auto MaxVertices=std::max(m2::effects::MaxEffectParticles*12,m2::effects::MaxEffectMeshIndices);
-    glBufferData(GL_ARRAY_BUFFER,MaxVertices*sizeof(Vertex),nullptr,GL_DYNAMIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER,MaxEffectVertices*sizeof(Vertex),nullptr,GL_DYNAMIC_DRAW);
     for(unsigned i=0;i<3;++i)glEnableVertexAttribArray(i);
     glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
     glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
@@ -186,6 +186,27 @@ void EffectView::Impl::DrawVertices(unsigned texture,const std::vector<Vertex>& 
     glBindTexture(GL_TEXTURE_2D,textures[texture]);
     glBufferSubData(GL_ARRAY_BUFFER,0,GLsizeiptr(vertices.size()*sizeof(Vertex)),vertices.data());
     glDrawArrays(GL_TRIANGLES,0,GLsizei(vertices.size()));
+}
+void EffectView::DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,
+                             const m2::model::Matrix4& camera,int width,int height,bool depth){
+    auto& a=*impl_;
+    if(!Ready()||triangles.empty()||triangles.size()%3||whiteTexture>=a.textures.size()||width<=0||height<=0)return;
+    m2fxgl::State state;
+    a.Prepare(camera,width,height,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    if(!depth)glDisable(GL_DEPTH_TEST);
+    constexpr std::size_t batch=MaxEffectVertices/3*3;
+    std::vector<Vertex> vertices;
+    vertices.reserve(std::min(batch,triangles.size()));
+    for(std::size_t first=0;first<triangles.size();first+=batch){
+        vertices.clear();
+        const auto last=std::min(triangles.size(),first+batch);
+        for(auto i=first;i<last;++i){
+            const auto& [x,y,z]=triangles[i].position;
+            const auto& [r,g,b,alpha]=triangles[i].color;
+            vertices.push_back({x,y,z,.5f,.5f,r,g,b,alpha});
+        }
+        a.DrawVertices(whiteTexture,vertices);
+    }
 }
 bool EffectView::DrawTrail(const std::vector<std::array<float,3>>& points,unsigned texture,
                            const m2::model::Matrix4& camera,int width,int height){

@@ -27,6 +27,7 @@
         }
         if(id==m2::net::DarkProtectionSkillId)return "jumagap";
         if(id==m2::net::DarkSummonSkillId)return "dark_summon";
+        if(id==m2::net::DarkAuraSkillId)return "dark_aura";
         if(id==m2::net::SpiritStrikeSkillId)return "maryeong";
         for(const auto& [skill,clip]:SuraSkillIcons)
             if(skill==id)return clip;
@@ -108,10 +109,7 @@
             if(rule.job==world.race%4&&rule.group==world.skillGroup)return &rule;
         return nullptr;
     }
-    static bool SkillPlayable(unsigned id){
-        const auto* self=m2::net::SelfSkill(id);
-        return (self&&!self->aimRange)||m2::net::OffensiveSkillRule(id);
-    }
+    static bool SkillPlayable(unsigned id){return m2::net::SelfSkill(id)||m2::net::OffensiveSkillRule(id);}
     unsigned SkillActionRows()const{
         unsigned count=0;
         while(count<SkillRows()&&SkillPlayable(SkillId(count)))++count;
@@ -123,6 +121,7 @@
     }
     Rect SkillTouchRect(unsigned slot)const{return LogicalBox(MobileLayout().skills[slot]);}
     void OpenSkills(){
+        CancelDarkAuraAim();
         game.CancelOffensiveSkill();CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();
         characterOpen=false;skillsOpen=true;skillPressed=skillFocus=0;skillMessage.clear();Report();WorldReport();
     }
@@ -131,8 +130,10 @@
         const unsigned id=SkillId(slot);
         if(const auto* offensive=m2::net::OffensiveSkillRule(id))return RequestOffensive(*offensive);
         const auto* rule=m2::net::SelfSkill(id);
-        if(!rule||rule->aimRange||!game.Skills().ready)return false;
+        if(!rule||!game.Skills().ready)return false;
         if(!game.Skills().levels[id].level){OpenSkills();skillMessage="Aprende la habilidad con un punto disponible";return false;}
+        if(rule->aimRange)return BeginDarkAuraAim();
+        CancelDarkAuraAim();
         std::uint32_t ally=0;
         float castHeading=heading;
         const auto* selected=SelectedActor();

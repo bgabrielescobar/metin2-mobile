@@ -763,6 +763,33 @@ void CheckFingerStrike(const std::filesystem::path& root){
 }
 }
 
+void CheckDarkAura(const std::filesystem::path& root){
+    std::vector<m2::effects::ParticleFrameEntry> previous;
+    unsigned mask=0;
+    for(unsigned i=0;i<4;++i){
+        const auto raw=Read(root/("smoke"+std::to_string(i)+".m2effect"));
+        m2::effects::BakedEffect track;
+        std::string error;
+        Need(!m2::effects::DecodeBakedEffect(raw.data(),raw.size(),track,error),"One-shot effect still requires empty endpoints");
+        Need(m2::effects::DecodeBakedEffect(raw.data(),raw.size(),track,error,true),"Continuous smoke rejected");
+        Need(track.textureCount==2&&track.framesPerSecond==30&&track.frames.size()==301,"Smoke section clock changed");
+        const auto& first=track.frames.front();
+        Need(first.size()==previous.size(),"Missing particles between smoke sections");
+        for(unsigned j=0;j<first.size();++j)
+            Need(first[j].id==previous[j].id&&first[j].particle.z==previous[j].particle.z,"Smoke jumped at section boundary");
+        previous=track.frames.back();
+        for(const auto& q:m2::effects::SampleBakedEffect(track,8.125))mask|=1u<<q.texture;
+    }
+    Need(mask==3,"Both original smoke layers must still emit");
+    for(const char* name:{"smoke01.dds","smoke04.dds"}){
+        const auto bytes=Read(root/name);
+        m2::assets::DecodedTexture texture;
+        std::string error;
+        Need(m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,error),"Original smoke texture rejected");
+    }
+    std::cout<<"PASS Dark Aura: both smoke layers, continuous section boundaries and original textures\n";
+}
+
 int main(int argc,char** argv){
     try{
         if(argc==3&&std::string(argv[1])=="--dark"){CheckDarkStrike(argv[2]);return 0;}
@@ -774,6 +801,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string(argv[1])=="--dark-protection"){CheckDarkProtection(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--spirit-strike"){CheckSpiritStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dark-orb"){CheckDarkOrb(argv[2]);return 0;}
+        if(argc==3&&std::string(argv[1])=="--dark-aura"){CheckDarkAura(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--finger"){CheckFingerStrike(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--strike"){CheckStrike(argv[2]);return 0;}
         Need(argc==2,"Missing Pulso effect root");
