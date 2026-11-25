@@ -601,7 +601,7 @@
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
-            if(rule.id==m2::net::AmbushSkillId)BeginAmbushContact();
+            if(rule.id==m2::net::AmbushSkillId){BeginAmbushContact();BeginAmbushEffects();}
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
             if(rule.id==m2::net::DragonSwirlSkillId)BeginDragonSwirl();
             if(rule.id==m2::net::DispelSkillId){

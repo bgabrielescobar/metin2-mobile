@@ -17,6 +17,7 @@
 #include <m2/effects/SwordShotFlight.h>
 #include <m2/effects/ShamanProjectileFlight.h>
 #include <m2/model/AttachmentPose.h>
+#include <m2/effects/ParticleAttachment.h>
 #include <m2/model/AnimationSet.h>
 #include <m2/model/SkillBodyMotion.h>
 #include "ActorView.h"
@@ -600,7 +601,7 @@ struct GameResources::Impl {
         questTravelNotice.clear();
         touchControls.Reset();manualDriving=manualBlocked=false;manualSteps=manualBlocks=0;manualDistance=0;
         lootOpen=lootButtonPressed=wasDeathModal=false;lootRows.clear();lootPage=actionFocus=0;actionPressed=0;pendingLoot=lootPressedVid=seenLootRewards=seenLootTimeouts=0;groundUiRevision=revivalUiRevision=~0u;lootMessage.clear();lootApproachStarted={};
-        enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
+        enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
         strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();basicBowFlight.reset();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
@@ -1217,6 +1218,7 @@ struct GameResources::Impl {
                 DrawRemoteFlyingTalismanPrep(actor);
                 if(clip=="shoot")DrawRemoteLightningShotPrep(actor,elapsed,body);
                 if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
+                DrawRemoteAmbushEffects(actor,motion,body);
                 if(clip=="hwayeom")DrawRemoteFlameStrikeEffects(actor,elapsed,body);
                 TrackRemoteDragonSwirl(actor,body,clip);
                 DrawRemoteFlameSpiritSummon(actor,body,clip,elapsed);
@@ -2090,7 +2092,7 @@ struct GameResources::Impl {
             if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
             if(characterView.CurrentAnimation().rfind("attack",0)==0)++strikeDraws;
             DrawWeapon(renderPose);
-            DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalFlameStrikeEffects(renderPose);
+            DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalAmbushEffects(renderPose);DrawLocalFlameStrikeEffects(renderPose);
             DrawLocalFlameSpiritSummon(renderPose);
             if(localFlameSpirit)DrawFlameSpiritOrbit(*localFlameSpirit,renderPose);
             DrawDarkProtection(localDarkProtection,renderPose);
@@ -2127,7 +2129,7 @@ struct GameResources::Impl {
         float px=0,py=0;
         if(!characterView.Ready() && terrainView.ProjectSpawn(px,py) && scale>0 && px>=0 && px<=1 && py>=0 && py<=1)
             DrawSprite(dev,"world_position",{(px*width-originX)/scale-12,(py*height-originY)/scale-12,24,24});
-        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();DrawOriginalClassFlights();DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
+        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights();DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
         DrawTarget(dev);
         DrawCombatNotice(dev);
         if(!terrainError.empty()) {
@@ -2298,6 +2300,7 @@ struct GameResources::Impl {
 #include "OffensiveUi.inc"
 #include "EffectUi.inc"
 #include "FingerStrikeEffects.inc"
+#include "AmbushEffects.inc"
 #include "DarkStrikeEffects.inc"
 #include "SpiritStrikeEffects.inc"
 #include "DarkOrbEffects.inc"
@@ -2353,6 +2356,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(!a.LoadFearEffects())throw std::runtime_error("Efectos de Miedo incompatibles: "+a.fearError);
         if(!a.LoadDarkAuraEffects())throw std::runtime_error("Efectos de Aura oscura incompatibles: "+a.darkAuraError);
         if(!a.LoadFingerStrikeEffects())throw std::runtime_error("Efectos de Golpe de dedo incompatibles: "+a.fingerStrikeError);
+        if(!a.LoadAmbushEffects())throw std::runtime_error("Efectos de Emboscada incompatibles: "+a.ambushEffectError);
         if(!a.LoadPulseEffects())throw std::runtime_error("Efectos originales de Pulso incompatibles: "+a.pulseEffectError);
         if(!a.LoadStrikeEffects())throw std::runtime_error("Efectos originales de Golpe incompatibles: "+a.strikeEffectError);
         if(!a.LoadStompEffects())throw std::runtime_error("Efectos originales de Tocón incompatibles: "+a.stompEffectError);
@@ -2486,7 +2490,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);

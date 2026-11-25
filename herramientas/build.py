@@ -42,6 +42,7 @@ from stomp_assets import package_stomp
 from sword_shot_assets import package_sword_shot
 from pulse_effect_assets import package_pulse_effects
 from finger_strike_effect_assets import package_finger_strike_effects
+from ambush_effect_assets import package_ambush
 from dark_strike_effect_assets import package_dark_strike_effects,package_dark_strike_flight
 from flying_talisman_assets import package_flying_talisman
 from lightning_shot_assets import package_lightning_shot
@@ -230,6 +231,7 @@ def package_apk(args, sdk, abis):
         click_effects=package_click_effects(archive)
         pulse_effects=package_pulse_effects(archive)
         finger_strike_effects=package_finger_strike_effects(archive)
+        ambush_effects=package_ambush(archive)
         dark_strike_effects=package_dark_strike_effects(archive)
         dark_strike_effects["flight"]=package_dark_strike_flight(archive)
         flying_talisman_effects=package_flying_talisman(archive)
@@ -288,7 +290,7 @@ def package_apk(args, sdk, abis):
     digest = hashlib.sha256(destination.read_bytes()).hexdigest()
     destination.with_suffix('.apk.sha256').write_text(digest+'  '+destination.name+'\n', encoding='utf-8')
     return dict(path=str(destination.relative_to(PROJECT)), sha256=digest, abis=abis,
-                kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
+                kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,ambush_effects=ambush_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
                 original_packs=resources,python=python_metadata,models=models,actors=actors,weapons=weapons,ground_items=ground_items,armors=armors,terrain_materials=terrain_materials,target_labels=labels,item_labels=item_labels,auth_endpoint=dict(host=host,port=args.auth_port),
                 game_endpoint=dict(host=host,port=args.game_port), audio=game_audio, damage_digits=damage_digits, experience_effects=experience_effects, click_effects=click_effects,
                 dispel_effects=dispel_effects)

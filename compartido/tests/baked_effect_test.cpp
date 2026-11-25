@@ -1,6 +1,7 @@
 #include <m2/effects/SwordShotFlight.h>
 #include <m2/assets/TextureDecoder.h>
 #include <m2/effects/BakedEffect.h>
+#include <m2/effects/ParticleAttachment.h>
 #include <m2/effects/DarkProtection.h>
 #include <m2/effects/FlameSpiritOrbit.h>
 #include <m2/effects/FlameSpiritFlight.h>
@@ -927,6 +928,47 @@ void CheckDispel(const std::filesystem::path& root){
     std::cout<<"PASS Dispel: four original grades, 86 particle sequences and 10 textures\n";
 }
 
+void CheckAmbush(const std::filesystem::path& root){
+    constexpr unsigned layers[4][3]={{4,1,4},{4,1,5},{7,2,6},{7,2,6}};
+    constexpr double times[]{.026923,.299145,.448718};
+    std::string error;unsigned count=0,textureMask=0;
+    for(unsigned grade=0;grade<4;++grade)for(unsigned phase=0;phase<3;++phase)for(unsigned layer=0;layer<layers[grade][phase];++layer){
+        const auto raw=Read(root/("grade"+std::to_string(grade)+"-"+std::to_string(phase)+"-"+std::to_string(layer)+".m2effect"));
+        BakedEffect effect;
+        Need(DecodeBakedEffect(raw.data(),raw.size(),effect,error),"Original Ambush sequence rejected");
+        Need(effect.framesPerSecond==60&&effect.textureCount==5&&effect.frames.front().empty()&&effect.frames.back().empty(),
+             "Ambush sequence sampling, texture catalog or lifetime changed");
+        Need(SampleBakedEffect(effect,times[phase]-.001).empty(),"Ambush effect emitted before its original MSA event");
+        bool emitted=false;
+        for(unsigned tick=0;tick<120;++tick)for(const auto& q:SampleBakedEffect(effect,tick/120.)){
+            Need(q.birthFrame/60.>=times[phase]&&q.texture<5,"Ambush particle birth or texture escaped its original phase");
+            textureMask|=1u<<q.texture;emitted=true;
+        }
+        Need(emitted,"An original Ambush layer was lost");++count;
+    }
+    Need(count==49&&textureMask==31,"Original Ambush phases are incomplete");
+    std::size_t bytes=0;
+    for(unsigned i=0;i<5;++i){
+        const auto raw=Read(root/("texture"+std::to_string(i)+".dds"));m2::assets::DecodedTexture image;
+        Need(m2::assets::DecodeTexture(raw.data(),raw.size(),image,error,2*1024*1024),"Original Ambush DDS rejected");bytes+=image.rgba.size();
+    }
+    Need(bytes<=2*1024*1024,"Ambush original textures exceed the runtime budget");
+    m2::model::AttachmentPose male,female;
+    const auto a=Read(root/"race1.m2attach"),b=Read(root/"race5.m2attach");
+    Need(m2::model::DecodeAttachment(a.data(),a.size(),male,error)&&m2::model::DecodeAttachment(b.data(),b.size(),female,error)&&
+         male.hands==1&&female.hands==1&&a!=b,"Ambush requires distinct original right-hand tracks for both Ninja models");
+    FlatParticle particle;particle.x=1;particle.y=2;particle.z=3;particle.displacement={3,4,5};particle.birthFrame=17;
+    particle.facing=ParticleFacing::Stretch;
+    const std::array<float,16> birth{0,1,0,0,-1,0,0,0,0,0,1,0,10,20,30,1};
+    auto current=birth;current[12]+=100;
+    auto detached=particle,attached=particle;
+    AttachParticle(detached,birth);AttachParticle(attached,current);
+    Need(detached.x==8&&detached.y==21&&detached.z==33&&attached.x==108&&attached.y==21&&
+         detached.displacement==std::array<float,3>{-4,3,5}&&attached.displacement==detached.displacement&&
+         attached.birthFrame==17&&attached.facing==ParticleFacing::Stretch,
+         "Attached and detached Ambush particles preserve emission transforms and stretched billboard velocity");
+    std::cout<<"PASS Ambush: 49 original layers, three MSA phases, five DDS textures, both right hands and attached/detached particle transforms\n";
+}
 int main(int argc,char** argv){
     try{
         if(argc==3&&std::string(argv[1])=="--dark"){CheckDarkStrike(argv[2]);return 0;}
@@ -943,6 +985,7 @@ int main(int argc,char** argv){
         if(argc==3&&std::string(argv[1])=="--fear"){CheckFear(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--dispel"){CheckDispel(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--finger"){CheckFingerStrike(argv[2]);return 0;}
+        if(argc==3&&std::string(argv[1])=="--ambush"){CheckAmbush(argv[2]);return 0;}
         if(argc==3&&std::string(argv[1])=="--strike"){CheckStrike(argv[2]);return 0;}
         Need(argc==2,"Missing Pulso effect root");
         const std::filesystem::path root=argv[1];
