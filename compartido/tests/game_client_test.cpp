@@ -133,7 +133,9 @@ Bytes RosterBytes(unsigned slots,bool empty){
 enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,WrongEndpoint,Malformed,Truncated,BadName,Duplicate,OutOfOrder,Disconnect,
     World,Movement,MovementCancel,MainLength,MainOrder,MainTruncated,WorldUnknown,QuestLength,QuestFlags,QuestTruncated,ManageCreate,ManageCreateRejected,ManageDelete,ManageDeleteRejected,
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
-    DuelVisibility,
+    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,
+    WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
+    ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
     SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
@@ -159,6 +161,12 @@ Bytes ActorMoveBytes(std::uint32_t vid,std::int32_t x,std::int32_t y,std::uint32
     auto bytes=Frame(0x0302,27);bytes[4]=function;bytes[5]=7;bytes[6]=18;Put32(bytes,7,vid);Put32(bytes,11,x);Put32(bytes,15,y);Put32(bytes,19,123456);Put32(bytes,23,duration);return bytes;
 }
 Bytes ActorIdBytes(std::uint16_t header,std::uint32_t vid,std::size_t size=8){auto bytes=Frame(header,size);Put32(bytes,4,vid);return bytes;}
+Bytes ArenaBytes(std::initializer_list<std::uint32_t> rivals){
+    auto packet=Frame(0x0415,4+4*rivals.size());
+    std::size_t offset=4;
+    for(const auto vid:rivals){Put32(packet,offset,vid);offset+=4;}
+    return packet;
+}
 std::atomic<unsigned> actorPermit{0};
 void ActorBarrier(Socket socket,ServerCipher& cipher,unsigned stage){
     TPacketGCPing ping{GC::PING,sizeof(ping),FixtureClock+2000+stage};EncryptedSend(socket,cipher,Encode(ping));
@@ -1110,9 +1118,16 @@ void AllySupportProtocol(Socket s,ServerCipher& c,bool heal){
 struct ClassAttackCase {
     Scenario scenario;
     unsigned race,group,id,weapon,cost,range;
-    bool projectile,arrows=false,duel=false,interrupt=false;
+    bool projectile,arrows=false,duel=false,interrupt=false,arena=false;
 };
-constexpr std::array<ClassAttackCase,23> ClassAttackCases{{
+constexpr std::array<ClassAttackCase,30> ClassAttackCases{{
+    {Scenario::WarriorSwordArena,4,2,20,3000,46,1200,true,false,true,false,true},
+    {Scenario::NinjaFireArena,5,2,48,2000,56,2500,true,true,true,false,true},
+    {Scenario::SuraFingerArena,2,1,61,15,37,240,false,false,true,false,true},
+    {Scenario::SuraDarkArena,6,2,76,15,37,1500,true,false,true,false,true},
+    {Scenario::ShamanTalismanArena,3,1,91,7000,38,1800,true,false,true,false,true},
+    {Scenario::SuraDarkArenaClosed,6,2,76,15,37,1500,true,false,true,true,true},
+    {Scenario::SuraFingerArenaClosed,2,1,61,15,37,240,false,false,true,true,true},
     {Scenario::NinjaAmbush,1,1,31,1000,48,240,false},
     {Scenario::NinjaFireArrow,5,2,48,2000,56,2500,true,true},
     {Scenario::SuraFinger,2,1,61,15,37,240,false},
@@ -1173,10 +1188,13 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     auto pvp=Frame(0x0414,13);
     if(duel){
         Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=2;
-        EncryptedSend(s,c,pvp);
-        if(attack.id==FingerStrikeSkillId){
-            auto secondary=pvp;Put32(secondary,4,5005);
-            EncryptedSend(s,c,secondary);
+        if(attack.arena)EncryptedSend(s,c,attack.id==FingerStrikeSkillId?ArenaBytes({5002,5005}):ArenaBytes({5002}));
+        else{
+            EncryptedSend(s,c,pvp);
+            if(attack.id==FingerStrikeSkillId){
+                auto secondary=pvp;Put32(secondary,4,5005);
+                EncryptedSend(s,c,secondary);
+            }
         }
     }
     ActorBarrier(s,c,4);
@@ -1188,7 +1206,7 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     SkillPoint(s,c,7,200-attack.cost);
     if(attack.interrupt){
         pvp[12]=0;
-        EncryptedSend(s,c,pvp);
+        EncryptedSend(s,c,attack.arena?ArenaBytes({}):pvp);
         ActorBarrier(s,c,6);AwaitClose(s);return;
     }
     if(attack.projectile){
@@ -1254,7 +1272,7 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
         Put32(apply,13,DispelAffectFlag);Put32(apply,17,12);
         EncryptedSend(s,c,apply);
     }
-    if(duel){pvp[12]=0;EncryptedSend(s,c,pvp);}
+    if(duel){pvp[12]=0;EncryptedSend(s,c,attack.arena?ArenaBytes({}):pvp);}
     if(attack.arrows)EncryptedSend(s,c,InventoryDel(279));
     ActorBarrier(s,c,6);
     if(attack.id==DispelSkillId){
@@ -1264,8 +1282,10 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     }
     AwaitClose(s);
 }
-struct DuelAreaCase {Scenario scenario;unsigned skill,race,group;bool interrupt=false;};
-constexpr std::array<DuelAreaCase,9> DuelAreaCases{{
+struct DuelAreaCase {Scenario scenario;unsigned skill,race,group;bool interrupt=false,arena=false;};
+constexpr std::array<DuelAreaCase,13> DuelAreaCases{{
+    {Scenario::ArenaSpin,2,4,1,false,true},{Scenario::ArenaSwirl,62,2,1,false,true},
+    {Scenario::ArenaFlame,77,6,2,false,true},{Scenario::ArenaSpinClosed,2,4,1,true,true},
     {Scenario::DuelSpin,2,4,1},{Scenario::DuelPulse,16,0,2},{Scenario::DuelStrike,17,4,2},
     {Scenario::DuelStomp,18,0,2},{Scenario::DuelSwirl,62,2,1},{Scenario::DuelFlame,77,6,2},
     {Scenario::DuelSpinClosed,2,4,1,true},{Scenario::DuelPulseClosed,16,0,2,true},
@@ -1289,7 +1309,7 @@ void DuelAreaProtocol(Socket s,ServerCipher& c,const DuelAreaCase& entry){
     ActorBarrier(s,c,1);
     ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));
     auto pvp=Frame(0x0414,13);Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=2;
-    EncryptedSend(s,c,pvp);ActorBarrier(s,c,2);
+    EncryptedSend(s,c,entry.arena?ArenaBytes({5002}):pvp);ActorBarrier(s,c,2);
     const auto motion=EncryptedReceive(s,c,19);
     Check(motion[4]==(0x80|rule.motionIndex)&&Get32(motion,7)==469300&&Get32(motion,11)==964200,
           "Area duel preserves the original stationary motion");
@@ -1301,7 +1321,7 @@ void DuelAreaProtocol(Socket s,ServerCipher& c,const DuelAreaCase& entry){
         Check(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=StompImpact-.05,
               "Tocon releases at its original footstrike event");
     SkillPoint(s,c,7,1000-OffensiveMana(rule,1));
-    if(entry.interrupt){pvp[12]=0;EncryptedSend(s,c,pvp);}
+    if(entry.interrupt){pvp[12]=0;EncryptedSend(s,c,entry.arena?ArenaBytes({}):pvp);}
     ActorBarrier(s,c,3);
     if(entry.interrupt){AwaitClose(s);return;}
     if(!self){
@@ -1312,7 +1332,7 @@ void DuelAreaProtocol(Socket s,ServerCipher& c,const DuelAreaCase& entry){
     }
     auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);
     EncryptedSend(s,c,damage);ActorBarrier(s,c,4);
-    pvp[12]=0;EncryptedSend(s,c,pvp);ActorBarrier(s,c,5);
+    pvp[12]=0;EncryptedSend(s,c,entry.arena?ArenaBytes({}):pvp);ActorBarrier(s,c,5);
     AwaitClose(s);
 }
 void DuelProtocol(Socket s,ServerCipher& c,bool bow){
@@ -1409,6 +1429,38 @@ void DuelVisibilityProtocol(Socket s,ServerCipher& c){
     pvp(2,true,5003);EncryptedSend(s,c,ActorIdBytes(0x0208,5003));ActorBarrier(s,c,++stage);
     AwaitClose(s);
 }
+void ArenaProtocol(Socket s,ServerCipher& c,bool bow){
+    const auto spawn=[&](std::uint32_t vid){
+        auto player=AddActorBytes(vid,2,6);Put32(player,12,469450);Put32(player,16,964200);
+        Put32(player,30,0);Put32(player,34,0);EncryptedSend(s,c,player);
+        auto extra=AdditionalBytes(vid,"ArenaPlayer",50);Put32(extra,93,0);EncryptedSend(s,c,extra);
+    };
+    spawn(5002);spawn(5003);
+    EncryptedSend(s,c,InventorySet(274,bow?2000:15));SkillPoint(s,c,17,100);
+    if(bow){EncryptedSend(s,c,InventorySet(279,8000));SkillPoint(s,c,7,100);}
+    auto pvp=Frame(0x0414,13);Put32(pvp,4,5003);Put32(pvp,8,9001);pvp[12]=2;
+    EncryptedSend(s,c,pvp);ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));ActorBarrier(s,c,2);
+    EncryptedSend(s,c,ArenaBytes({}));ActorBarrier(s,c,3);
+    Put32(pvp,4,5002);EncryptedSend(s,c,pvp);ActorBarrier(s,c,4);
+    EncryptedSend(s,c,ArenaBytes({5002}));ActorBarrier(s,c,5);
+    if(bow){
+        const auto aim=EncryptedReceive(s,c,16);
+        Check(aim[0]==4&&aim[1]==4&&Get32(aim,4)==5002,"Arena basic bow targets the assigned rival");
+        Check(EncryptedReceive(s,c,5)==Bytes({3,4,5,0,0}),"Arena basic bow uses original SHOOT");
+    }else{
+        auto hit=Frame(0x0401,11);Put32(hit,5,5002);
+        Check(EncryptedReceive(s,c,11)==hit,"Arena sword uses the original melee packet");
+    }
+    pvp[12]=0;EncryptedSend(s,c,pvp);ActorBarrier(s,c,6);
+    EncryptedSend(s,c,ActorIdBytes(0x0208,5002));ActorBarrier(s,c,7);
+    spawn(5002);ActorBarrier(s,c,8);
+    // PC appends the keys even when their actors have not appeared yet.
+    EncryptedSend(s,c,ArenaBytes({5004,5004}));spawn(5004);ActorBarrier(s,c,9);
+    EncryptedSend(s,c,ArenaBytes({}));ActorBarrier(s,c,10);
+    EncryptedSend(s,c,ArenaBytes({5003}));ActorBarrier(s,c,11);
+    AwaitClose(s);
+}
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
     TPacketGCPhase phase{GC::PHASE,sizeof(phase),4};
@@ -1424,8 +1476,8 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     const auto area=std::find_if(DuelAreaCases.begin(),DuelAreaCases.end(),
         [scenario](const auto& entry){return entry.scenario==scenario;});
     if(area!=DuelAreaCases.end()){Put16(main,8,area->race);main[117]=area->group;}
-    if(scenario==Scenario::DuelSura)Put16(main,8,2);
-    if(scenario==Scenario::DuelBow)Put16(main,8,1);
+    if(scenario==Scenario::DuelSura||scenario==Scenario::ArenaSura)Put16(main,8,2);
+    if(scenario==Scenario::DuelBow||scenario==Scenario::ArenaBow)Put16(main,8,1);
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDarkSummon||scenario==Scenario::SuraDarkAura){
         Put16(main,8,6);main[117]=2;
     }
@@ -1503,6 +1555,20 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         DuelProtocol(socket,cipher,scenario==Scenario::DuelBow);return;
     }
     if(scenario==Scenario::DuelVisibility){DuelVisibilityProtocol(socket,cipher);return;}
+    if(scenario==Scenario::Arena||scenario==Scenario::ArenaSura||scenario==Scenario::ArenaBow){
+        ArenaProtocol(socket,cipher,scenario==Scenario::ArenaBow);return;
+    }
+    if(scenario==Scenario::ArenaBadLength){EncryptedSend(socket,cipher,Frame(0x0415,6));AwaitClose(socket);return;}
+    if(scenario==Scenario::ArenaTruncated){auto packet=ArenaBytes({5002});packet.resize(6);EncryptedSend(socket,cipher,packet);return;}
+    if(scenario==Scenario::ArenaHealthBoard){
+        EncryptedSend(socket,cipher,AddActorBytes(5002));ActorBarrier(socket,cipher,1);
+        ExpectTarget(socket,cipher,5002);
+        EncryptedSend(socket,cipher,TargetBytes(5002,80));EncryptedSend(socket,cipher,ArenaBytes({}));ActorBarrier(socket,cipher,2);
+        EncryptedSend(socket,cipher,TargetBytes(5002,70));ActorBarrier(socket,cipher,3);
+        EncryptedSend(socket,cipher,ArenaBytes({5003}));EncryptedSend(socket,cipher,TargetBytes(5002,60));ActorBarrier(socket,cipher,4);
+        EncryptedSend(socket,cipher,TargetBytes(5002,50));EncryptedSend(socket,cipher,ArenaBytes({}));ActorBarrier(socket,cipher,5);
+        AwaitClose(socket);return;
+    }
     if(area!=DuelAreaCases.end()){DuelAreaProtocol(socket,cipher,*area);return;}
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){

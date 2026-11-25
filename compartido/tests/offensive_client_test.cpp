@@ -511,6 +511,91 @@ void ExerciseDuelVisibility(){
         Check(client.Actors().empty()&&!client.SendMeleeAttack(5002),"Leaving the world removes duel actors and attack permissions");
     }
 }
+void ExerciseArena(){
+    GameClient client;
+    for(const auto scenario:{Scenario::Arena,Scenario::ArenaSura,Scenario::ArenaBow}){
+        actorPermit.store(0);
+        Server server([scenario](Socket s){Protocol(s,scenario);});
+        Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Arena login");
+        Wait(client);Check(client.SelectCharacter(0),"Arena selects");Wait(client);
+        Check(client.EnterWorld(),"Arena enters");Wait(client);
+        unsigned stage=0;
+        const auto next=[&](){
+            actorPermit.store(stage++);
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while(client.Connected()&&client.PingsAnswered()<10+stage&&std::chrono::steady_clock::now()<end){
+                client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+stage)
+                throw std::runtime_error("Arena stage "+std::to_string(stage));
+        };
+        const auto hostile=[&](std::uint32_t vid){return client.Actors().at(vid).pvpFightWithLocal;};
+        const auto cannotHit=[&](){return !client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000);};
+        next();
+        Check(client.World().arenaMode==ArenaMode::None&&!client.World().arenaUpdates&&!hostile(5002)&&hostile(5003),
+              "A new world clears arena mode and rival keys while allowing ordinary PVP");
+        Check(client.SendTarget(5002),"Select assigned arena rival");next();
+        Check(client.Target().vid==5002&&!client.Target().hpKnown&&cannotHit(),"Arena target acknowledgement exposes no HP or permission");
+        next();
+        Check(client.World().arenaMode==ArenaMode::CannotAttack&&client.World().arenaUpdates==1&&
+              client.Target().vid==5002&&!hostile(5002)&&!hostile(5003)&&cannotHit()&&!client.RequestDuel(5002),
+              "Empty DUEL_START freezes player attacks and closes UI without clearing the selected target");
+        next();
+        Check(client.Actors().at(5002).duel==DuelState::Fighting&&!hostile(5002)&&cannotHit(),
+              "Ordinary PVP cannot bypass an arena pause");
+        next();
+        Check(client.World().arenaMode==ArenaMode::Fighting&&client.World().arenaUpdates==2&&hostile(5002)&&!hostile(5003),
+              "DUEL_START permits only the assigned arena opponent, overriding unrelated PVP");
+        Check(scenario==Scenario::ArenaBow?client.SendBowAttack(5002,2000):client.SendMeleeAttack(5002),
+              "Original arena basic attack reaches the selected rival");
+        next();
+        Check(client.Actors().at(5002).duel==DuelState::None&&hostile(5002),"Arena keys remain independent of normal PVP closure");
+        next();Check(!client.Actors().count(5002)&&cannotHit(),"Arena cannot hit an absent player");
+        next();Check(hostile(5002)&&!client.Target().vid&&cannotHit(),"Reappearing arena rival keeps its key and requires a fresh target");
+        next();Check(hostile(5002)&&hostile(5004)&&!hostile(5003),"Additional arena packets append keys and handle duplicate and unseen VIDs");
+        next();Check(client.World().arenaMode==ArenaMode::CannotAttack&&!hostile(5002)&&!hostile(5004),"Empty list freezes all arena rivals");
+        next();Check(hostile(5002)&&hostile(5003)&&hostile(5004),"Starting another round preserves PC arena keys until leaving the world");
+        actorPermit.store(stage);client.Cancel();server.Join();
+    }
+    for(const auto scenario:{Scenario::ArenaBadLength,Scenario::ArenaTruncated}){
+        Server server([scenario](Socket s){Protocol(s,scenario);});
+        Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Invalid arena login");
+        Wait(client);Check(client.SelectCharacter(0),"Invalid arena selects");Wait(client);
+        Check(client.EnterWorld(),"Invalid arena enters");Wait(client);
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        Check(client.GetState()==GameState::Failed&&client.Code()==(scenario==Scenario::ArenaBadLength?"PROTOCOL_ERROR":"DISCONNECTED")&&
+              client.World().arenaMode==ArenaMode::None&&client.Actors().empty(),"Malformed or truncated arena lists fail without retaining combat state");
+        server.Join();
+    }
+}
+void ExerciseArenaHealthBoard(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::ArenaHealthBoard);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Arena HP board login");
+    Wait(client);Check(client.SelectCharacter(0),"Arena HP board selects");Wait(client);
+    Check(client.EnterWorld(),"Arena HP board enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Arena HP board stage");
+    };
+    stage(1);Check(client.SendTarget(5002),"Select a target with visible HP");
+    actorPermit.store(1);stage(2);
+    Check(client.Target().vid==5002&&client.Target().hpKnown&&client.World().arenaUpdates==1&&client.Target().hpArenaUpdate==0,
+          "A later arena closure wins over an earlier HP packet even in the same poll");
+    actorPermit.store(2);stage(3);
+    Check(client.Target().hpPercent==70&&client.Target().hpArenaUpdate==client.World().arenaUpdates,
+          "A later HP update reopens the PC target board");
+    actorPermit.store(3);stage(4);
+    Check(client.World().arenaUpdates==2&&client.Target().hpPercent==60&&client.Target().hpArenaUpdate==2,
+          "HP after a new arena round keeps the received event order");
+    actorPermit.store(4);stage(5);
+    Check(client.World().arenaUpdates==3&&client.Target().hpArenaUpdate==2&&client.Target().hpPercent==50,
+          "Another arena closure hides the board while retaining the combat target and HP");
+    actorPermit.store(5);client.Cancel();server.Join();
+}
 void ExerciseDuelArea(const DuelAreaCase& entry){
     actorPermit.store(0);
     Server server([&entry](Socket s){Protocol(s,entry.scenario);});
@@ -615,6 +700,8 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    ExerciseArena();
+    ExerciseArenaHealthBoard();
     ExerciseDuelVisibility();
     for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
     for(const auto& area:DuelAreaCases)ExerciseDuelArea(area);

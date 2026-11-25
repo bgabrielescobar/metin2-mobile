@@ -95,6 +95,7 @@ bool WorldFrameSize(std::uint16_t header,std::uint16_t size){
     case 0x0a10:return size==9;case 0x0a41:return size==12;
     case 0x0410:case 0x0413:return size==13;
     case 0x0414:return size==13;
+    case 0x0415:return (size-4)%4==0;
     case 0x0411:case 0x0412:return size==20;
     case 0x0510:case 0x0831:case 0x0843:return size==7;
     case 0x0511:case 0x0830:case 0x0842:return size==66;
@@ -174,6 +175,7 @@ struct GameClient::Impl {
     // PC keeps PVP keys and challenge/revenge VIDs independently of visible
     // instances (RecvPVPPacket, ClearPVPKeySystem and PythonPlayer::ForgetInstance).
     std::map<std::uint32_t,DuelState> duels;
+    std::set<std::uint32_t> arenaOpponents;
     GameActorStats actorStats;
     GameTarget target;
     GameCombat combat;
@@ -223,7 +225,16 @@ struct GameClient::Impl {
     bool Busy()const{return state==GameState::Transferring || state==GameState::Connecting || state==GameState::Handshake || state==GameState::LoggingIn || state==GameState::ManagingCharacter || state==GameState::Selecting || state==GameState::Entering || (state==GameState::Loading && (!world.mainCharacterReady || !world.pointsReady));}
     bool Connected()const{return Busy() || state==GameState::Roster || state==GameState::Loading || state==GameState::World;}
     void CancelMeleeCombo(){comboLive=comboImpactResolved=false;comboVictim=0;}
-    void ResetCombat(){duels.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
+    void ApplyPlayerCombatState(GameActor& actor){
+        if(actor.type!=6)return;
+        const auto duel=duels.find(actor.vid);
+        actor.duel=duel==duels.end()?DuelState::None:duel->second;
+        // InstanceBase::IsAttackableInstance gives arena mode precedence over
+        // ordinary PVP keys. An empty DUEL_START freezes player combat.
+        actor.pvpFightWithLocal=world.arenaMode==ArenaMode::None?actor.duel==DuelState::Fighting:
+            world.arenaMode==ArenaMode::Fighting&&arenaOpponents.count(actor.vid);
+    }
+    void ResetCombat(){duels.clear();arenaOpponents.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
     void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
     void CloseTransport(){if(socket!=Invalid){Close(socket);socket=Invalid;}Erase(input);Erase(output);outputOffset=0;cipher.Reset();}
     void CloseAndErase(){CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
@@ -437,7 +448,9 @@ struct GameClient::Impl {
         const auto found=actors.find(vid);
         if(found==actors.end() || found->second.dead || !IsSelectableActor(found->second)){++target.staleUpdates;ClearTargetSelection();return true;}
         if(packet[8]>100){Fail("PROTOCOL_ERROR","Porcentaje de vida del objetivo incompatible.");return false;}
-        target.vid=vid;target.hpKnown=IsCombatTargetType(found->second.type);target.hpPercent=target.hpKnown?packet[8]:0;++target.revision;
+        target.vid=vid;target.hpKnown=IsCombatTargetType(found->second.type);target.hpPercent=target.hpKnown?packet[8]:0;
+        if(target.hpKnown)target.hpArenaUpdate=world.arenaUpdates;
+        ++target.revision;
         return true;
     }
     bool MeleeContextReady()const{
@@ -644,7 +657,7 @@ struct GameClient::Impl {
     Clock::time_point lastDuelRequest{};
     bool RequestDuel(std::uint32_t vid){
         const auto opponent=actors.find(vid);
-        if(!MeleeContextReady()||vid==world.vid||opponent==actors.end()||!IsPlayerActor(opponent->second)||
+        if(!MeleeContextReady()||world.arenaMode!=ArenaMode::None||vid==world.vid||opponent==actors.end()||!IsPlayerActor(opponent->second)||
            opponent->second.dead||!world.empire||opponent->second.empire!=world.empire||
            target.vid!=vid||target.requestedVid!=vid||opponent->second.duel==DuelState::Requested||
            opponent->second.duel==DuelState::Fighting)return false;
@@ -879,13 +892,7 @@ struct GameClient::Impl {
         }
         if(OwnActor(actor.vid)){world.appearanceRace=actor.race;world.mountVnum=actor.mountVnum;ReceivedPosition(actor.x,actor.y);world.z=actor.z;combat.dead=actor.dead;combat.stunned=false;++combat.revision;return true;}
         if(actor.type>9){ForgetTarget(actor.vid);if(actors.erase(actor.vid))++actorStats.removed;++actorStats.dropped;return true;}
-        if(actor.type==6){
-            const auto duel=duels.find(actor.vid);
-            if(duel!=duels.end()){
-                actor.duel=duel->second;
-                actor.pvpFightWithLocal=actor.duel==DuelState::Fighting;
-            }
-        }
+        ApplyPlayerCombatState(actor);
         const auto existing=actors.find(actor.vid);
         if(existing==actors.end()){
             if(actors.size()>=GameClient::MaxActors){++actorStats.dropped;return true;}
@@ -1133,11 +1140,22 @@ struct GameClient::Impl {
                 else duels[vid]=duel;
                 const auto opponent=actors.find(vid);
                 if(opponent!=actors.end()&&opponent->second.type==6){
-                    auto& actor=opponent->second;
-                    actor.pvpFightWithLocal=duel==DuelState::Fighting;
-                    actor.duel=duel;
+                    ApplyPlayerCombatState(opponent->second);
                     ++actorStats.updated;
                 }
+            }
+        }else if(header==0x0415){
+            if(!world.mainCharacterReady){Fail("PROTOCOL_ERROR","Arena recibida antes del personaje.");return false;}
+            // RecvDuelStartPacket appends DUEL keys until the world is left.
+            // A zero-length list changes the mode without forgetting those keys.
+            for(std::size_t offset=4;offset<size;offset+=4){
+                const auto vid=Read32(packet+offset);
+                if(vid&&vid!=world.vid)arenaOpponents.insert(vid);
+            }
+            world.arenaMode=size==4?ArenaMode::CannotAttack:ArenaMode::Fighting;
+            ++world.arenaUpdates;
+            for(auto& entry:actors){
+                if(entry.second.type==6){ApplyPlayerCombatState(entry.second);++actorStats.updated;}
             }
         }else if(header==0x0515||header==0x0516||header==0x0517){if(!GroundPacket(header,packet))return false;
         }else if(header==0x0518){PickupNotification(packet);

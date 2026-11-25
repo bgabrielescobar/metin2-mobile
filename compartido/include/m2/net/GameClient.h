@@ -46,6 +46,7 @@ struct GameCharacter {
     bool changeName=false;
 };
 
+enum class ArenaMode { None, CannotAttack, Fighting };
 struct GameWorld {
     bool mainCharacterReady=false,pointsReady=false;
     std::uint32_t vid=0,mountVnum=0;
@@ -55,6 +56,8 @@ struct GameWorld {
     float musicVolume=.5f;
     std::int32_t x=0,y=0,z=0;
     std::uint8_t empire=0,skillGroup=0;
+    ArenaMode arenaMode=ArenaMode::None;
+    std::uint32_t arenaUpdates=0;
     std::array<std::int32_t,255> points{};
     std::uint32_t packetsReceived=0,ignoredPackets=0,entitiesSeen=0,itemsSeen=0;
     std::uint64_t experienceGained=0;
@@ -178,6 +181,7 @@ struct GameTarget {
     std::uint32_t requestedVid=0,vid=0;
     std::uint8_t hpPercent=0;
     bool hpKnown=false;
+    std::uint32_t hpArenaUpdate=0; // HP updates reopen the PC target board in packet order.
     std::uint32_t requestsQueued=0,requestsSent=0,clearRequestsQueued=0,clearRequestsSent=0;
     std::uint32_t updatesReceived=0,staleUpdates=0,clears=0,revision=0;
 };

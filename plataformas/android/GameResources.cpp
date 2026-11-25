@@ -247,6 +247,7 @@ struct GameResources::Impl {
     std::string targetLabelsSha,targetName;
     unsigned targetLevel=0;
     std::uint32_t targetRevision=~0u,targetMetadataRevision=~0u,targetPickSuccesses=0;
+    std::uint32_t targetBoardArenaUpdate=0;
     Rect worldTargetTest{};
     std::string targetProbeKind="none";
     bool targetClosePressed=false,targetNextPressed=false,targetLookPressed=false,targetApproachPressed=false;
@@ -890,11 +891,17 @@ struct GameResources::Impl {
         const auto found=game.Actors().find(game.Target().requestedVid);
         return found!=game.Actors().end()&&!found->second.dead&&(m2::net::IsPlayerActor(found->second)||(m2::net::IsSelectableActorType(found->second.type)&&actorRaces.count(found->second.race)))?&found->second:nullptr;
     }
+    bool TargetBoardVisible()const{
+        // PC closes the board on DUEL_START while retaining the combat target.
+        const auto update=game.World().arenaUpdates;
+        return (targetBoardArenaUpdate==update||(game.Target().hpKnown&&game.Target().hpArenaUpdate==update))&&SelectedActor();
+    }
     std::string TargetKind()const {const auto* actor=SelectedActor();return !actor?"none":m2::net::IsPlayerActor(*actor)?"player":m2::net::IsCombatTargetType(actor->type)?"enemy":"npc";}
     Rect TargetRect()const {
         const float top=scale>0?std::max(72.f,(safeContent.top-originY)/scale+12.f):72.f;
         const auto* actor=SelectedActor();
-        return {322,top,380,actor?(m2::net::IsPlayerActor(*actor)?114.f:actor->type==1?123.f:114.f):68.f};
+        return {322,top,380,actor?(m2::net::IsPlayerActor(*actor)?
+            (game.World().arenaMode==m2::net::ArenaMode::None?114.f:68.f):actor->type==1?123.f:114.f):68.f};
     }
     Rect TargetCloseRect()const{const auto r=TargetRect();return {r.x+r.w-44,r.y+4,40,40};}
     Rect TargetActionRect(unsigned index)const{
@@ -918,7 +925,8 @@ struct GameResources::Impl {
     }
     bool HitTargetDuel(float x,float y)const{
         const auto* actor=SelectedActor();
-        return actor&&m2::net::IsPlayerActor(*actor)&&!actor->dead&&actor->empire==game.World().empire&&
+        return TargetBoardVisible()&&game.World().arenaMode==m2::net::ArenaMode::None&&
+            actor&&m2::net::IsPlayerActor(*actor)&&!actor->dead&&actor->empire==game.World().empire&&
             actor->duel!=m2::net::DuelState::Requested&&actor->duel!=m2::net::DuelState::Fighting&&
             ManualEligible()&&Inside(TargetDuelRect(),x,y);
     }
@@ -933,7 +941,7 @@ struct GameResources::Impl {
     }
     bool HitTargetNext(float x,float y)const{
         const auto* actor=SelectedActor();
-        return actor&&m2::net::IsCombatTargetType(actor->type)&&ManualEligible()&&Inside(TargetNextRect(),x,y);
+        return TargetBoardVisible()&&actor&&m2::net::IsCombatTargetType(actor->type)&&ManualEligible()&&Inside(TargetNextRect(),x,y);
     }
     Rect WorldStatusRect()const{return hudArtReady?MobileHud().bounds:HudRect(HudLayout().bounds);}
     bool cameraCenterPressed=false;
@@ -955,7 +963,7 @@ struct GameResources::Impl {
         return target&&m2::net::IsCombatTargetType(target->type)&&CanRecenterCamera();
     }
     bool HitTargetLook(float x,float y)const{
-        return CanLookAtTarget()&&Inside(TargetLookRect(),x,y);
+        return TargetBoardVisible()&&CanLookAtTarget()&&Inside(TargetLookRect(),x,y);
     }
     void LookAtTarget(){
         if(!CanLookAtTarget())return;
@@ -973,7 +981,7 @@ struct GameResources::Impl {
             BasicAttackWeaponEquipped()&&ManualEligible()&&WorldToolbarAvailable();
     }
     bool HitTargetApproach(float x,float y)const{
-        return CanApproachTarget()&&Inside(TargetApproachRect(),x,y);
+        return TargetBoardVisible()&&CanApproachTarget()&&Inside(TargetApproachRect(),x,y);
     }
     bool BasicTargetInReach(const m2::net::GameActorPose& pose,double reach=0)const{
         const auto& cell=terrainScene.Center();
@@ -1072,7 +1080,7 @@ struct GameResources::Impl {
             (CanRecenterCamera()&&Inside(CameraCenterButton(),x,y))||HitQuickPotion(x,y)>=0||
             (game.PlayerHud().LowHealth()&&Inside(LowHealthRect(),x,y))||
             (compass.w>0&&Inside(compass,x,y))||(tracker.w>0&&Inside(tracker,x,y))||HitDirectRoute(x,y)||
-            (questTravel&&Inside(QuestTravelStopRect(),x,y))||journalOpen||characterOpen||Inside(CharacterButtonRect(),x,y)||skillsOpen||Inside(SkillsButtonRect(),x,y)||MobileUiHit(x,y)||WorldActionModal()||ItemOverlay()||NpcModal()||Inside(LootButtonRect(),x,y)||Inside(InventoryButtonRect(),x,y)||(game.PlayerHud().ready&&Inside(WorldStatusRect(),x,y))||Inside(SettingsButtonRect(),x,y)||(SelectedActor()&&Inside(TargetRect(),x,y));
+            (questTravel&&Inside(QuestTravelStopRect(),x,y))||journalOpen||characterOpen||Inside(CharacterButtonRect(),x,y)||skillsOpen||Inside(SkillsButtonRect(),x,y)||MobileUiHit(x,y)||WorldActionModal()||ItemOverlay()||NpcModal()||Inside(LootButtonRect(),x,y)||Inside(InventoryButtonRect(),x,y)||(game.PlayerHud().ready&&Inside(WorldStatusRect(),x,y))||Inside(SettingsButtonRect(),x,y)||(TargetBoardVisible()&&Inside(TargetRect(),x,y));
     }
     void SyncTargetView() {
         if(targetRevision==game.Target().revision&&targetMetadataRevision==game.ActorStats().updated)return;
@@ -1093,6 +1101,7 @@ struct GameResources::Impl {
         if(width<=0||height<=0)return false;
         const auto id=m2::world::PickActor(terrainView.WorldToClip(),pickCandidates,screenX/width,screenY/height,width,height,12*scale);
         if(!id)return false;
+        targetBoardArenaUpdate=game.World().arenaUpdates;
         CancelQuestTravel();
         if(id==game.Target().requestedVid&&SelectedActor()&&SelectedActor()->type==1){TalkToNpc();return true;}
         CancelLootApproach();CancelCombat();CancelNpcApproach();
@@ -2206,7 +2215,7 @@ struct GameResources::Impl {
 
     void DrawTarget(d3dlite::Device& dev) {
         const auto* actor=SelectedActor();
-        if(!actor){targetHealthTrail={};return;}
+        if(!actor||!TargetBoardVisible()){targetHealthTrail={};return;}
         const auto r=TargetRect();ThinBoard(dev,r);
         const bool showHp=m2::net::IsCombatTargetType(actor->type)&&game.Target().hpKnown;
         if(!showHp)targetHealthTrail={};
@@ -2227,7 +2236,7 @@ struct GameResources::Impl {
         }
         const auto close=TargetCloseRect();DrawSprite(dev,targetClosePressed?"target_close_down":"target_close",{close.x+10,close.y+10,20,20});
         if(actor->type==1)NpcButton(dev,TalkRect(),pendingNpc?"Acercándose...":"Hablar",talkPressed);
-        if(m2::net::IsPlayerActor(*actor)&&actor->empire==game.World().empire)
+        if(game.World().arenaMode==m2::net::ArenaMode::None&&m2::net::IsPlayerActor(*actor)&&actor->empire==game.World().empire)
             NpcButton(dev,TargetDuelRect(),TargetDuelLabel(),targetDuelPressed);
         if(m2::net::IsCombatTargetType(actor->type)){
             NpcButton(dev,TargetNextRect(),"Siguiente",targetNextPressed);
@@ -2628,7 +2637,7 @@ void GameResources::Input(int action,float x,float y) {
             a.characterMenuPressed=Inside(a.CharacterButtonRect(),x,y);
             a.pinnedQuestPressed=a.HitPinnedQuestShortcut(x,y);
             a.questStopPressed=a.questTravel&&Inside(a.QuestTravelStopRect(),x,y);
-            a.targetClosePressed=a.SelectedActor()&&Inside(a.TargetCloseRect(),x,y);
+            a.targetClosePressed=a.TargetBoardVisible()&&Inside(a.TargetCloseRect(),x,y);
             a.targetNextPressed=a.HitTargetNext(x,y);
             a.targetLookPressed=a.HitTargetLook(x,y);
             a.targetApproachPressed=a.HitTargetApproach(x,y);
@@ -2638,7 +2647,7 @@ void GameResources::Input(int action,float x,float y) {
                 a.duelPressedVid=actor->vid;a.duelPressedGeneration=actor->generation;a.duelPressedState=actor->duel;
             }
             a.stopTargetApproachOnPress=a.targetApproachPressed&&a.targetApproach.vid!=0;
-            a.talkPressed=a.SelectedActor()&&a.SelectedActor()->type==1&&Inside(a.TalkRect(),x,y);
+            a.talkPressed=a.TargetBoardVisible()&&a.SelectedActor()->type==1&&Inside(a.TalkRect(),x,y);
             a.attackPressed=a.AttackHit(x,y);
             a.inventoryPressed=Inside(a.InventoryButtonRect(),x,y)?1:0;
             a.lootButtonPressed=Inside(a.LootButtonRect(),x,y);
@@ -2675,13 +2684,13 @@ void GameResources::Input(int action,float x,float y) {
             else if(a.cameraCenterPressed&&a.CanRecenterCamera()&&Inside(a.CameraCenterButton(),x,y))a.RecenterCamera();
             else if(a.directRouteStopPressed&&a.HitDirectRoute(x,y))a.CancelDirectRoute();
             else if(a.quickPotionPressed>=0&&a.quickPotionPressed==a.HitQuickPotion(x,y))a.UseQuickPotion(unsigned(a.quickPotionPressed));
-            else if(a.targetClosePressed && Inside(a.TargetCloseRect(),x,y))a.ClearTarget();
+            else if(a.targetClosePressed&&a.TargetBoardVisible()&&Inside(a.TargetCloseRect(),x,y))a.ClearTarget();
             else if(a.targetNextPressed&&a.HitTargetNext(x,y))a.CycleEnemy(true);
             else if(a.targetLookPressed&&a.HitTargetLook(x,y))a.LookAtTarget();
             else if(a.targetDuelPressed&&a.HitTargetDuel(x,y))a.ActivateTargetDuel();
             else if(a.targetApproachPressed&&a.HitTargetApproach(x,y))
                 a.ActivateTargetApproach(a.stopTargetApproachOnPress);
-            else if(a.talkPressed&&Inside(a.TalkRect(),x,y))a.TalkToNpc();
+            else if(a.talkPressed&&a.TargetBoardVisible()&&Inside(a.TalkRect(),x,y))a.TalkToNpc();
             else if(a.attackPressed&&a.AttackHit(x,y))a.RequestAttack();
             else if(a.groundPressed&&!a.WorldUiHit(x,y))a.GroundTap(screenX,screenY);
             a.CancelWorldPresses();
