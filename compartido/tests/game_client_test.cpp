@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -1237,6 +1237,29 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     }
     AwaitClose(s);
 }
+void DuelProtocol(Socket s,ServerCipher& c){
+    auto player=AddActorBytes(5002,2,6);
+    Put32(player,30,0);Put32(player,34,0);
+    EncryptedSend(s,c,player);
+    auto additional=AdditionalBytes(5002,"DuelOpponent",50);Put32(additional,93,0);
+    EncryptedSend(s,c,additional);
+    ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));
+    ActorBarrier(s,c,2);
+    InventoryCommand(s,c,"/pvp 5002");
+    auto duel=Frame(0x0414,13);
+    Put32(duel,4,9001);Put32(duel,8,5002);duel[12]=1;
+    EncryptedSend(s,c,duel);ActorBarrier(s,c,3);
+    Put32(duel,4,5002);Put32(duel,8,9001);
+    EncryptedSend(s,c,duel);ActorBarrier(s,c,4);
+    InventoryCommand(s,c,"/pvp 5002");
+    duel[12]=2;EncryptedSend(s,c,duel);ActorBarrier(s,c,5);
+    duel[12]=3;EncryptedSend(s,c,duel);ActorBarrier(s,c,6);
+    InventoryCommand(s,c,"/pvp 5002");
+    duel[12]=2;EncryptedSend(s,c,duel);ActorBarrier(s,c,7);
+    duel[12]=0;EncryptedSend(s,c,duel);ActorBarrier(s,c,8);
+    AwaitClose(s);
+}
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
     TPacketGCPhase phase{GC::PHASE,sizeof(phase),4};
@@ -1322,6 +1345,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         else ClassBuffProtocol(socket,cipher,*buff);
         return;
     }
+    if(scenario==Scenario::Duel){DuelProtocol(socket,cipher);return;}
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){
         SuraAreaProtocol(socket,cipher,scenario==Scenario::SuraDragonSwirl?DragonSwirlSkillId:FlameStrikeSkillId);return;

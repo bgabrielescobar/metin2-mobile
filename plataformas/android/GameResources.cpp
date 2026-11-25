@@ -250,6 +250,9 @@ struct GameResources::Impl {
     Rect worldTargetTest{};
     std::string targetProbeKind="none";
     bool targetClosePressed=false,targetNextPressed=false,targetLookPressed=false,targetApproachPressed=false;
+    bool targetDuelPressed=false;
+    std::uint32_t duelPressedVid=0,duelPressedGeneration=0;
+    m2::net::DuelState duelPressedState=m2::net::DuelState::None;
     bool stopTargetApproachOnPress=false;
     struct TargetApproach {
         std::uint32_t vid=0,generation=0;
@@ -613,7 +616,7 @@ struct GameResources::Impl {
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
         enemyWalkDraws=enemyRunDraws=0;
         actorPlacements.clear();
-        pickCandidates.clear();worldTargetTest={};targetProbeKind="none";targetClosePressed=targetNextPressed=targetLookPressed=targetApproachPressed=false;
+        pickCandidates.clear();worldTargetTest={};targetProbeKind="none";targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=false;
         targetLabels.clear();targetLabelsSha.clear();targetName.clear();targetLevel=0;
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};motionModels.clear();modelError.clear();modelSha.clear();modelRace=0;
@@ -891,7 +894,7 @@ struct GameResources::Impl {
     Rect TargetRect()const {
         const float top=scale>0?std::max(72.f,(safeContent.top-originY)/scale+12.f):72.f;
         const auto* actor=SelectedActor();
-        return {322,top,380,actor?(m2::net::IsPlayerActor(*actor)?68.f:actor->type==1?123.f:114.f):68.f};
+        return {322,top,380,actor?(m2::net::IsPlayerActor(*actor)?114.f:actor->type==1?123.f:114.f):68.f};
     }
     Rect TargetCloseRect()const{const auto r=TargetRect();return {r.x+r.w-44,r.y+4,40,40};}
     Rect TargetActionRect(unsigned index)const{
@@ -901,6 +904,33 @@ struct GameResources::Impl {
     Rect TargetNextRect()const{return TargetActionRect(0);}
     Rect TargetLookRect()const{return TargetActionRect(1);}
     Rect TargetApproachRect()const{return TargetActionRect(2);}
+    Rect TargetDuelRect()const{const auto r=TargetRect();return {r.x+r.w/2-88,r.y+65,176,38};}
+    const char* TargetDuelLabel()const{
+        const auto* actor=SelectedActor();
+        if(!actor)return "";
+        switch(actor->duel){
+        case m2::net::DuelState::Requested:return "Esperando respuesta";
+        case m2::net::DuelState::Challenge:return "Aceptar duelo";
+        case m2::net::DuelState::Revenge:return "Venganza";
+        case m2::net::DuelState::Fighting:return "Duelo activo";
+        default:return "Duelo";
+        }
+    }
+    bool HitTargetDuel(float x,float y)const{
+        const auto* actor=SelectedActor();
+        return actor&&m2::net::IsPlayerActor(*actor)&&!actor->dead&&actor->empire==game.World().empire&&
+            actor->duel!=m2::net::DuelState::Requested&&actor->duel!=m2::net::DuelState::Fighting&&
+            ManualEligible()&&Inside(TargetDuelRect(),x,y);
+    }
+    void ActivateTargetDuel(){
+        const auto* actor=SelectedActor();
+        if(!actor||actor->vid!=duelPressedVid||actor->generation!=duelPressedGeneration||actor->duel!=duelPressedState)return;
+        if(game.RequestDuel(actor->vid)){
+            movementMessage=actor->duel==m2::net::DuelState::Challenge?"Aceptación enviada":
+                actor->duel==m2::net::DuelState::Revenge?"Venganza solicitada":"Solicitud de duelo enviada";
+        }else movementMessage="Espera antes de solicitar el duelo";
+        WorldReport();Report();
+    }
     bool HitTargetNext(float x,float y)const{
         const auto* actor=SelectedActor();
         return actor&&m2::net::IsCombatTargetType(actor->type)&&ManualEligible()&&Inside(TargetNextRect(),x,y);
@@ -2197,6 +2227,8 @@ struct GameResources::Impl {
         }
         const auto close=TargetCloseRect();DrawSprite(dev,targetClosePressed?"target_close_down":"target_close",{close.x+10,close.y+10,20,20});
         if(actor->type==1)NpcButton(dev,TalkRect(),pendingNpc?"Acercándose...":"Hablar",talkPressed);
+        if(m2::net::IsPlayerActor(*actor)&&actor->empire==game.World().empire)
+            NpcButton(dev,TargetDuelRect(),TargetDuelLabel(),targetDuelPressed);
         if(m2::net::IsCombatTargetType(actor->type)){
             NpcButton(dev,TargetNextRect(),"Siguiente",targetNextPressed);
             NpcButton(dev,TargetLookRect(),"Mirar",targetLookPressed);
@@ -2445,7 +2477,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);
@@ -2458,7 +2490,7 @@ void GameResources::Resize(int width,int height,const ARect& content) {
     const float x=l+((r-l)-CanvasWidth*scale)/2,y=t+((b-t)-CanvasHeight*scale)/2;
     if(a.width==width && a.height==height && a.scale==scale && a.originX==x && a.originY==y)return;
     a.CancelChatGesture();
-    a.CancelMobileControls();a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;
+    a.CancelMobileControls();a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;
     a.worldMenuPressed=a.quickLoginPressed=0;
     a.width=width;a.height=height;a.scale=scale;a.originX=x;a.originY=y;a.worldWalkTest={};a.worldSeamTest={};a.seamSearchAttempted=a.walkSearchAttempted=false;a.Report();a.GameReport();
 }
@@ -2575,18 +2607,18 @@ void GameResources::Input(int action,float x,float y) {
             else if(action==AMOTION_EVENT_ACTION_MOVE){if(a.WorldActionControl(x,y)!=a.actionPressed){a.actionPressed=0;a.lootPressedVid=0;}}
             else if(action==AMOTION_EVENT_ACTION_UP){const auto control=a.actionPressed;const auto vid=a.lootPressedVid;a.actionPressed=0;a.lootPressedVid=0;if(control&&a.WorldActionControl(x,y)==control)a.ActivateWorldAction(control,vid);}
             else {a.actionPressed=0;a.lootPressedVid=0;}
-            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=a.talkPressed=a.attackPressed=a.lootButtonPressed=false;a.inventoryPressed=0;return;
+            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=a.talkPressed=a.attackPressed=a.lootButtonPressed=false;a.inventoryPressed=0;return;
         }
         if(a.ItemOverlay()){
             a.InventoryTouch(action,x,y);
-            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=a.talkPressed=false;return;
+            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=a.talkPressed=false;return;
         }
         if(a.NpcModal()){
             if(action==AMOTION_EVENT_ACTION_DOWN){++a.taps;a.npcPressed=a.NpcControl(x,y);}
             else if(action==AMOTION_EVENT_ACTION_MOVE){if(a.NpcControl(x,y)!=a.npcPressed)a.npcPressed=0;}
             else if(action==AMOTION_EVENT_ACTION_UP){const int chosen=a.npcPressed;a.npcPressed=0;if(chosen&&a.NpcControl(x,y)==chosen)a.ActivateNpc(chosen);}
             else a.npcPressed=0;
-            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=a.talkPressed=false;return;
+            a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=a.talkPressed=false;return;
         }
         if(action==AMOTION_EVENT_ACTION_DOWN){
             ++a.taps;a.skillMenuPressed=Inside(a.SkillsButtonRect(),x,y);a.settingsButtonPressed=Inside(a.SettingsButtonRect(),x,y);
@@ -2600,6 +2632,11 @@ void GameResources::Input(int action,float x,float y) {
             a.targetNextPressed=a.HitTargetNext(x,y);
             a.targetLookPressed=a.HitTargetLook(x,y);
             a.targetApproachPressed=a.HitTargetApproach(x,y);
+            a.targetDuelPressed=a.HitTargetDuel(x,y);
+            if(a.targetDuelPressed){
+                const auto* actor=a.SelectedActor();
+                a.duelPressedVid=actor->vid;a.duelPressedGeneration=actor->generation;a.duelPressedState=actor->duel;
+            }
             a.stopTargetApproachOnPress=a.targetApproachPressed&&a.targetApproach.vid!=0;
             a.talkPressed=a.SelectedActor()&&a.SelectedActor()->type==1&&Inside(a.TalkRect(),x,y);
             a.attackPressed=a.AttackHit(x,y);
@@ -2621,6 +2658,7 @@ void GameResources::Input(int action,float x,float y) {
             if(a.targetNextPressed&&!a.HitTargetNext(x,y))a.targetNextPressed=false;
             if(a.targetLookPressed&&!a.HitTargetLook(x,y))a.targetLookPressed=false;
             if(a.targetApproachPressed&&!a.HitTargetApproach(x,y))a.targetApproachPressed=false;
+            if(a.targetDuelPressed&&!a.HitTargetDuel(x,y))a.targetDuelPressed=false;
             if(!Inside(a.TalkRect(),x,y))a.talkPressed=false;
             if(!a.AttackHit(x,y))a.attackPressed=false;
             if(!Inside(a.InventoryButtonRect(),x,y))a.inventoryPressed=0;
@@ -2640,6 +2678,7 @@ void GameResources::Input(int action,float x,float y) {
             else if(a.targetClosePressed && Inside(a.TargetCloseRect(),x,y))a.ClearTarget();
             else if(a.targetNextPressed&&a.HitTargetNext(x,y))a.CycleEnemy(true);
             else if(a.targetLookPressed&&a.HitTargetLook(x,y))a.LookAtTarget();
+            else if(a.targetDuelPressed&&a.HitTargetDuel(x,y))a.ActivateTargetDuel();
             else if(a.targetApproachPressed&&a.HitTargetApproach(x,y))
                 a.ActivateTargetApproach(a.stopTargetApproachOnPress);
             else if(a.talkPressed&&Inside(a.TalkRect(),x,y))a.TalkToNpc();

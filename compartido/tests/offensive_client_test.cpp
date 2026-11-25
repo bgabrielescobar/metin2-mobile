@@ -382,6 +382,47 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
     }
     actorPermit.store(attack.id==DispelSkillId?7:6);client.Cancel();server.Join();
 }
+void ExerciseDuel(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::Duel);});
+    GameClient client;
+    Check(!client.RequestDuel(5002),"Duels require a world session");
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Duel login");
+    Wait(client);Check(client.SelectCharacter(0),"Duel selects");Wait(client);
+    Check(client.EnterWorld(),"Duel enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Duel server stage");
+    };
+    stage(1);
+    Check(!client.RequestDuel(9001)&&!client.RequestDuel(5002)&&client.SendTarget(5002),"Duel requires another selected player");
+    actorPermit.store(1);stage(2);
+    Check(client.RequestDuel(5002)&&!client.RequestDuel(5002),"Duel queues the original command once");
+    actorPermit.store(2);stage(3);
+    Check(client.Actors().at(5002).duel==DuelState::Requested&&!client.RequestDuel(5002)&&
+          !client.Actors().at(5002).pvpFightWithLocal,"Outgoing challenge awaits server agreement");
+    actorPermit.store(3);stage(4);
+    Check(client.Actors().at(5002).duel==DuelState::Challenge,"Incoming challenge preserves the PC direction");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1250));
+    Check(client.RequestDuel(5002),"Accept duel sends the same original command");
+    actorPermit.store(4);stage(5);
+    Check(client.Actors().at(5002).duel==DuelState::Fighting&&client.Actors().at(5002).pvpFightWithLocal&&
+          !client.RequestDuel(5002),"Only the server opens the fight");
+    actorPermit.store(5);stage(6);
+    Check(client.Actors().at(5002).duel==DuelState::Revenge&&!client.Actors().at(5002).pvpFightWithLocal,
+          "Revenge requires renewed agreement");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1250));
+    Check(client.RequestDuel(5002),"Revenge uses the original command");
+    actorPermit.store(6);stage(7);
+    Check(client.Actors().at(5002).pvpFightWithLocal,"Server confirms the renewed duel");
+    actorPermit.store(7);stage(8);
+    Check(client.Actors().at(5002).duel==DuelState::None&&!client.Actors().at(5002).pvpFightWithLocal,
+          "Server closes the duel");
+    actorPermit.store(8);client.Cancel();server.Join();
+}
 void OffensiveMotionContracts(){
     const auto forward=SkillSphereCenter({100.,200.,20.},90.f,FingerStrikeCenter);
     Check(std::abs(forward[0]-190.)<.001&&std::abs(forward[1]-200.)<.001&&forward[2]==140.,
@@ -437,6 +478,7 @@ int main(){try{
 #endif
     Check(sodium_init()>=0,"sodium initialization");
     for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
+    ExerciseDuel();
     ExerciseSpin(false);
     ExerciseSpin(true);
     ExerciseSpiritPulse();

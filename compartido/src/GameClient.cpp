@@ -221,7 +221,7 @@ struct GameClient::Impl {
     bool Connected()const{return Busy() || state==GameState::Roster || state==GameState::Loading || state==GameState::World;}
     void CancelMeleeCombo(){comboLive=comboImpactResolved=false;comboVictim=0;}
     void ResetCombat(){playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
-    void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
+    void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
     void CloseTransport(){if(socket!=Invalid){Close(socket);socket=Invalid;}Erase(input);Erase(output);outputOffset=0;cipher.Reset();}
     void CloseAndErase(){CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
     void Finish(GameState terminal,const char* failure,const char* text){state=terminal;code=failure;message=text;CloseAndErase();ClearRoster();}
@@ -636,6 +636,23 @@ struct GameClient::Impl {
         std::memcpy(wire.data()+5,input.data()+first,length);
         if(!Queue(wire.data(),length+6))return false;
         lastChatQueued=now;
+        return true;
+    }
+    Clock::time_point lastDuelRequest{};
+    bool RequestDuel(std::uint32_t vid){
+        const auto opponent=actors.find(vid);
+        if(!MeleeContextReady()||vid==world.vid||opponent==actors.end()||!IsPlayerActor(opponent->second)||
+           opponent->second.dead||!world.empire||opponent->second.empire!=world.empire||
+           target.vid!=vid||target.requestedVid!=vid||opponent->second.duel==DuelState::Requested||
+           opponent->second.duel==DuelState::Fighting)return false;
+        const auto now=Clock::now();
+        if(lastDuelRequest!=Clock::time_point{}&&now-lastDuelRequest<std::chrono::milliseconds(1200))return false;
+        const auto command="/pvp "+std::to_string(vid);
+        std::vector<unsigned char> packet(command.size()+6,0);
+        Write16(packet.data(),0x0601);Write16(packet.data()+2,packet.size());
+        std::memcpy(packet.data()+5,command.data(),command.size());
+        if(!Queue(packet.data(),packet.size()))return false;
+        lastDuelRequest=now;
         return true;
     }
     void ReceiveSummonScale(const char* begin,const char* end){
@@ -1099,7 +1116,14 @@ struct GameClient::Impl {
             const auto source=Read32(packet+4),destination=Read32(packet+8);
             if(packet[12]<=3&&source!=destination&&(source==world.vid||destination==world.vid)){
                 const auto opponent=actors.find(source==world.vid?destination:source);
-                if(opponent!=actors.end()&&opponent->second.type==6)opponent->second.pvpFightWithLocal=packet[12]==2;
+                if(opponent!=actors.end()&&opponent->second.type==6){
+                    auto& actor=opponent->second;
+                    actor.pvpFightWithLocal=packet[12]==2;
+                    actor.duel=packet[12]==2?DuelState::Fighting:packet[12]==0?DuelState::None:
+                        destination!=world.vid?DuelState::Requested:
+                        packet[12]==3?DuelState::Revenge:DuelState::Challenge;
+                    ++actorStats.updated;
+                }
             }
         }else if(header==0x0515||header==0x0516||header==0x0517){if(!GroundPacket(header,packet))return false;
         }else if(header==0x0518){PickupNotification(packet);
@@ -1296,6 +1320,7 @@ const std::deque<GameDamagePopup>& GameClient::DamagePopups()const{return impl_-
 const std::deque<GameExperienceFlight>& GameClient::ExperienceFlights()const{return impl_->experienceFlights;}
 const std::deque<GameFlameSpiritFlight>& GameClient::FlameSpiritFlights()const{return impl_->flameSpiritFlights;}
 bool GameClient::SendLocalChat(const std::string& text){return impl_->SendLocalChat(text);}
+bool GameClient::RequestDuel(std::uint32_t vid){return impl_->RequestDuel(vid);}
 const std::deque<GameChatLine>& GameClient::ChatLines()const{return impl_->chatLines;}
 const GameSkills& GameClient::Skills()const{return impl_->skills;}
 bool GameClient::UseSelfSkill(unsigned id,float heading){return impl_->UseSelfSkill(id,heading,0);}

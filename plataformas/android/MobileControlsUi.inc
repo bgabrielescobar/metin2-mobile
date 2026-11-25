@@ -22,7 +22,7 @@
             if(l.skillEnabled[i]&&l.skills[i].ContainsDisc(px,py))return true;
         return false;
     }
-    void CancelWorldPresses(){skillMenuPressed=characterMenuPressed=questStopPressed=cameraCenterPressed=directRouteStopPressed=false;pinnedQuestPressed=false;characterPressed=quickPotionPressed=-1;journalPressed={};groundPressed=worldBackPressed=settingsButtonPressed=targetClosePressed=targetNextPressed=targetLookPressed=targetApproachPressed=talkPressed=attackPressed=lootButtonPressed=false;lootButtonApproach=0;inventoryPressed=0;}
+    void CancelWorldPresses(){skillMenuPressed=characterMenuPressed=questStopPressed=cameraCenterPressed=directRouteStopPressed=false;pinnedQuestPressed=false;characterPressed=quickPotionPressed=-1;journalPressed={};groundPressed=worldBackPressed=settingsButtonPressed=targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=talkPressed=attackPressed=lootButtonPressed=false;lootButtonApproach=0;inventoryPressed=0;}
     void SuspendManualMovement(){if(manualDriving){manualDriving=false;StopMovement();}}
     void CancelMobileControls(bool clearPresses=true){touchControls.Cancel();SuspendManualMovement();camera.CancelGesture();if(clearPresses)CancelWorldPresses();}
     bool ManualEligible()const {

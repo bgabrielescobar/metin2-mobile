@@ -129,6 +129,7 @@ inline constexpr bool IsDarkSummonRace(std::uint16_t race){
     return race==DarkSummonMaleRace||race==DarkSummonFemaleRace;
 }
 
+enum class DuelState { None, Requested, Challenge, Revenge, Fighting };
 struct GameActor {
     float renderScale=1.f;
     std::uint32_t vid=0;
@@ -143,6 +144,7 @@ struct GameActor {
     std::int16_t alignment=0;
     std::string name;
     bool nameReceived=false,walking=false,dead=false,stunned=false,pvpFightWithLocal=false;
+    DuelState duel=DuelState::None;
     // Interpolation uses a local monotonic clock, independent of PING changes.
     // x/y remain the last server coordinates while startX/Y is the sampled
     // presentation position reached before the latest MOVE was received.
@@ -348,6 +350,7 @@ public:
     const std::deque<GameExperienceFlight>& ExperienceFlights()const;
     const std::deque<GameFlameSpiritFlight>& FlameSpiritFlights()const;
     bool SendLocalChat(const std::string& text);
+    bool RequestDuel(std::uint32_t vid);
     const std::deque<GameChatLine>& ChatLines()const;
     const GameSkills& Skills()const;
     bool UseSelfSkill(unsigned id,float headingDegrees);
