@@ -225,8 +225,10 @@ inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& tar
         (IsCombatTargetType(actor.type)?target.hpKnown:actor.pvpFightWithLocal);
 }
 inline bool IsAttackableOffensiveTarget(unsigned skill,const GameActor& actor,const GameTarget& target){
+    const auto* rule=OffensiveSkillRule(skill);
     return (IsCombatTargetType(actor.type)&&IsAttackableMeleeTarget(actor,target))||
-        (skill==DispelSkillId&&IsDispelPlayerTarget(actor)&&actor.vid==target.requestedVid&&actor.vid==target.vid);
+        (rule&&rule->delivery==OffensiveDelivery::Projectile&&IsDispelPlayerTarget(actor)&&
+         actor.vid==target.requestedVid&&actor.vid==target.vid);
 }
 
 // Received damage is an event, not an attack acknowledgement or an HP total.

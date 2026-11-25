@@ -308,7 +308,7 @@ void ExerciseMentalSwordShot(){
     client.Cancel();server.Join();
 }
 void ExerciseClassAttack(const ClassAttackCase& attack){
-    const bool duel=attack.scenario==Scenario::SuraDispelDuel;
+    const bool duel=attack.duel;
     actorPermit.store(0);
     Server server([&attack](Socket s){Protocol(s,attack.scenario);});
     GameClient client;
@@ -351,6 +351,17 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
           !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued&&client.Target().hpPercent==(duel?0:80),
           "cast waits for authoritative mana before release");
     actorPermit.store(5);stage(6);
+    if(attack.interrupt){
+        Check(!client.OffensiveSkill().active&&client.OffensiveSkill().cancellations&&
+              !client.Actors().at(5002).pvpFightWithLocal,"Duel closure cancels the windup");
+        const auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(2100);
+        while(client.Connected()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(!client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued&&
+              client.SkillCooldownMs(attack.id),"Closed duel cannot release the queued spell or clear its cooldown");
+        actorPermit.store(6);client.Cancel();server.Join();return;
+    }
     if(attack.id==FingerStrikeSkillId)
         Check(client.SkillCastMs()>0&&client.OffensiveSkill().active,
               "Finger Strike keeps the original recovery after impact");

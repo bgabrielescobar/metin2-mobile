@@ -674,7 +674,10 @@
         }
         const auto* actor=SelectedActor();
         std::uint32_t id=actor&&m2::net::IsCombatTargetType(actor->type)&&!actor->dead?actor->vid:0;
-        if(rule.id==m2::net::DispelSkillId&&actor&&m2::net::IsPlayerActor(*actor)){
+        if(actor&&m2::net::IsPlayerActor(*actor)){
+            if(rule.delivery!=m2::net::OffensiveDelivery::Projectile){
+                skillMessage=movementMessage="Esta habilidad aún está pendiente para duelos";WorldReport();Report();return false;
+            }
             if(!m2::net::IsDispelPlayerTarget(*actor)){
                 skillMessage=movementMessage="Necesitas un PvP activo con este jugador";WorldReport();Report();return false;
             }

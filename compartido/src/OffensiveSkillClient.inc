@@ -114,6 +114,11 @@
         if(!offensive.active)return;
         const auto* rule=OffensiveSkillRule(offensive.id);
         if(!rule||!OffensiveValid(*rule)){CancelOffensive();return;}
+        const auto victim=actors.find(offensiveTarget);
+        if(rule->delivery==OffensiveDelivery::Projectile&&!offensive.windowClosed&&victim!=actors.end()&&
+           victim->second.type==6&&!IsAttackableOffensiveTarget(rule->id,victim->second,target)){
+            CancelOffensive();return;
+        }
         if(!offensive.manaObserved&&(rule->delivery!=OffensiveDelivery::SelfArea||offensiveAreaReleased)&&world.points[7]<offensiveMana){offensive.manaObserved=true;++offensive.revision;}
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
         const auto impact=OffensiveFirstImpact(*rule,offensiveGrade);
