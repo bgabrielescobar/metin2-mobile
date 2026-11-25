@@ -4,7 +4,7 @@ Los dos modelos de Ninja usan los cuatro movimientos básicos de `dualhand_sword
 
 Se exportan los ocho clips de cada modelo para representar también movimientos recibidos de otros jugadores. La voz `sound/pc2/assassin/dualhand_sword/combo7.wav`, referenciada por el séptimo movimiento masculino, no existe en los recursos originales locales: se registra esa ausencia y se mantienen los demás sonidos de ese guion.
 
-Validación: combo de seis contactos para ambos modelos, rechazo de duplicados y ataques fuera de tiempo, cancelación, protocolo cifrado, 16 clips y 120 reconstrucciones con armaduras. Siguen pendientes el arco, las secuencias avanzadas del control local, los barridos geométricos `HitPosition` de PC y la comparación visual en el Samsung. El avance sigue usando la interpolación compartida del port.
+Validación: combo de seis contactos para ambos modelos, rechazo de duplicados y ataques fuera de tiempo, cancelación, protocolo cifrado, 16 clips y 120 reconstrucciones con armaduras. Las pruebas también cubren 26 FPS con velocidad de ataque 200. Siguen pendientes el arco, las secuencias avanzadas del control local, los barridos geométricos `HitPosition` de PC y la comparación visual en el Samsung. El avance sigue usando la interpolación compartida del port.
 
 [APK firmado 1.0.122](entregas/Metin2-Base-Android.apk)
 

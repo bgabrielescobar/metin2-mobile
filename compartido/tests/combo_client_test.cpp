@@ -30,7 +30,9 @@ void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
         const auto contacts=m2::input::StrikeContactCount(style,step);
         for(unsigned contact=0;contact<contacts;++contact){
             const auto window=m2::input::StrikeContact(race,style,step,contact);
-            const auto impact=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(window.begin/2+.006));
+            // At high speed a slow rendered frame can cross the short second-hand window.
+            const auto scheduled=style==SwordStyle::DualHand&&step==1&&contact==1?window.end:window.begin;
+            const auto impact=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(scheduled/2+.006));
             until([&]{return std::chrono::steady_clock::now()>=impact;});
             Check(client.SendMeleeAttack(5002)&&!client.SendMeleeAttack(5002),"one hit per original contact; duplicate rejected");
             Check(client.Target().hpPercent==80,"queued attacks cannot invent damage");

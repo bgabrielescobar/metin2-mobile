@@ -58,6 +58,13 @@ int main(){try{using C=m2::input::SwordCombo;C c;
         Check(c.Start(0,300,race,style)&&c.Tick(300.3,true)==C::Event::Impact);
         Check(c.Tick(300.4,false)==C::Event::Finished&&c.Tick(300.61,true,true)==C::Event::None);
         Check(c.Start(0,301,race,style)&&c.Tick(301.5,true)==C::Event::Finished); // No late contact.
+        Check(c.Start(0,400,race,style));unsigned slowFrameHits=0,nextMotions=0;
+        for(unsigned frame=1;frame<200&&c.Active();++frame){
+            const auto event=c.Tick(400+frame*2./26.,true,true); // 26 FPS, attack speed 200.
+            if(event==C::Event::Impact)++slowFrameHits;
+            if(event==C::Event::Next)++nextMotions;
+        }
+        Check(!c.Active()&&slowFrameHits==6&&nextMotions==3);
     }
     Check(!m2::input::SupportsSwordCombo(0,m2::input::SwordStyle::DualHand));
     std::cout<<"PASS sword combo: four original windows, one buffered input, four impacts, held repeat stops on release, stale/cancel/reset guards\n";return 0;

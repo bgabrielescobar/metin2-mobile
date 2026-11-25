@@ -507,7 +507,7 @@ struct GameClient::Impl {
         if(!comboLive||comboContactsResolved>=m2::input::StrikeContactCount(comboStyle,comboStep)||EquippedMeleeWeapon()!=comboWeapon)return false;
         const auto contact=m2::input::StrikeContact(world.race,comboStyle,comboStep,comboContactsResolved);
         const auto elapsed=std::chrono::duration<double>(now-comboStarted).count()*comboSpeed;
-        return elapsed+0.002>=contact.begin&&elapsed<=contact.end;
+        return elapsed+0.002>=contact.begin&&elapsed<=m2::input::MeleeContactDeadline(contact);
     }
     bool SendMeleeAttack(std::uint32_t vid){
         if(!MeleeEligible(vid))return false;

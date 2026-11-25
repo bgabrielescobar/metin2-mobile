@@ -77,6 +77,9 @@ inline constexpr std::array<SwordStrike,4> NinjaDaggerCombo{{NinjaDaggerMotions[
 inline constexpr std::array<SwordStrike,4> NinjaDaggerComboMale{{NinjaDaggerMotionsMale[0],NinjaDaggerMotionsMale[1],NinjaDaggerMotionsMale[2],NinjaDaggerMotionsMale[3]}};
 inline constexpr const auto& NinjaDaggerMotionsForRace(unsigned race){return race==5?NinjaDaggerMotionsMale:NinjaDaggerMotions;}
 struct MeleeContact {double begin,end;};
+// Keep the existing bounded catch-up allowance when a frame crosses a contact.
+// The authored window stays unchanged; the controller also checks the prior frame.
+inline constexpr double MeleeContactDeadline(MeleeContact contact){return std::max(contact.end,contact.begin+.2);}
 inline constexpr std::array<unsigned,8> NinjaDaggerContactCounts{{2,2,1,1,2,2,1,1}};
 inline constexpr std::array<std::array<MeleeContact,2>,8> NinjaDaggerContacts{{
     {{{.287179,.392308},{.605128,.712821}}},
@@ -124,7 +127,7 @@ public:
     enum class Event {None,Impact,Next,Finished};
     bool Start(std::uint32_t victim,double now,unsigned race=0,SwordStyle style=SwordStyle::OneHand){
         if(active_||!std::isfinite(now)||now<0||!SupportsSwordCombo(race,style))return false;
-        active_=true;victim_=victim;step_=0;race_=race;style_=style;started_=now;queued_=false;hits_=0;return true;
+        active_=true;victim_=victim;step_=0;race_=race;style_=style;started_=now;previousElapsed_=0;queued_=false;hits_=0;return true;
     }
     bool Queue(double now,double earlyBuffer=0){
         if(!active_||queued_||step_==3||!std::isfinite(now)||now<started_)return false;
@@ -140,17 +143,18 @@ public:
         if(!eligible||!std::isfinite(now)||now<started_){Cancel();return Event::Finished;}
         const auto elapsed=now-started_;const auto& t=SwordComboForRace(race_,style_)[step_];
         if(elapsed>=t.duration){Cancel();return Event::Finished;}
+        const double previous=previousElapsed_;previousElapsed_=elapsed;
         const auto count=StrikeContactCount(style_,step_);
         if(hits_<count){
             const auto contact=StrikeContact(race_,style_,step_,hits_);
             if(elapsed>=contact.begin){
-                if(elapsed>contact.end){Cancel();return Event::Finished;}
+                if(elapsed>MeleeContactDeadline(contact)||previous>contact.end){Cancel();return Event::Finished;}
                 ++hits_;return Event::Impact;
             }
         }
         const bool heldInWindow=held&&step_<3&&elapsed<=t.inputLimit+.03;
         if((queued_||heldInWindow)&&hits_==count&&elapsed>=t.directInput){
-            ++step_;started_=now;queued_=false;hits_=0;return Event::Next;
+            ++step_;started_=now;previousElapsed_=0;queued_=false;hits_=0;return Event::Next;
         }
         return Event::None;
     }
@@ -163,6 +167,6 @@ public:
 private:
     bool active_=false,queued_=false;unsigned step_=0,race_=0,hits_=0;
     SwordStyle style_=SwordStyle::OneHand;
-    std::uint32_t victim_=0;double started_=0;
+    std::uint32_t victim_=0;double started_=0,previousElapsed_=0;
 };
 }
