@@ -2,11 +2,12 @@
 import json
 import math
 import shutil
+import subprocess
 
 from class_skill_assets import MASTER_SUFFIXES, dispel_grade_sources
 from flying_talisman_assets import read_emitter
 from pulse_effect_assets import IDENTITY, bake, block, bone_sampler, groups, scalar
-from weapon_assets import GAME, PROJECT, disk_path, sha
+from weapon_assets import GAME, PROJECT, RACES, canonical, disk_path, prop, sha
 
 ROOT = PROJECT / 'dependencias/efectos-anular-magia'
 PREFIX = 'assets/effects/dispel/'
@@ -17,6 +18,7 @@ FPS = 60
 # Enough for the directed flight from the original 1800-unit cast range.
 FLIGHT_WINDOW = 3.
 AFFECT_WINDOW = 2.
+AFFECT_CYCLE = .5
 TEXTURES = ('16 copy.dds', 'black_energy copy.dds', 'lens_violet.dds', 'pa_beop_sul copy.dds',
             'pabeopwave copy.dds', 'shwe_ryoung _ji_core_edge copy.dds', 'v_ball_core copy.dds',
             'v_st.dds', 'yong_gwon_pa.dds', 'zigzag.dds')
@@ -49,6 +51,8 @@ def export_layer(layer, name, phase, charge_bones, files):
         raise ValueError(f'Emisor continuo inesperado en {name}')
     event = CHARGE_EVENT if phase == 'charge' else 0.
     start = scalar(layer, 'StartTime')
+    if phase == 'affect' and (not recurring or attached or start or cycle != AFFECT_CYCLE):
+        raise ValueError(f'Cambió el ciclo de anulación en {name}')
     cycles = math.ceil((window - start) / cycle) if recurring else max(1, loops)
     cfg = read_emitter(layer, event, src, textures=TEXTURES, cycles=cycles, loop_count=loops,
                        loop_enabled=looping, attach=attached, projectile=True,
@@ -76,6 +80,20 @@ def export_layer(layer, name, phase, charge_bones, files):
     return dict(source_blend=src, destination_blend=dst, attached=bool(attached), files=outputs)
 
 
+def export_head_binds(sources):
+    converter = PROJECT / 'build/dispel-head-export/Release/m2_head_bind_export.exe'
+    heads = []
+    for script, pack, job in RACES:
+        settings = GAME / 'client/assets/root/msm' / f'{script}.msm'
+        data = settings.read_text(encoding='utf-8-sig')
+        body = disk_path(canonical(prop(block(data, 'ShapeData00'), 'Model', prop(data, 'BaseModelFileName')),
+                                   f'ymir work/{pack}/{job}'))
+        sources.update((settings, body))
+        result = subprocess.run([converter, body], check=True, capture_output=True, timeout=30)
+        heads.append(json.loads(result.stdout))
+    (ROOT / 'heads.json').write_text(json.dumps(heads, indent=2) + '\n', encoding='utf-8')
+
+
 def generate():
     ROOT.mkdir(parents=True, exist_ok=True)
     sources, files = set(), set()
@@ -100,6 +118,8 @@ def generate():
     sources.add(affect)
     phases['affect'] = [export_layer(layer, f'affect{i}', 'affect', charge_bones, files)
                         for i, layer in enumerate(layers(affect, 2))]
+    export_head_binds(sources)
+    files.add('heads.json')
     for index, texture in enumerate(TEXTURES):
         path = disk_path(BASE + texture)
         name = f'texture{index}.dds'
@@ -121,7 +141,7 @@ def package_dispel_effects(archive):
             or any(tuple(map(len, phases[phase])) != counts for phase, (_, counts) in PHASE_SOURCES.items())
             or len(phases['affect']) != 2):
         raise ValueError('Catálogo de Anular magia incompatible')
-    expected = {f'texture{i}.dds' for i in range(len(TEXTURES))}
+    expected = {'heads.json', *(f'texture{i}.dds' for i in range(len(TEXTURES)))}
     for phase, grades in phases.items():
         for grade, parts in enumerate([grades] if phase == 'affect' else grades):
             for index, layer in enumerate(parts):

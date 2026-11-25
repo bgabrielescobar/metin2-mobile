@@ -607,7 +607,7 @@ struct GameResources::Impl {
         StopInventorySearch();inventorySearch.clear();inventorySearchKey.clear();inventoryFilter=InventoryFilter::All;
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
         pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
-        camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();
+        camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
         actorView.Destroy();darkSummonView.Destroy();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
@@ -1185,6 +1185,7 @@ struct GameResources::Impl {
                 DrawRemoteDarkProtection(actor,body);
                 DrawRemoteDarkSummonCast(actor,body,clip);
                 DrawRemoteFear(actor,body,clip);
+                DrawRemoteDispelAura(actor,motion,body);
                 visible.insert(actor.vid);auto bounds=candidate.bounds;bounds.enabled=!actor.dead;
                 if(!actor.dead)pickCandidates.push_back(bounds);
                 float sx=0,sy=0;
@@ -1648,6 +1649,7 @@ struct GameResources::Impl {
         UpdateFlameSpiritEffects();
         UpdateDarkProtectionEffects();
         PruneFearEffects();
+        PruneDispelAuras();
         UpdateGameAudio();
         UpdateNpcApproach();SyncNpcUi();SyncInventoryUi();UpdateWorldActions();
         if(reportedWorldPackets!=game.World().packetsReceived){reportedWorldPackets=game.World().packetsReceived;WorldReport();}
@@ -2055,6 +2057,7 @@ struct GameResources::Impl {
             DrawDarkProtection(localDarkProtection,renderPose);
             DrawLocalDarkSummonCast(renderPose);
             DrawLocalFear(renderPose);
+            DrawLocalDispelAura(renderPose);
             DrawSpinEffects();DrawPulseEffects();DrawStrikeEffects();DrawStompEffects();DrawSwordShotEffects();
             const auto* skill=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
             if(skill&&skill->clip&&characterView.CurrentAnimation()==skill->clip&&characterView.Stats().draws>previousBodyDraws){++offensiveDraws;if(weaponDraws>previousWeaponDraws&&weaponFrame==characterView.Stats().sampledFrame)++offensiveSyncedDraws;}
@@ -2442,7 +2445,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);

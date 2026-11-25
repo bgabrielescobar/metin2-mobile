@@ -116,6 +116,7 @@ struct RemoteSkillMotion {
 };
 struct RemoteSkillAura {unsigned skill,flag,alternate=0;};
 inline constexpr unsigned FearAffectFlag=21,DarkProtectionAffectFlag=26,FlameSpiritAffectFlag=27;
+inline constexpr unsigned DispelAffectFlag=33;
 inline constexpr std::array<RemoteSkillAura,13> RemoteSkillAuras{{
     {3,15}, {4,16}, {19,17,34},
     {FeatherWalkSkillId,18}, {EnchantedBladeSkillId,20}, {EnchantedArmorSkillId,22},
@@ -155,6 +156,7 @@ struct GameActor {
     RemoteClassProjectile classProjectile;
     RemoteSkillMotion meleeSkill,buffCast;
     RemoteBasicSwing basicSwing;
+    std::uint32_t dispelStartedMs=0;
     std::array<std::uint32_t,RemoteSkillAuras.size()> auraPulseStartedMs{};
     std::uint32_t auraPulseMask=0;
 };

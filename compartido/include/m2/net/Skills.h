@@ -67,6 +67,7 @@ struct GameSkills {
     bool ready=false,pending=false,training=false,deactivating=false;
     unsigned requested=0;
     std::uint32_t targetVid=0,targetGeneration=0;
+    std::uint32_t dispelStartedMs=0;
     std::array<GameSkillLevel,255> levels{};
     // Primary server affect for each supported self-cast.
     std::array<GameSkillEffect,SelfSkillRules.size()> effects{};

@@ -849,6 +849,7 @@ struct GameClient::Impl {
         actor.z=Signed32(packet+(legacy?85:20));SnapActor(actor,Signed32(packet+(legacy?77:12)),Signed32(packet+(legacy?81:16)),MonotonicMs());
         actor.movingSpeed=packet[legacy?100:27];actor.attackSpeed=packet[legacy?101:28];actor.stateFlags=packet[legacy?102:29];
         actor.affects={Read32(packet+(legacy?103:30)),Read32(packet+(legacy?107:34))};actor.dead=(actor.stateFlags&1u)!=0;
+        if(ActorHasAffect(actor,DispelAffectFlag))actor.dispelStartedMs=actor.movementStartedMs;
         actor.generation=actorStats.added+actorStats.replaced+1;if(actor.dead)actor.deathStartedMs=MonotonicMs();
         if(legacy){
             if(!Text(packet+8,65,actor.name,false)){Fail("PROTOCOL_ERROR","Nombre de actor incompatible.");return false;}
@@ -989,10 +990,13 @@ struct GameClient::Impl {
         if(auto* actor=RemoteActor(vid)){
             if(header==0x0209 || header==0x020a){
                 const bool wasVisible=!actor->dead&&IsPlayerActor(*actor);
+                const bool hadDispel=ActorHasAffect(*actor,DispelAffectFlag);
                 const auto previousAuras=RemoteSkillAuraMask(*actor);
                 for(unsigned i=0;i<4;++i)actor->parts[i]=Read16(packet+8+2*i);
                 actor->movingSpeed=packet[16];actor->attackSpeed=packet[17];actor->stateFlags=packet[18];
                 actor->affects={Read32(packet+19),Read32(packet+23)};actor->guildId=Read32(packet+27);
+                if(!ActorHasAffect(*actor,DispelAffectFlag))actor->dispelStartedMs=0;
+                else if(!hadDispel)actor->dispelStartedMs=now;
                 actor->alignment=Signed16(packet+31);actor->pkMode=packet[33];actor->mountVnum=Read32(packet+34);
                 if(actor->stateFlags&1u)ActorDead(*actor,now);else actor->dead=false;
                 const auto activeAuras=RemoteSkillAuraMask(*actor);

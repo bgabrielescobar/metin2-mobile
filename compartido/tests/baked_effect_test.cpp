@@ -886,8 +886,13 @@ void CheckDispel(const std::filesystem::path& root){
         for(unsigned i=0;i<8;++i)check("flight"+std::to_string(grade)+"-"+std::to_string(i),0.);
         for(unsigned i=0;i<impactLayers[grade];++i)check("impact"+std::to_string(grade)+"-"+std::to_string(i),0.);
     }
-    check("affect0",0.);
-    check("affect1",0.);
+    for(unsigned i=0;i<2;++i){
+        const auto bytes=check("affect"+std::to_string(i),0.);
+        m2::effects::BakedEffect affect;
+        Need(m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),affect,error)&&affect.frames.size()>120&&
+             std::any_of(affect.frames.begin()+90,affect.frames.begin()+120,[](const auto& frame){return !frame.empty();}),
+             "Dispel affect has a complete warmed half-second cycle");
+    }
     Need(layerCount==86,"Dispel sequence set incomplete");
     m2::effects::SwordShotFlight standard,perfect;
     constexpr m2::effects::SwordShotFlight::Position launch{0,0,0},target{0,1800,0},moving{250,1750,0};

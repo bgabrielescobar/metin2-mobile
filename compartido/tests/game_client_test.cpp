@@ -1220,11 +1220,20 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
         auto outfit=ActorIdBytes(0x0209,5002,38);
         Put32(outfit,23,1);
         EncryptedSend(s,c,outfit);
+        auto apply=ActorIdBytes(0x0a20,DispelSkillId,25);
+        Put32(apply,13,DispelAffectFlag);Put32(apply,17,12);
+        EncryptedSend(s,c,apply);
         pvp[12]=0;
         EncryptedSend(s,c,pvp);
     }
     if(attack.arrows)EncryptedSend(s,c,InventoryDel(279));
-    ActorBarrier(s,c,6);AwaitClose(s);
+    ActorBarrier(s,c,6);
+    if(duel){
+        EncryptedSend(s,c,ActorIdBytes(0x0209,5002,38));
+        EncryptedSend(s,c,ActorIdBytes(0x0a21,DispelSkillId,9));
+        ActorBarrier(s,c,7);
+    }
+    AwaitClose(s);
 }
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");

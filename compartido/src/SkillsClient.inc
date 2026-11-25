@@ -3,19 +3,22 @@
     unsigned darkAuraAimRadius=300;
     struct GroundAim {std::int32_t x,y,flyY;};
     std::array<Clock::time_point,SelfSkillRules.size()> skillCooldown{},skillExpiry{};
-    Clock::time_point skillStarted{},skillCast{};
+    Clock::time_point skillStarted{},skillCast{},dispelExpires{};
     unsigned skillOldLevel=0;int skillOldMana=0;bool skillManaSeen=false;
     struct SkillFrame {std::size_t end;unsigned kind;};std::vector<SkillFrame> skillFrames;
     static std::size_t SkillIndex(unsigned id){for(std::size_t i=0;i<SelfSkillRules.size();++i)if(SelfSkillRules[i].id==id)return i;return SelfSkillRules.size();}
     static unsigned Remaining(Clock::time_point end){const auto now=Clock::now();return end>now?unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(end-now).count()+1):0;}
     unsigned SkillCooldownMs(unsigned id)const{if(const auto* rule=OffensiveSkillRule(id))return Remaining(OffensiveCooldown(*rule));const auto i=SkillIndex(id);return i<skillCooldown.size()?Remaining(skillCooldown[i]):0;}
-    unsigned SkillActiveMs(unsigned id)const{const auto i=SkillIndex(id);return i<skillExpiry.size()?Remaining(skillExpiry[i]):0;}
+    unsigned SkillActiveMs(unsigned id)const{
+        if(id==DispelSkillId)return Remaining(dispelExpires);
+        const auto i=SkillIndex(id);return i<skillExpiry.size()?Remaining(skillExpiry[i]):0;
+    }
     const GameSkillEffect* SkillEffect(unsigned id)const{
         const auto i=SkillIndex(id);
         return i<skills.effects.size()&&skills.effects[i].id?&skills.effects[i]:nullptr;
     }
     unsigned SkillCastMs()const{return std::max(Remaining(skillCast),Remaining(offensiveRecovery));}
-    void ResetSkills(){ResetOffensive();skills={};skillCooldown={};skillExpiry={};skillStarted=skillCast={};skillFrames.clear();skillOldLevel=0;skillOldMana=0;skillManaSeen=false;darkAuras.clear();darkAuraAimRadius=300;}
+    void ResetSkills(){ResetOffensive();skills={};skillCooldown={};skillExpiry={};skillStarted=skillCast=dispelExpires={};skillFrames.clear();skillOldLevel=0;skillOldMana=0;skillManaSeen=false;darkAuras.clear();darkAuraAimRadius=300;}
     bool SkillContextReady(unsigned job,unsigned group)const{
         return state==GameState::World&&cipher.active&&movement.clockReady&&world.mainCharacterReady&&world.pointsReady&&skills.ready&&
             world.race<8&&world.race%4==job&&world.appearanceRace==world.race&&!world.mountVnum&&world.skillGroup==group&&world.points[1]>=5&&world.points[5]>0&&
@@ -136,6 +139,20 @@
             const auto i=SkillIndex(id);if(const auto* rule=OffensiveSkillRule(id)){OffensiveCooldown(*rule)={};++offensive.revision;}else if(i<skillCooldown.size()){skillCooldown[i]={};++skills.revision;}
         }else if(h==0x0a20||h==0x0a21){
             const unsigned id=Read32(p+4);
+            if(id==DispelSkillId&&p[8]==0){
+                if(h==0x0a21){
+                    dispelExpires={};
+                    skills.dispelStartedMs=0;
+                }else{
+                    if(Read32(p+13)!=DispelAffectFlag)return true;
+                    const auto seconds=Signed32(p+17);
+                    if(seconds<=0||seconds>31536000){Fail("PROTOCOL_ERROR","Duración de anulación incompatible.");return false;}
+                    if(!Remaining(dispelExpires))skills.dispelStartedMs=MonotonicMs();
+                    dispelExpires=Clock::now()+std::chrono::seconds(seconds);
+                }
+                ++skills.revision;
+                return true;
+            }
             const auto i=SkillIndex(id);
             if(i>=SelfSkillRules.size()||SelfSkillRules[i].instant||p[8]!=SelfSkillRules[i].point)return true;
             if(h==0x0a20){const int seconds=Signed32(p+17);if(seconds<=0||seconds>31536000){Fail("PROTOCOL_ERROR","Duración de habilidad incompatible.");return false;}
