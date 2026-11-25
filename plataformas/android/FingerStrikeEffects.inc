@@ -12,6 +12,7 @@
     std::map<std::uint32_t,FingerStrikeVisual> remoteFingerStrikes;
     struct ActorDefenseSphere {m2::net::SkillContactPoint offset;double radius;};
     std::map<std::string,ActorDefenseSphere> actorDefenseSpheres;
+    std::array<ActorDefenseSphere,8> playerDefenseSpheres;
     struct FingerStrikeDefender {std::uint32_t generation;m2::net::SkillContactPoint center;};
     std::map<std::uint32_t,FingerStrikeDefender> fingerStrikeDefenders;
 
@@ -37,6 +38,15 @@
             ActorDefenseSphere sphere{{values[0].GetDouble(),values[1].GetDouble(),values[2].GetDouble()},values[3].GetDouble()};
             if(sphere.radius<=0||!spheres.emplace(key,sphere).second)return fail();
         }
+        if(!catalog.HasMember("players")||!catalog["players"].IsArray()||catalog["players"].Size()!=playerDefenseSpheres.size())return fail();
+        for(unsigned race=0;race<playerDefenseSpheres.size();++race){
+            const auto& values=catalog["players"][race];
+            if(!values.IsArray()||values.Size()!=4)return fail();
+            for(const auto& value:values.GetArray())
+                if(!value.IsNumber()||!std::isfinite(value.GetDouble())||std::abs(value.GetDouble())>=1000.)return fail();
+            if(values[3].GetDouble()<=0)return fail();
+            playerDefenseSpheres[race]={{values[0].GetDouble(),values[1].GetDouble(),values[2].GetDouble()},values[3].GetDouble()};
+        }
         actorDefenseSpheres.swap(spheres);
         return true;
     }
@@ -51,11 +61,16 @@
         std::map<std::uint32_t,FingerStrikeDefender> defenders;
         std::vector<std::uint32_t> contacts;
         for(const auto& [vid,actor]:game.Actors()){
-            if(actor.dead||!IsCombatTargetType(actor.type))continue;
-            const auto model=actorRaces.find(actor.race);
-            if(model==actorRaces.end())continue;
-            const auto sphere=actorDefenseSpheres.find(model->second);
-            if(sphere==actorDefenseSpheres.end())continue;
+            if(!IsBasicAttackEnemy(actor))continue;
+            const ActorDefenseSphere* sphere=nullptr;
+            if(IsPlayerActor(actor))sphere=&playerDefenseSpheres[actor.race];
+            else{
+                const auto model=actorRaces.find(actor.race);
+                if(model==actorRaces.end())continue;
+                const auto found=actorDefenseSpheres.find(model->second);
+                if(found==actorDefenseSpheres.end())continue;
+                sphere=&found->second;
+            }
             const auto sampled=GameClient::SampleActorAt(actor,now);
             const auto previous=fingerStrikeDefenders.find(vid);
             const bool hasPrevious=previous!=fingerStrikeDefenders.end()&&previous->second.generation==actor.generation;
@@ -64,9 +79,9 @@
             if(!hasPrevious&&distance>=1000.)continue;
             float ground=0;
             if(!WorldHeight(sampled.x-cell.baseX,sampled.y-cell.baseY,ground))continue;
-            const auto center=SkillSphereCenter({sampled.x,sampled.y,ground},sampled.rotation,sphere->second.offset);
+            const auto center=SkillSphereCenter({sampled.x,sampled.y,ground},sampled.rotation,sphere->offset);
             const auto& from=hasPrevious?previous->second.center:center;
-            if(FingerStrikeTouches(impact,from,center,sphere->second.radius))contacts.push_back(vid);
+            if(FingerStrikeTouches(impact,from,center,sphere->radius))contacts.push_back(vid);
             defenders.emplace(vid,FingerStrikeDefender{actor.generation,center});
         }
         fingerStrikeDefenders.swap(defenders);

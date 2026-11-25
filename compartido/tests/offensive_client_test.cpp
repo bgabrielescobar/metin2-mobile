@@ -319,9 +319,11 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
         const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
             client.Poll();
-            if(attack.id==FingerStrikeSkillId&&n==6&&client.OffensiveSkill().manaObserved){
+            if(attack.id==FingerStrikeSkillId&&!attack.interrupt&&n==6&&client.OffensiveSkill().manaObserved){
                 Check(!client.PulseOffensiveSkill({}),"No Finger Strike packet without contact");
-                if(!client.OffensiveSkill().hitsQueued){
+                if(duel){
+                    client.PulseOffensiveSkill({5007,5003,5002,5002,5004,5005,5006});
+                }else if(!client.OffensiveSkill().hitsQueued){
                     client.PulseOffensiveSkill({5007,5003,5003});
                     if(client.OffensiveSkill().hitsQueued)
                         Check(!client.OffensiveSkill().windowClosed&&client.OffensiveSkill().hitsQueued==1,

@@ -115,7 +115,7 @@
         const auto* rule=OffensiveSkillRule(offensive.id);
         if(!rule||!OffensiveValid(*rule)){CancelOffensive();return;}
         const auto victim=actors.find(offensiveTarget);
-        if(rule->delivery==OffensiveDelivery::Projectile&&!offensive.windowClosed&&victim!=actors.end()&&
+        if(!offensive.windowClosed&&victim!=actors.end()&&
            victim->second.type==6&&!IsAttackableOffensiveTarget(rule->id,victim->second,target)){
             CancelOffensive();return;
         }
@@ -148,7 +148,7 @@
                 if(offensiveVictims.size()>=rule->maxVictims)break;
                 if(!vid||vid==world.vid||offensiveVictims.count(vid))continue;
                 const auto found=actors.find(vid);
-                if(found==actors.end()||found->second.dead||!IsCombatTargetType(found->second.type)||
+                if(found==actors.end()||!IsBasicAttackEnemy(found->second)||
                    (vid==offensiveTarget&&found->second.generation!=offensiveTargetGeneration))continue;
                 if(!QueueOffensiveHit(vid))break;
                 queued=true;

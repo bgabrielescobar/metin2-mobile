@@ -4,7 +4,7 @@ import math
 
 from flat_effect_assets import block, scalar
 from pulse_effect_assets import vector
-from weapon_assets import GAME, sha
+from weapon_assets import GAME, RACES, sha
 
 STONE_MODEL = '1a0edad30c0985c95f78b5c2487485a3a2dc8f3b611806eae47aada083d0631f'
 STONE_IDLE = '5b02ae88429e42ee14340844602178f64680fe707e30aaebf65e5a8245322efa'
@@ -43,6 +43,22 @@ def package_actor_defense(archive, root):
     data = json.loads(manifest.read_bytes())
     models = {row['key']: defending_sphere(root, row) for row in data['models']
               if row['category'] in ('monster', 'stone')}
-    result = dict(format='m2actor-defense-v1', actor_manifest_sha256=sha(manifest), models=models)
+    players, sources = [], {}
+    for script, _, _ in RACES:
+        source = GAME / 'client/assets/root/msm' / f'{script}.msm'
+        text = block(source.read_text(encoding='utf-8-sig'), 'AttachingData')
+        groups = [block(text, f'AttachingData{i:02}') for i in range(int(scalar(text, 'AttachingDataCount')))]
+        defense, = (group for group in groups if scalar(group, 'CollisionType') == 3)
+        if (scalar(defense, 'AttachingDataType') != 1 or scalar(defense, 'SphereDataCount') != 1
+                or scalar(defense, 'isAttaching') != 0):
+            raise ValueError(f'Unsupported original player defense: {script}')
+        sphere = block(defense, 'SphereData00')
+        center, radius = vector(sphere, 'Position'), scalar(sphere, 'Radius')
+        if any(abs(c) >= 1000 for c in center) or not 0 < radius < 1000:
+            raise ValueError(f'Invalid player defense sphere: {script}')
+        players.append([*center, radius])
+        sources[source.relative_to(GAME).as_posix()] = sha(source)
+    result = dict(format='m2actor-defense-v1', actor_manifest_sha256=sha(manifest), models=models,
+                  players=players, player_sources=sources)
     archive.writestr('assets/actors/defense.json', json.dumps(result, indent=2)+'\n')
     return len(models)

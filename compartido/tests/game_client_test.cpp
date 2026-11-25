@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -1111,12 +1111,16 @@ struct ClassAttackCase {
     unsigned race,group,id,weapon,cost,range;
     bool projectile,arrows=false,duel=false,interrupt=false;
 };
-constexpr std::array<ClassAttackCase,19> ClassAttackCases{{
+constexpr std::array<ClassAttackCase,23> ClassAttackCases{{
     {Scenario::NinjaAmbush,1,1,31,1000,48,240,false},
     {Scenario::NinjaFireArrow,5,2,48,2000,56,2500,true,true},
     {Scenario::SuraFinger,2,1,61,15,37,240,false},
     {Scenario::SuraDispel,2,1,66,0,36,1800,true},
     {Scenario::SuraDispelDuel,6,1,66,0,36,1800,true,false,true},
+    {Scenario::NinjaAmbushDuel,1,1,31,1000,48,240,false,false,true},
+    {Scenario::SuraFingerDuel,2,1,61,15,37,240,false,false,true},
+    {Scenario::NinjaAmbushDuelClosed,1,1,31,1000,48,240,false,false,true,true},
+    {Scenario::SuraFingerDuelClosed,2,1,61,15,37,240,false,false,true,true},
     {Scenario::WarriorSwordDuel,4,2,20,3000,46,1200,true,false,true},
     {Scenario::NinjaFireDuel,5,2,48,2000,56,2500,true,true,true},
     {Scenario::SuraDarkDuel,6,2,76,15,37,1500,true,false,true},
@@ -1141,9 +1145,12 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     if(duel)EncryptedSend(s,c,AdditionalBytes(5002,"Opponent",12));
     if(attack.id==FingerStrikeSkillId){
         for(unsigned vid=5003;vid<=5007;++vid){
-            auto secondary=AddActorBytes(vid,101,0);
+            const bool player=duel&&(vid==5003||vid==5005);
+            auto secondary=AddActorBytes(vid,player?4:101,player?6:0);
+            if(player){Put32(secondary,30,0);Put32(secondary,34,0);}
             Put32(secondary,12,469430);Put32(secondary,16,964200+10*(vid-5003));
             EncryptedSend(s,c,secondary);
+            if(player)EncryptedSend(s,c,AdditionalBytes(vid,"NearbyPlayer",50));
         }
         EncryptedSend(s,c,ActorIdBytes(0x0217,5007,8));
     }
@@ -1166,6 +1173,10 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     if(duel){
         Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=2;
         EncryptedSend(s,c,pvp);
+        if(attack.id==FingerStrikeSkillId){
+            auto secondary=pvp;Put32(secondary,4,5005);
+            EncryptedSend(s,c,secondary);
+        }
     }
     ActorBarrier(s,c,4);
     ExpectSkill(s,c,attack.id,5002,attack.id==DispelSkillId?enemyX:0);
@@ -1213,7 +1224,9 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
             Check(elapsed>=release-.05&&elapsed<=release+.12,"Black Magic shot follows its original release event");
         }
     }else if(attack.id==FingerStrikeSkillId){
-        for(unsigned vid:{5003u,5002u,5004u,5005u}){
+        const std::array<unsigned,4> victims=duel?std::array<unsigned,4>{5002,5004,5005,5006}:
+            std::array<unsigned,4>{5003,5002,5004,5005};
+        for(unsigned vid:victims){
             auto hit=Frame(0x0401,11);hit[4]=static_cast<unsigned char>(attack.id);Put32(hit,5,vid);
             Check(EncryptedReceive(s,c,11)==hit,"Finger Strike sends four distinct contacted targets");
             const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-castReceived).count();

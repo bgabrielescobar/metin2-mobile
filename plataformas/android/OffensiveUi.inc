@@ -675,7 +675,7 @@
         const auto* actor=SelectedActor();
         std::uint32_t id=actor&&m2::net::IsCombatTargetType(actor->type)&&!actor->dead?actor->vid:0;
         if(actor&&m2::net::IsPlayerActor(*actor)){
-            if(rule.delivery!=m2::net::OffensiveDelivery::Projectile){
+            if(rule.delivery!=m2::net::OffensiveDelivery::Projectile&&rule.delivery!=m2::net::OffensiveDelivery::SelectedHit){
                 skillMessage=movementMessage="Esta habilidad aún está pendiente para duelos";WorldReport();Report();return false;
             }
             if(!m2::net::IsDispelPlayerTarget(*actor)){
