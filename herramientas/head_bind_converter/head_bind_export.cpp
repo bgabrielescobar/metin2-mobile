@@ -31,5 +31,5 @@ int main(int argc,char** argv){
         return 0;
     }
     std::cerr<<"Original head bone not found\n";
-    return 1;
+    return 2;
 }

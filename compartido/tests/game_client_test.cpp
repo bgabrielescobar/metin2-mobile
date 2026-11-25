@@ -1216,10 +1216,12 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     }
     auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,150);
     EncryptedSend(s,c,damage);EncryptedSend(s,c,TargetBytes(5002,duel?0:55));
-    if(duel){
+    if(attack.id==DispelSkillId){
         auto outfit=ActorIdBytes(0x0209,5002,38);
         Put32(outfit,23,1);
         EncryptedSend(s,c,outfit);
+    }
+    if(duel){
         auto apply=ActorIdBytes(0x0a20,DispelSkillId,25);
         Put32(apply,13,DispelAffectFlag);Put32(apply,17,12);
         EncryptedSend(s,c,apply);
@@ -1228,9 +1230,9 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     }
     if(attack.arrows)EncryptedSend(s,c,InventoryDel(279));
     ActorBarrier(s,c,6);
-    if(duel){
+    if(attack.id==DispelSkillId){
         EncryptedSend(s,c,ActorIdBytes(0x0209,5002,38));
-        EncryptedSend(s,c,ActorIdBytes(0x0a21,DispelSkillId,9));
+        if(duel)EncryptedSend(s,c,ActorIdBytes(0x0a21,DispelSkillId,9));
         ActorBarrier(s,c,7);
     }
     AwaitClose(s);

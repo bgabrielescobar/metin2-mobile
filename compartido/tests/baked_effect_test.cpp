@@ -894,6 +894,19 @@ void CheckDispel(const std::filesystem::path& root){
              "Dispel affect has a complete warmed half-second cycle");
     }
     Need(layerCount==86,"Dispel sequence set incomplete");
+    unsigned actorTracks=0;
+    for(const auto& entry:std::filesystem::directory_iterator(root)){
+        const auto name=entry.path().filename().string();
+        if(name.rfind("actor-",0)!=0||entry.path().extension()!=".m2attach")continue;
+        const auto bytes=Read(entry.path());
+        m2::model::AttachmentPose track;
+        Need(m2::model::DecodeAttachment(bytes.data(),bytes.size(),track,error)&&track.hands==1,
+             "Original monster head attachment rejected");
+        m2::model::Matrix4 matrix;
+        Need(m2::model::SampleAttachment(track,{0,1,.5f},0,matrix),"Monster head interpolation failed");
+        ++actorTracks;
+    }
+    Need(actorTracks>=23,"Missing monster head animation tracks");
     m2::effects::SwordShotFlight standard,perfect;
     constexpr m2::effects::SwordShotFlight::Position launch{0,0,0},target{0,1800,0},moving{250,1750,0};
     standard.Start(launch,target,m2::effects::DispelFlightProfile(0));

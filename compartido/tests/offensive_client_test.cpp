@@ -368,19 +368,19 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
               "presentation uses the target lifetime and latest aim sent in the shot");
     else Check(!cast.shotAimX&&!cast.shotAimY,"a melee hit does not carry projectile aim");
     if(attack.arrows)Check(!FindInventoryItem(client.Inventory(),{1,279}),"server consumes the arrow");
-    if(duel){
+    if(attack.id==DispelSkillId){
         const auto& opponent=client.Actors().at(5002);
         Check(!opponent.pvpFightWithLocal&&!ActorHasAffect(opponent,17)&&
               ActorHasAffect(opponent,DispelAffectFlag)&&opponent.dispelStartedMs,
               "Server ends the fight and replaces the opponent's buff with the Dispel affect");
-        Check(client.SkillActiveMs(DispelSkillId)>11000&&client.Skills().dispelStartedMs,
+        Check(!duel||(client.SkillActiveMs(DispelSkillId)>11000&&client.Skills().dispelStartedMs),
               "The afflicted client starts Dispel only from its own authoritative affect packet");
         actorPermit.store(6);stage(7);
         Check(!ActorHasAffect(client.Actors().at(5002),DispelAffectFlag)&&!client.Actors().at(5002).dispelStartedMs&&
               !client.SkillActiveMs(DispelSkillId)&&!client.Skills().dispelStartedMs,
               "Server removal ends the local and remote Dispel effects");
     }
-    actorPermit.store(duel?7:6);client.Cancel();server.Join();
+    actorPermit.store(attack.id==DispelSkillId?7:6);client.Cancel();server.Join();
 }
 void OffensiveMotionContracts(){
     const auto forward=SkillSphereCenter({100.,200.,20.},90.f,FingerStrikeCenter);

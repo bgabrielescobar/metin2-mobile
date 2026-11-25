@@ -20,6 +20,34 @@
     };
     DispelAuraHistory localDispelAura;
     std::map<std::uint32_t,DispelAuraHistory> remoteDispelAuras;
+    std::map<std::string,std::map<std::string,m2::model::AttachmentPose>> dispelActorHeads;
+
+    bool LoadDispelActorHeads(){
+        std::vector<std::uint8_t> bytes;
+        if(!AssetBytes("effects/dispel/manifest.json",bytes,dispelError,256*1024))return false;
+        rapidjson::Document doc;
+        doc.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(doc.HasParseError()||!doc.IsObject()||!doc.HasMember("actor_heads")||!doc["actor_heads"].IsObject()||
+           doc["actor_heads"].MemberCount()>64)return false;
+        dispelActorHeads.clear();
+        for(const auto& model:doc["actor_heads"].GetObject()){
+            const std::string key=model.name.GetString();
+            if(key.empty()||key.size()>32||key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_")!=std::string::npos||
+               !model.value.IsObject()||model.value.MemberCount()>8)return false;
+            auto& tracks=dispelActorHeads[key];
+            for(const auto& clip:model.value.GetObject()){
+                const std::string name=clip.name.GetString();
+                if(name!="idle"&&name!="walk"&&name!="run"&&name!="attack"&&name!="attack2"&&
+                   name!="attack3"&&name!="damage"&&name!="dead")return false;
+                if(!clip.value.IsString()||std::string(clip.value.GetString())!="actor-"+key+"-"+name+".m2attach")return false;
+                m2::model::AttachmentPose track;
+                if(!AssetBytes("effects/dispel/"+std::string(clip.value.GetString()),bytes,dispelError,128032)||
+                   !m2::model::DecodeAttachment(bytes.data(),bytes.size(),track,dispelError)||track.hands!=1)return false;
+                tracks.emplace(name,std::move(track));
+            }
+        }
+        return true;
+    }
 
     bool LoadDispelHeads(){
         std::vector<std::uint8_t> bytes;
@@ -106,7 +134,7 @@
         }
         for(unsigned i=0;i<dispelAffect.size();++i)
             if(!load("affect"+std::to_string(i),dispelAffect[i]))return false;
-        if(!LoadDispelHeads()){
+        if(!LoadDispelHeads()||!LoadDispelActorHeads()){
             if(dispelError.empty())dispelError="Esqueleto de Anular magia incompatible";
             return false;
         }
@@ -193,7 +221,23 @@
     }
 
     void DrawRemoteDispelAura(const m2::net::GameActor& actor,const ActorFrameMotion& motion,const LocalRenderPose& pose){
-        if(actor.dead||!m2::net::IsPlayerActor(actor)||!m2::net::ActorHasAffect(actor,m2::net::DispelAffectFlag))return;
+        if(actor.dead||!m2::net::ActorHasAffect(actor,m2::net::DispelAffectFlag))return;
+        if(m2::net::IsCombatTargetType(actor.type)){
+            const auto model=actorRaces.find(actor.race);
+            if(model==actorRaces.end())return;
+            const auto head=dispelActorHeads.find(model->second);
+            if(head==dispelActorHeads.end())return;
+            m2::model::Matrix4 matrix{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+            if(!head->second.empty()){
+                const auto track=head->second.find(motion.clip);
+                m2::model::FrameSample frame;
+                if(track==head->second.end()||!SampleRemoteHandFrame(track->second,motion.elapsed,motion.loop,frame)||
+                   !m2::model::SampleAttachment(track->second,frame,0,matrix))return;
+            }
+            DrawDispelAura(remoteDispelAuras[actor.vid],actor.dispelStartedMs,actor.generation,pose,matrix);
+            return;
+        }
+        if(!m2::net::IsPlayerActor(actor))return;
         const auto& skills=remoteSkillClips[actor.race];
         const auto skill=skills.find(motion.clip);
         m2::model::FrameSample frame;

@@ -3,6 +3,10 @@ import json
 import math
 import shutil
 import subprocess
+import struct
+import tempfile
+import re
+from pathlib import Path
 
 from class_skill_assets import MASTER_SUFFIXES, dispel_grade_sources
 from flying_talisman_assets import read_emitter
@@ -120,6 +124,7 @@ def generate():
                         for i, layer in enumerate(layers(affect, 2))]
     export_head_binds(sources)
     files.add('heads.json')
+    actor_heads = export_actor_heads(sources, files)
     for index, texture in enumerate(TEXTURES):
         path = disk_path(BASE + texture)
         name = f'texture{index}.dds'
@@ -127,10 +132,51 @@ def generate():
         sources.add(path)
         files.add(name)
 
-    data = dict(format=FORMAT, phases=phases, flight_window=FLIGHT_WINDOW, affect_window=AFFECT_WINDOW,
+    data = dict(format=FORMAT, phases=phases, actor_heads=actor_heads, flight_window=FLIGHT_WINDOW, affect_window=AFFECT_WINDOW,
                 sources={p.relative_to(GAME).as_posix(): sha(p) for p in sorted(sources)},
                 files={name: sha(ROOT / name) for name in sorted(files)})
     (ROOT / 'manifest.json').write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+
+
+def export_actor_heads(sources, files):
+    from actor_models import actor_root
+    root = actor_root(PROJECT)
+    manifest = root / 'manifest.json'
+    sources.add(manifest)
+    models = json.loads(manifest.read_bytes())['models']
+    result = {}
+    sample = GAME / 'client/assets/item/ymir work/item/weapon/00010.gr2'
+    sources.add(sample)
+    with tempfile.TemporaryDirectory(dir=PROJECT / 'build', prefix='dispel-actors-') as work:
+        for model in models:
+            if model['category'] not in ('monster', 'stone'):
+                continue
+            animations = {}
+            for clip, row in model['animations'].items():
+                metadata = root / row['metadata']
+                original = json.loads(metadata.read_bytes())
+                body, motion = (GAME / original[key] for key in ('source_model', 'source_animation'))
+                sources.update((metadata, body, motion))
+                head = subprocess.run([PROJECT / 'build/dispel-head-export/Release/m2_head_bind_export.exe', body],
+                                      capture_output=True, timeout=30)
+                if head.returncode == 2:
+                    animations = {}
+                    break
+                head.check_returncode()
+                destination = Path(work) / 'head.m2model'
+                subprocess.run([PROJECT / 'build/weapon-export15/Release/m2_weapon_export.exe',
+                                destination, body, motion, '--attach', sample, 'Bip01 Head'],
+                               check=True, capture_output=True, timeout=60)
+                track = destination.with_suffix('.m2attach')
+                payload = track.read_bytes()
+                if struct.unpack_from('<I', payload, 12)[0] != original['frames']:
+                    raise ValueError(f'Head track disagrees with actor frames: {model["key"]}/{clip}')
+                name = f'actor-{model["key"]}-{clip}.m2attach'
+                (ROOT / name).write_bytes(payload)
+                animations[clip] = name
+                files.add(name)
+            result[model['key']] = animations
+    return result
 
 
 def package_dispel_effects(archive):
@@ -142,6 +188,16 @@ def package_dispel_effects(archive):
             or len(phases['affect']) != 2):
         raise ValueError('Catálogo de Anular magia incompatible')
     expected = {'heads.json', *(f'texture{i}.dds' for i in range(len(TEXTURES)))}
+    actors = data['actor_heads']
+    if not isinstance(actors, dict) or not 1 <= len(actors) <= 64:
+        raise ValueError('Catálogo de anclajes de monstruos incompatible')
+    for key, clips in actors.items():
+        if not re.fullmatch(r'[a-z][a-z0-9_]{0,31}', key) or not isinstance(clips, dict):
+            raise ValueError('Modelo de anclaje inválido')
+        for clip, name in clips.items():
+            if clip not in ('idle', 'walk', 'run', 'attack', 'attack2', 'attack3', 'damage', 'dead') or name != f'actor-{key}-{clip}.m2attach':
+                raise ValueError('Pista de anclaje inválida')
+            expected.add(name)
     for phase, grades in phases.items():
         for grade, parts in enumerate([grades] if phase == 'affect' else grades):
             for index, layer in enumerate(parts):
