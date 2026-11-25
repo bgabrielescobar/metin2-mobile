@@ -704,7 +704,8 @@
             const float x=pose.x-cell.baseX,y=pose.y-cell.baseY;
             float ground=pose.z;
             const bool clear=!rule->job||(WorldHeight(x,y,ground)&&!CombatTargetLineBlocked(x,y,ground));
-            if(clear&&distance>=rule->minimumRange+(rule->minimumRange>0?10.f:0.f)&&distance<=rule->castRange-15.f){
+            if(clear&&distance>=rule->minimumRange+(rule->minimumRange>0?10.f:0.f)&&
+               distance<m2::net::OffensiveTargetRange(game.World(),*rule,actor->race)){
                 const auto target=offensiveEnemy;CancelOffensiveApproach();
                 heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;if(heading<0)heading+=360;
                 if(game.BeginOffensiveSkill(rule->id,target,heading)){

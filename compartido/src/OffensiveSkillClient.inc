@@ -46,7 +46,7 @@
         const auto pose=GameClient::SampleActorAt(*victim,MonotonicMs());
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
-        return std::hypot(double(pose.x)-x,double(pose.y)-y)<=rule.castRange?victim:nullptr;
+        return std::hypot(double(pose.x)-x,double(pose.y)-y)<OffensiveTargetRange(world,rule,victim->race)?victim:nullptr;
     }
     bool QueueOffensiveShot(const OffensiveRule& rule){
         const auto* victim=OffensiveVictimInRange(rule);
@@ -91,7 +91,7 @@
             if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
             const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
             const auto distance=std::hypot(double(pose.x)-x,double(pose.y)-y);
-            if(distance<rule->minimumRange||distance>rule->castRange)return false;
+            if(distance<rule->minimumRange||distance>=OffensiveTargetRange(world,*rule,found->second.race))return false;
         }
         std::array<unsigned char,19> motion{};Write16(motion.data(),0x0301);Write16(motion.data()+2,motion.size());
         const auto grade=skills.levels[id].master;

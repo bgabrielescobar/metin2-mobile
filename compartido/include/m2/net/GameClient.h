@@ -67,6 +67,17 @@ struct GameWorld {
 
 enum class CharacterAttribute { Vitality, Intelligence, Strength, Dexterity };
 enum class AttributeUpgrade { Idle, Pending, Confirmed, Unconfirmed };
+inline constexpr unsigned SkillRangeBonusPoint=34;
+inline double SkillTargetRange(const GameWorld& world,double base){
+    // PythonPlayerSkill::__GetSkillTargetRange adds POINT_BOW_DISTANCE * 100
+    // for skill targeting, including Shaman support. Use wide arithmetic.
+    return std::max(0.,base+double(world.points[SkillRangeBonusPoint])*100.);
+}
+inline double OffensiveTargetRange(const GameWorld& world,const OffensiveRule& rule,std::uint16_t race){
+    // PC __ProcessEnemySkillTargetRange subtracts 200 from the distance to
+    // IS_HUGE_RACE(2493). It does not enlarge the skill's actual hit spheres.
+    return SkillTargetRange(world,rule.castRange)+(race==2493?200.:0.);
+}
 constexpr std::array<unsigned,4> CharacterAttributePoints{13,15,12,14};
 constexpr unsigned UnspentAttributePoint=26;
 

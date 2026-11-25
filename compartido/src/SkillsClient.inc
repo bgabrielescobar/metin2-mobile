@@ -36,7 +36,7 @@
         const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
-        return std::hypot(double(pose.x)-x,double(pose.y)-y)<rule->allyRange;
+        return std::hypot(double(pose.x)-x,double(pose.y)-y)<SkillTargetRange(world,rule->allyRange);
     }
     bool QueueSelfSkillUse(const SelfSkillRule& rule,bool deactivate,std::uint32_t allyVid=0){
         std::array<unsigned char,12> use{};

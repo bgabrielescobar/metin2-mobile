@@ -646,7 +646,58 @@ void ExerciseDuelArea(const DuelAreaCase& entry){
           "Duel closure removes the rival from area contacts");
     actorPermit.store(5);client.Cancel();server.Join();
 }
+void ExerciseSkillRange(unsigned id,Scenario scenario){
+    const auto* self=SelfSkill(id);const auto* rule=OffensiveSkillRule(id);
+    const bool ally=self!=nullptr,huge=scenario==Scenario::SkillRangeHuge,lost=scenario==Scenario::SkillRangeLost;
+    actorPermit.store(0);
+    Server server([=](Socket s){Protocol(s,scenario,false,0,nullptr,id);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Skill range login");
+    Wait(client);Check(client.SelectCharacter(0),"Skill range selects");Wait(client);
+    Check(client.EnterWorld(),"Skill range enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+n)
+            throw std::runtime_error("Skill range "+std::to_string(id)+" stage "+std::to_string(n));
+    };
+    const auto cast=[&](){return ally?client.UseSupportSkill(id,5002,90):client.BeginOffensiveSkill(id,5002,90);};
+    stage(1);Check(client.SendTarget(5002),"Skill range selects live recipient");
+    actorPermit.store(1);stage(2);
+    if(!huge)Check(!cast(),"Base range rejects targets beyond its original limit");
+    actorPermit.store(2);stage(3);
+    Check(client.World().points[34]==2&&(!ally||client.CanSupportTarget(id,5002)),"Received range bonus extends skill and support targeting");
+    actorPermit.store(3);stage(4);
+    Check(!cast()&&!client.SkillCooldownMs(id),"PC excludes the exact range boundary without starting a cooldown");
+    actorPermit.store(4);stage(5);
+    Check(cast()&&!cast(),"A target just inside original range plus the server bonus permits one cast");
+    actorPermit.store(5);stage(6);
+    if(ally)Check(client.Skills().targetVid==5002&&client.Skills().confirmed==1&&!client.Skills().pending&&
+                  !client.SkillEffect(id)&&!client.SkillActiveMs(id),"Extended support targets the ally and waits for received effects");
+    else Check(client.OffensiveSkill().manaObserved,"Extended offensive cast uses actual server mana");
+    actorPermit.store(6);stage(7);
+    if(rule&&rule->delivery==OffensiveDelivery::Projectile)
+        Check(client.OffensiveSkill().shotsSent==unsigned(!lost)&&client.OffensiveSkill().positiveDamageEvents==unsigned(!lost),
+              "Projectile release rechecks the current range bonus and damage comes only from the server");
+    if(id==FingerStrikeSkillId)
+        Check(!client.OffensiveSkill().hitsQueued,"An extended selection range does not enlarge melee impact spheres");
+    Check(client.SkillCooldownMs(id)>0,"Losing range or missing contact preserves the skill cooldown");
+    actorPermit.store(7);stage(8);
+    Check(client.World().points[34]==0&&(!ally||!client.CanSupportTarget(id,5002)),"Removing the server bonus restores the normal support range");
+    actorPermit.store(8);client.Cancel();server.Join();
+}
 void OffensiveMotionContracts(){
+    GameWorld rangeWorld;
+    rangeWorld.points[SkillRangeBonusPoint]=2;
+    Check(SkillTargetRange(rangeWorld,800)==1000&&OffensiveTargetRange(rangeWorld,*OffensiveSkillRule(DarkStrikeSkillId),2493)==1900&&
+          OffensiveTargetRange(rangeWorld,*OffensiveSkillRule(DarkStrikeSkillId),2492)==1700,
+          "Original range point contributes 100 units per point and only race 2493 has the huge-race correction");
+    rangeWorld.points[SkillRangeBonusPoint]=std::numeric_limits<std::int32_t>::max();
+    Check(SkillTargetRange(rangeWorld,800)==214748365500.,"Server range arithmetic cannot overflow a signed integer");
+    rangeWorld.points[SkillRangeBonusPoint]=-1;
+    Check(SkillTargetRange(rangeWorld,800)==700,"A range penalty is received without becoming unsigned reach");
+    Check(OffensiveSkillRule(AmbushSkillId)->castRange==170&&OffensiveSkillRule(FingerStrikeSkillId)->castRange==170,
+          "Melee skill target range follows PC MELEE_SKILL_TARGET_RANGE");
     const auto forward=SkillSphereCenter({100.,200.,20.},90.f,FingerStrikeCenter);
     Check(std::abs(forward[0]-190.)<.001&&std::abs(forward[1]-200.)<.001&&forward[2]==140.,
           "Finger Strike sphere rotates with the caster and uses terrain height");
@@ -700,6 +751,12 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    for(const auto& skill:OffensiveRules)
+        if(skill.delivery!=OffensiveDelivery::SelfArea)ExerciseSkillRange(skill.id,Scenario::SkillRange);
+    for(const auto& skill:SelfSkillRules)
+        if(skill.allyRange)ExerciseSkillRange(skill.id,Scenario::SkillRangeAlly);
+    ExerciseSkillRange(DarkStrikeSkillId,Scenario::SkillRangeHuge);
+    for(const auto id:{FireArrowSkillId,DarkStrikeSkillId,DispelSkillId})ExerciseSkillRange(id,Scenario::SkillRangeLost);
     ExerciseArena();
     ExerciseArenaHealthBoard();
     ExerciseDuelVisibility();

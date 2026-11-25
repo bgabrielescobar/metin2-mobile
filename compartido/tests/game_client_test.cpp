@@ -133,7 +133,7 @@ Bytes RosterBytes(unsigned slots,bool empty){
 enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,WrongEndpoint,Malformed,Truncated,BadName,Duplicate,OutOfOrder,Disconnect,
     World,Movement,MovementCancel,MainLength,MainOrder,MainTruncated,WorldUnknown,QuestLength,QuestFlags,QuestTruncated,ManageCreate,ManageCreateRejected,ManageDelete,ManageDeleteRejected,
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
-    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,SkillCooldownReset,
+    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,SkillCooldownReset,SkillRange,SkillRangeHuge,SkillRangeLost,SkillRangeAlly,
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
@@ -1167,20 +1167,20 @@ struct ClassAttackCase {
 constexpr std::array<ClassAttackCase,30> ClassAttackCases{{
     {Scenario::WarriorSwordArena,4,2,20,3000,46,1200,true,false,true,false,true},
     {Scenario::NinjaFireArena,5,2,48,2000,56,2500,true,true,true,false,true},
-    {Scenario::SuraFingerArena,2,1,61,15,37,240,false,false,true,false,true},
+    {Scenario::SuraFingerArena,2,1,61,15,37,170,false,false,true,false,true},
     {Scenario::SuraDarkArena,6,2,76,15,37,1500,true,false,true,false,true},
     {Scenario::ShamanTalismanArena,3,1,91,7000,38,1800,true,false,true,false,true},
     {Scenario::SuraDarkArenaClosed,6,2,76,15,37,1500,true,false,true,true,true},
-    {Scenario::SuraFingerArenaClosed,2,1,61,15,37,240,false,false,true,true,true},
-    {Scenario::NinjaAmbush,1,1,31,1000,48,240,false},
+    {Scenario::SuraFingerArenaClosed,2,1,61,15,37,170,false,false,true,true,true},
+    {Scenario::NinjaAmbush,1,1,31,1000,48,170,false},
     {Scenario::NinjaFireArrow,5,2,48,2000,56,2500,true,true},
-    {Scenario::SuraFinger,2,1,61,15,37,240,false},
+    {Scenario::SuraFinger,2,1,61,15,37,170,false},
     {Scenario::SuraDispel,2,1,66,0,36,1800,true},
     {Scenario::SuraDispelDuel,6,1,66,0,36,1800,true,false,true},
-    {Scenario::NinjaAmbushDuel,1,1,31,1000,48,240,false,false,true},
-    {Scenario::SuraFingerDuel,2,1,61,15,37,240,false,false,true},
-    {Scenario::NinjaAmbushDuelClosed,1,1,31,1000,48,240,false,false,true,true},
-    {Scenario::SuraFingerDuelClosed,2,1,61,15,37,240,false,false,true,true},
+    {Scenario::NinjaAmbushDuel,1,1,31,1000,48,170,false,false,true},
+    {Scenario::SuraFingerDuel,2,1,61,15,37,170,false,false,true},
+    {Scenario::NinjaAmbushDuelClosed,1,1,31,1000,48,170,false,false,true,true},
+    {Scenario::SuraFingerDuelClosed,2,1,61,15,37,170,false,false,true,true},
     {Scenario::WarriorSwordDuel,4,2,20,3000,46,1200,true,false,true},
     {Scenario::NinjaFireDuel,5,2,48,2000,56,2500,true,true,true},
     {Scenario::SuraDarkDuel,6,2,76,15,37,1500,true,false,true},
@@ -1540,6 +1540,42 @@ void SkillCooldownResetProtocol(Socket s,ServerCipher& c,unsigned id){
     if(id==FireArrowSkillId||id==DarkStrikeSkillId||id==FlyingTalismanSkillId)receive();
     ActorBarrier(s,c,6);AwaitClose(s);
 }
+void SkillRangeProtocol(Socket s,ServerCipher& c,Scenario scenario,unsigned id){
+    const auto* self=SelfSkill(id);const auto* attack=OffensiveSkillRule(id);
+    const bool ally=scenario==Scenario::SkillRangeAlly,huge=scenario==Scenario::SkillRangeHuge,lost=scenario==Scenario::SkillRangeLost;
+    const unsigned base=self?self->allyRange:unsigned(attack->castRange);
+    const unsigned edge=base+200+(huge?200:0);
+    auto victim=AddActorBytes(5002,ally?3:huge?2493:101,ally?6:0);
+    Put32(victim,12,469300+base+10);Put32(victim,16,964200);Put32(victim,30,0);Put32(victim,34,0);
+    EncryptedSend(s,c,victim);
+    if(ally){auto extra=AdditionalBytes(5002,"RangeAlly",50);Put32(extra,93,0);EncryptedSend(s,c,extra);}
+    const unsigned job=self?self->job:attack->job;
+    EncryptedSend(s,c,InventorySet(274,id==FireArrowSkillId?2000:job==1?1000:job==3?7000:15));
+    if(id==FireArrowSkillId)EncryptedSend(s,c,InventorySet(279,8000));
+    EncryptedSend(s,c,SkillLevels(10,id,1));SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);
+    ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,ally?0:80));ActorBarrier(s,c,2);
+    SkillPoint(s,c,34,2);ActorBarrier(s,c,3);
+    EncryptedSend(s,c,ActorMoveBytes(5002,469300+edge,964200,0,0));ActorBarrier(s,c,4);
+    EncryptedSend(s,c,ActorMoveBytes(5002,469300+edge-1,964200,0,0));ActorBarrier(s,c,5);
+    ExpectSkill(s,c,id,5002,id==DispelSkillId?469300+edge-1:0);
+    SkillPoint(s,c,7,1000-(self?SkillMana(*self,1):OffensiveMana(*attack,1)));
+    if(lost)SkillPoint(s,c,34,0);
+    ActorBarrier(s,c,6);
+    if(attack&&!lost&&attack->delivery==OffensiveDelivery::Projectile){
+        if(id!=DispelSkillId){auto aim=ActorIdBytes(0x0404,5002,16);Put32(aim,8,469300+edge-1);Put32(aim,12,964200);
+            Check(EncryptedReceive(s,c,16)==aim,"Bonus range projectile preserves target coordinates");}
+        auto shot=Frame(0x0403,5);shot[4]=id;Check(EncryptedReceive(s,c,5)==shot,"Bonus range launches the original skill projectile");
+        auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);EncryptedSend(s,c,damage);
+    }
+    if(id==AmbushSkillId){
+        auto hit=Frame(0x0401,11);hit[4]=id;Put32(hit,5,5002);
+        Check(EncryptedReceive(s,c,11)==hit,"Extended Ambush preserves its original typed hit");
+    }
+    if(lost)std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    ActorBarrier(s,c,7);
+    SkillPoint(s,c,34,0);ActorBarrier(s,c,8);AwaitClose(s);
+}
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0,const SupportRoutingCase* supportRouting=nullptr,unsigned cooldownSkill=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
     TPacketGCPhase phase{GC::PHASE,sizeof(phase),4};
@@ -1567,7 +1603,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         Check(supportRouting&&SelfSkill(supportRouting->skill),"Support routing fixture configuration");
         Put16(main,8,supportRouting->skill%2?3:7);main[117]=SelfSkill(supportRouting->skill)->group;
     }
-    if(scenario==Scenario::SkillCooldownReset){
+    if(scenario==Scenario::SkillCooldownReset||scenario==Scenario::SkillRange||scenario==Scenario::SkillRangeHuge||scenario==Scenario::SkillRangeLost||scenario==Scenario::SkillRangeAlly){
         const auto* self=SelfSkill(cooldownSkill);const auto* attack=OffensiveSkillRule(cooldownSkill);
         Check(self||attack,"Cooldown reset fixture skill");
         Put16(main,8,(self?self->job:attack->job)+(cooldownSkill%2?4:0));main[117]=self?self->group:attack->group;
@@ -1667,6 +1703,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(heal){ShamanHealProtocol(socket,cipher,scenario==Scenario::ShamanHealFull);return;}
     if(scenario==Scenario::SupportRouting){SupportRoutingProtocol(socket,cipher,*supportRouting);return;}
     if(scenario==Scenario::SkillCooldownReset){SkillCooldownResetProtocol(socket,cipher,cooldownSkill);return;}
+    if(scenario==Scenario::SkillRange||scenario==Scenario::SkillRangeHuge||scenario==Scenario::SkillRangeLost||scenario==Scenario::SkillRangeAlly){SkillRangeProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
     if(scenario==Scenario::NinjaBow){NinjaBowProtocol(socket,cipher);return;}
     if(scenario>=Scenario::Combat && scenario<=Scenario::CombatTruncated){CombatProtocol(socket,cipher,scenario);return;}
