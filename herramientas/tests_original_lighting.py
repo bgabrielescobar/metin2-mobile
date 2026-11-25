@@ -68,6 +68,6 @@ class OriginalLightingContracts(unittest.TestCase):
 
     def test_android_version_identifies_original_lighting_build(self):
         manifest=(ANDROID/'AndroidManifest.xml').read_text(encoding='utf-8')
-        self.assertIn('android:versionCode="215" android:versionName="1.0.113"',manifest)
+        self.assertIn('android:versionCode="216" android:versionName="1.0.114"',manifest)
 
 if __name__=='__main__':unittest.main()

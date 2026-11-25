@@ -133,6 +133,7 @@ Bytes RosterBytes(unsigned slots,bool empty){
 enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,WrongEndpoint,Malformed,Truncated,BadName,Duplicate,OutOfOrder,Disconnect,
     World,Movement,MovementCancel,MainLength,MainOrder,MainTruncated,WorldUnknown,QuestLength,QuestFlags,QuestTruncated,ManageCreate,ManageCreateRejected,ManageDelete,ManageDeleteRejected,
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
+    DuelVisibility,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
     SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
@@ -1362,6 +1363,52 @@ void DuelProtocol(Socket s,ServerCipher& c,bool bow){
     duel[12]=0;EncryptedSend(s,c,duel);ActorBarrier(s,c,8);
     AwaitClose(s);
 }
+struct DuelVisibilityCase { unsigned mode;bool incoming;DuelState state; };
+constexpr std::array<DuelVisibilityCase,8> DuelVisibilityCases{{
+    {1,true,DuelState::Challenge},{1,false,DuelState::Requested},
+    {2,true,DuelState::Fighting},{2,false,DuelState::Fighting},
+    {3,true,DuelState::Revenge},{3,false,DuelState::Requested},
+    {0,true,DuelState::None},{0,false,DuelState::None}
+}};
+void DuelVisibilityProtocol(Socket s,ServerCipher& c){
+    const auto spawn=[&](std::uint32_t vid,bool legacy=false){
+        auto player=AddActorBytes(vid,2,6,legacy);
+        Put32(player,legacy?77:12,469450);Put32(player,legacy?81:16,964200);
+        Put32(player,legacy?103:30,0);Put32(player,legacy?107:34,0);
+        if(legacy){player[111]=2;Put32(player,119,0);}
+        EncryptedSend(s,c,player);
+        if(!legacy){auto extra=AdditionalBytes(vid,"DuelReappearing",50);Put32(extra,93,0);EncryptedSend(s,c,extra);}
+    };
+    const auto pvp=[&](unsigned mode,bool incoming,std::uint32_t vid=5002){
+        auto duel=Frame(0x0414,13);Put32(duel,4,incoming?vid:9001);Put32(duel,8,incoming?9001:vid);duel[12]=mode;
+        EncryptedSend(s,c,duel);
+    };
+    spawn(5003); // A reused GameClient must not inherit the previous session's key.
+    EncryptedSend(s,c,InventorySet(274,15));SkillPoint(s,c,17,100);
+    unsigned stage=0;
+    for(unsigned i=0;i<DuelVisibilityCases.size();++i){
+        const auto& entry=DuelVisibilityCases[i];
+        EncryptedSend(s,c,ActorIdBytes(0x0208,5002));
+        pvp(entry.mode,entry.incoming);
+        pvp(4,true); // Unknown modes do not overwrite an authoritative state.
+        auto foreign=Frame(0x0414,13);Put32(foreign,4,6001);Put32(foreign,8,5002);foreign[12]=2;
+        EncryptedSend(s,c,foreign);ActorBarrier(s,c,++stage);
+        spawn(5002);ActorBarrier(s,c,++stage);
+        ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));ActorBarrier(s,c,++stage);
+        if(i==2){
+            auto hit=Frame(0x0401,11);Put32(hit,5,5002);
+            Check(EncryptedReceive(s,c,11)==hit,"Reappearing duel rival receives the original melee packet");
+        }
+        spawn(5002,true);ActorBarrier(s,c,++stage);
+        EncryptedSend(s,c,ActorIdBytes(0x0208,5002));ActorBarrier(s,c,++stage);
+        spawn(5002);ActorBarrier(s,c,++stage);
+        EncryptedSend(s,c,ActorIdBytes(0x0208,5002));pvp(0,true);
+        spawn(5002,true);ActorBarrier(s,c,++stage);
+    }
+    // Cache a fight while its opponent is absent, then close the world.
+    pvp(2,true,5003);EncryptedSend(s,c,ActorIdBytes(0x0208,5003));ActorBarrier(s,c,++stage);
+    AwaitClose(s);
+}
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
     TPacketGCPhase phase{GC::PHASE,sizeof(phase),4};
@@ -1455,6 +1502,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::Duel||scenario==Scenario::DuelSura||scenario==Scenario::DuelBow){
         DuelProtocol(socket,cipher,scenario==Scenario::DuelBow);return;
     }
+    if(scenario==Scenario::DuelVisibility){DuelVisibilityProtocol(socket,cipher);return;}
     if(area!=DuelAreaCases.end()){DuelAreaProtocol(socket,cipher,*area);return;}
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){

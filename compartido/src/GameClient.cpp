@@ -171,6 +171,9 @@ struct GameClient::Impl {
     } attributeUpgrade;
     GameMovement movement;
     std::map<std::uint32_t,GameActor> actors;
+    // PC keeps PVP keys and challenge/revenge VIDs independently of visible
+    // instances (RecvPVPPacket, ClearPVPKeySystem and PythonPlayer::ForgetInstance).
+    std::map<std::uint32_t,DuelState> duels;
     GameActorStats actorStats;
     GameTarget target;
     GameCombat combat;
@@ -220,7 +223,7 @@ struct GameClient::Impl {
     bool Busy()const{return state==GameState::Transferring || state==GameState::Connecting || state==GameState::Handshake || state==GameState::LoggingIn || state==GameState::ManagingCharacter || state==GameState::Selecting || state==GameState::Entering || (state==GameState::Loading && (!world.mainCharacterReady || !world.pointsReady));}
     bool Connected()const{return Busy() || state==GameState::Roster || state==GameState::Loading || state==GameState::World;}
     void CancelMeleeCombo(){comboLive=comboImpactResolved=false;comboVictim=0;}
-    void ResetCombat(){playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
+    void ResetCombat(){duels.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
     void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
     void CloseTransport(){if(socket!=Invalid){Close(socket);socket=Invalid;}Erase(input);Erase(output);outputOffset=0;cipher.Reset();}
     void CloseAndErase(){CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
@@ -876,6 +879,13 @@ struct GameClient::Impl {
         }
         if(OwnActor(actor.vid)){world.appearanceRace=actor.race;world.mountVnum=actor.mountVnum;ReceivedPosition(actor.x,actor.y);world.z=actor.z;combat.dead=actor.dead;combat.stunned=false;++combat.revision;return true;}
         if(actor.type>9){ForgetTarget(actor.vid);if(actors.erase(actor.vid))++actorStats.removed;++actorStats.dropped;return true;}
+        if(actor.type==6){
+            const auto duel=duels.find(actor.vid);
+            if(duel!=duels.end()){
+                actor.duel=duel->second;
+                actor.pvpFightWithLocal=actor.duel==DuelState::Fighting;
+            }
+        }
         const auto existing=actors.find(actor.vid);
         if(existing==actors.end()){
             if(actors.size()>=GameClient::MaxActors){++actorStats.dropped;return true;}
@@ -1114,14 +1124,18 @@ struct GameClient::Impl {
         }else if(header==0x0413){ReceiveExperienceFlight(packet);ReceiveFlameSpiritFlight(packet);
         }else if(header==0x0414){
             const auto source=Read32(packet+4),destination=Read32(packet+8);
-            if(packet[12]<=3&&source!=destination&&(source==world.vid||destination==world.vid)){
-                const auto opponent=actors.find(source==world.vid?destination:source);
+            if(world.vid&&source&&destination&&packet[12]<=3&&source!=destination&&(source==world.vid||destination==world.vid)){
+                const auto vid=source==world.vid?destination:source;
+                const auto duel=packet[12]==2?DuelState::Fighting:packet[12]==0?DuelState::None:
+                    destination!=world.vid?DuelState::Requested:
+                    packet[12]==3?DuelState::Revenge:DuelState::Challenge;
+                if(duel==DuelState::None)duels.erase(vid);
+                else duels[vid]=duel;
+                const auto opponent=actors.find(vid);
                 if(opponent!=actors.end()&&opponent->second.type==6){
                     auto& actor=opponent->second;
-                    actor.pvpFightWithLocal=packet[12]==2;
-                    actor.duel=packet[12]==2?DuelState::Fighting:packet[12]==0?DuelState::None:
-                        destination!=world.vid?DuelState::Requested:
-                        packet[12]==3?DuelState::Revenge:DuelState::Challenge;
+                    actor.pvpFightWithLocal=duel==DuelState::Fighting;
+                    actor.duel=duel;
                     ++actorStats.updated;
                 }
             }

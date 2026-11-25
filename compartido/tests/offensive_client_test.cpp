@@ -453,6 +453,64 @@ void ExerciseDuel(Scenario scenario){
     Check(!client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000),"Closed duel rejects additional hits");
     actorPermit.store(8);client.Cancel();server.Join();
 }
+void ExerciseDuelVisibility(){
+    GameClient client;
+    // Reuse the client so a fight cached for VID 5003 in the first world must
+    // not make that same VID hostile after logging into the second world.
+    for(unsigned session=0;session<2;++session){
+        actorPermit.store(0);
+        Server server([](Socket s){Protocol(s,Scenario::DuelVisibility);});
+        Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Visibility duel login");
+        Wait(client);Check(client.SelectCharacter(0),"Visibility duel selects");Wait(client);
+        Check(client.EnterWorld(),"Visibility duel enters");Wait(client);
+        unsigned stage=0;
+        const auto next=[&](){
+            actorPermit.store(stage++);
+            const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while(client.Connected()&&client.PingsAnswered()<10+stage&&std::chrono::steady_clock::now()<end){
+                client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+stage)
+                throw std::runtime_error("Visibility duel stage "+std::to_string(stage));
+        };
+        const auto state=[&](DuelState expected){
+            const auto& actor=client.Actors().at(5002);
+            Check(actor.duel==expected&&actor.pvpFightWithLocal==(expected==DuelState::Fighting),
+                  "Server duel state survives appearance and replacement");
+        };
+        for(unsigned i=0;i<DuelVisibilityCases.size();++i){
+            const auto& entry=DuelVisibilityCases[i];
+            next();
+            Check(!client.Actors().count(5002)&&!client.SendMeleeAttack(5002),"Absent rivals cannot receive a hit");
+            Check(client.Actors().at(5003).duel==DuelState::None&&!client.Actors().at(5003).pvpFightWithLocal,
+                  "Unrelated players and a new world do not inherit duel permission");
+            next();state(entry.state);
+            Check(!client.SendMeleeAttack(5002)&&client.SendTarget(5002),"Reappearing rivals still require target acknowledgement");
+            next();state(entry.state);
+            const bool fighting=entry.state==DuelState::Fighting;
+            const auto& rival=client.Actors().at(5002);
+            const auto generation=rival.generation;
+            Check(!client.Target().hpKnown&&IsAttackableMeleeTarget(rival,client.Target())==fighting,
+                  "Retained duel gates basic attacks without exposing player HP");
+            for(const auto& rule:OffensiveRules)
+                Check(IsAttackableOffensiveTarget(rule.id,rival,client.Target())==fighting,
+                      "All migrated offensive skills use the retained server duel state");
+            if(i==2)Check(client.SendMeleeAttack(5002),"Original melee resumes against the acknowledged reappearing rival");
+            else if(!fighting)Check(!client.SendMeleeAttack(5002),"Challenge, revenge and NONE keep attacks closed");
+            next();state(entry.state);
+            Check(client.Actors().at(5002).generation!=generation&&!client.Target().vid&&!client.SendMeleeAttack(5002),
+                  "Legacy replacement retains the duel but invalidates the old target generation");
+            next();Check(!client.Actors().count(5002),"Server removes the visible rival");
+            next();state(entry.state);
+            Check(!client.SendMeleeAttack(5002),"Despawned and respawned rivals require a fresh target");
+            next();state(DuelState::None);
+            Check(!client.SendMeleeAttack(5002),"NONE received while absent cancels the duel before reappearance");
+        }
+        next();Check(!client.Actors().count(5003),"Fight key can outlive a visible player");
+        actorPermit.store(stage);client.Cancel();server.Join();
+        Check(client.Actors().empty()&&!client.SendMeleeAttack(5002),"Leaving the world removes duel actors and attack permissions");
+    }
+}
 void ExerciseDuelArea(const DuelAreaCase& entry){
     actorPermit.store(0);
     Server server([&entry](Socket s){Protocol(s,entry.scenario);});
@@ -557,6 +615,7 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    ExerciseDuelVisibility();
     for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
     for(const auto& area:DuelAreaCases)ExerciseDuelArea(area);
     for(const auto scenario:{Scenario::Duel,Scenario::DuelSura,Scenario::DuelBow})ExerciseDuel(scenario);
