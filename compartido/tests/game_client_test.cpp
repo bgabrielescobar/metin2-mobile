@@ -133,7 +133,7 @@ Bytes RosterBytes(unsigned slots,bool empty){
 enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,WrongEndpoint,Malformed,Truncated,BadName,Duplicate,OutOfOrder,Disconnect,
     World,Movement,MovementCancel,MainLength,MainOrder,MainTruncated,WorldUnknown,QuestLength,QuestFlags,QuestTruncated,ManageCreate,ManageCreateRejected,ManageDelete,ManageDeleteRejected,
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
-    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,
+    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
@@ -1072,6 +1072,47 @@ void ShamanHealProtocol(Socket socket,ServerCipher& cipher,bool full){
     if(!full)SkillPoint(socket,cipher,5,19950);
     ActorBarrier(socket,cipher,6);AwaitClose(socket);
 }
+enum class SupportRoute { DuelSelf, ForeignSelf, ArenaSelf, ArenaForeignAlly };
+struct SupportRoutingCase { unsigned skill;SupportRoute route; };
+void SupportRoutingProtocol(Socket s,ServerCipher& c,const SupportRoutingCase& entry){
+    const auto& rule=*SelfSkill(entry.skill);
+    const bool ally=entry.route==SupportRoute::ArenaForeignAlly;
+    const bool arena=ally||entry.route==SupportRoute::ArenaSelf;
+    auto player=AddActorBytes(5002,3,6);
+    Put32(player,12,469300+rule.allyRange);Put32(player,16,964200);Put32(player,30,0);Put32(player,34,0);
+    EncryptedSend(s,c,player);
+    auto extra=AdditionalBytes(5002,"SupportSelection",50);Put32(extra,93,0);EncryptedSend(s,c,extra);
+    EncryptedSend(s,c,SkillLevels(10,entry.skill,1));
+    SkillPoint(s,c,5,19000);SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);
+    ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));ActorBarrier(s,c,2);
+    EncryptedSend(s,c,ActorMoveBytes(5002,469300+rule.allyRange-1,964200,0,0));ActorBarrier(s,c,3);
+    auto pvp=Frame(0x0414,13);Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=1;
+    EncryptedSend(s,c,pvp);ActorBarrier(s,c,4);
+    pvp[12]=3;EncryptedSend(s,c,pvp);ActorBarrier(s,c,5);
+    pvp[12]=2;EncryptedSend(s,c,pvp);ActorBarrier(s,c,6);
+    pvp[12]=0;EncryptedSend(s,c,pvp);ActorBarrier(s,c,7);
+    if(arena)EncryptedSend(s,c,ArenaBytes({}));
+    if(ally){extra[81]=3;EncryptedSend(s,c,extra);}
+    ActorBarrier(s,c,8);
+    if(entry.route==SupportRoute::DuelSelf){pvp[12]=2;EncryptedSend(s,c,pvp);}
+    if(entry.route==SupportRoute::ForeignSelf){extra[81]=3;EncryptedSend(s,c,extra);}
+    if(arena)EncryptedSend(s,c,ArenaBytes({ally?5003u:5002u}));
+    if(!ally)EncryptedSend(s,c,ActorMoveBytes(5002,469300+rule.allyRange+100,964200,0,0));
+    ActorBarrier(s,c,9);
+    ExpectSkill(s,c,entry.skill,ally?5002:9001);
+    SkillPoint(s,c,7,1000-SkillMana(rule,1));
+    if(!ally&&!rule.instant)SkillEffect(s,c,entry.skill,rule.point);
+    ActorBarrier(s,c,10);
+    if(rule.instant){if(!ally)SkillPoint(s,c,5,19100);}
+    else if(ally){
+        const auto aura=std::find_if(RemoteSkillAuras.begin(),RemoteSkillAuras.end(),[&](const auto& a){return a.skill==entry.skill;});
+        Check(aura!=RemoteSkillAuras.end(),"Support skill has its original affect flag");
+        auto update=ActorIdBytes(0x0209,5002,38);update[16]=100;update[17]=80;Put32(update,19,1u<<(aura->flag-1));
+        EncryptedSend(s,c,update);
+    }
+    ActorBarrier(s,c,11);AwaitClose(s);
+}
 void AllySupportProtocol(Socket s,ServerCipher& c,bool heal){
     const unsigned id=heal?109:94;
     auto ally=AddActorBytes(5005,3,6);
@@ -1461,7 +1502,7 @@ void ArenaProtocol(Socket s,ServerCipher& c,bool bow){
     EncryptedSend(s,c,ArenaBytes({5003}));ActorBarrier(s,c,11);
     AwaitClose(s);
 }
-void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0){
+void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0,const SupportRoutingCase* supportRouting=nullptr){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
     TPacketGCPhase phase{GC::PHASE,sizeof(phase),4};
     if(scenario!=Scenario::MainOrder)EncryptedSend(socket,cipher,Encode(phase));
@@ -1484,6 +1525,10 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::SuraWeaponCombo)Put16(main,8,2);
     if(scenario==Scenario::SuraDragonSwirl)Put16(main,8,2);
     if(scenario==Scenario::SuraMagicCombo){Put16(main,8,6);main[117]=2;}
+    if(scenario==Scenario::SupportRouting){
+        Check(supportRouting&&SelfSkill(supportRouting->skill),"Support routing fixture configuration");
+        Put16(main,8,supportRouting->skill%2?3:7);main[117]=SelfSkill(supportRouting->skill)->group;
+    }
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
     if(heal||ally){Put16(main,8,7);main[117]=scenario==Scenario::ShamanAllyBuff?1:2;}
@@ -1577,6 +1622,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::SuraDarkSummon){DarkSummonProtocol(socket,cipher);return;}
     if(scenario==Scenario::SuraDarkAura){DarkAuraProtocol(socket,cipher);return;}
     if(heal){ShamanHealProtocol(socket,cipher,scenario==Scenario::ShamanHealFull);return;}
+    if(scenario==Scenario::SupportRouting){SupportRoutingProtocol(socket,cipher,*supportRouting);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
     if(scenario==Scenario::NinjaBow){NinjaBowProtocol(socket,cipher);return;}
     if(scenario>=Scenario::Combat && scenario<=Scenario::CombatTruncated){CombatProtocol(socket,cipher,scenario);return;}
@@ -1611,7 +1657,7 @@ void ManageProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
     }
     AwaitClose(socket);
 }
-void Protocol(Socket socket,Scenario scenario,bool fixture=false,std::uint16_t transferPort=0){
+void Protocol(Socket socket,Scenario scenario,bool fixture=false,std::uint16_t transferPort=0,const SupportRoutingCase* supportRouting=nullptr){
     if(fixture){
 #ifdef _WIN32
         DWORD timeout=60000;setsockopt(socket,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
@@ -1662,7 +1708,7 @@ void Protocol(Socket socket,Scenario scenario,bool fixture=false,std::uint16_t t
     if(scenario==Scenario::Malformed || scenario==Scenario::Truncated || scenario==Scenario::BadName || scenario==Scenario::Duplicate || scenario==Scenario::OutOfOrder)return;
     if(scenario==Scenario::Disconnect){std::this_thread::sleep_for(std::chrono::milliseconds(80));return;}
     if(selectionSource){AwaitClose(socket);return;}
-    if(worldScenario){WorldProtocol(socket,cipher,scenario,transferPort);return;}
+    if(worldScenario){WorldProtocol(socket,cipher,scenario,transferPort,supportRouting);return;}
     if(createScenario || deleteScenario){ManageProtocol(socket,cipher,scenario);return;}
     for(unsigned i=0;i<10;++i){TPacketGCPing ping{GC::PING,sizeof(ping),i};EncryptedSend(socket,cipher,Encode(ping));auto pong=Receive(socket,4);cipher.Apply(pong,false);Check(pong==Bytes({6,0,4,0}),"encrypted post-roster PONG");}
     AwaitClose(socket);

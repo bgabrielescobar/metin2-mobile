@@ -201,6 +201,13 @@ inline bool IsPlayerActor(const GameActor& actor){
     return actor.type==6&&actor.race<8&&actor.nameReceived&&
         !ActorHasAffect(actor,invisibility)&&!ActorHasAffect(actor,stealth);
 }
+inline bool IsSupportAlly(const GameWorld& world,const GameActor& actor){
+    // PC ONLY_FOR_ALLIANCE excludes attackable players. Arena mode takes
+    // precedence over empire and ordinary PVP, including during a pause.
+    return world.vid&&actor.vid&&actor.vid!=world.vid&&IsPlayerActor(actor)&&!actor.dead&&
+        !actor.pvpFightWithLocal&&(world.arenaMode!=ArenaMode::None||
+            (world.empire&&actor.empire==world.empire));
+}
 inline std::uint32_t RemoteSkillAuraMask(const GameActor& actor){
     if(actor.dead||!IsPlayerActor(actor))return 0;
     std::uint32_t mask=0;
@@ -363,6 +370,7 @@ public:
     const std::deque<GameChatLine>& ChatLines()const;
     const GameSkills& Skills()const;
     bool UseSelfSkill(unsigned id,float headingDegrees);
+    // PC support skills redirect an acknowledged enemy selection to self.
     bool UseSupportSkill(unsigned id,std::uint32_t allyVid,float headingDegrees);
     bool UseAimedSkill(unsigned id,std::int32_t x,std::int32_t y,std::int32_t mapBaseY,float headingDegrees);
     unsigned DarkAuraAimRadius()const;

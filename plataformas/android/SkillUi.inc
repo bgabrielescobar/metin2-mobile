@@ -140,23 +140,19 @@
         std::uint32_t ally=0;
         float castHeading=heading;
         const auto* selected=SelectedActor();
+        const auto supportSelection=rule->allyRange&&selected&&m2::net::IsPlayerActor(*selected)?selected->vid:0;
         if(rule->allyRange&&selected&&m2::net::IsPlayerActor(*selected)){
             const auto tell=[this](const char* message){
                 skillMessage=movementMessage=message;WorldReport();Report();return false;
             };
-            if(selected->empire!=game.World().empire||!selected->empire)
-                return tell("Elige un jugador de tu reino");
             if(game.Target().vid!=selected->vid)return tell("Esperando al objetivo");
-            if(!game.CanSupportTarget(id,selected->vid))return tell("Acércate al aliado");
-            const auto target=game.SampleActor(*selected);
-            const auto& cell=terrainScene.Center();
-            const float x=target.x-cell.baseX,y=target.y-cell.baseY;
-            float ground=target.z;
-            if(!WorldHeight(x,y,ground)||CombatTargetLineBlocked(x,y,ground))
-                return tell("Un obstáculo bloquea el hechizo");
-            ally=selected->vid;
-            castHeading=std::atan2(target.x-GlobalX(),target.y-GlobalY())*180.f/3.141592654f;
-            if(castHeading<0)castHeading+=360.f;
+            if(m2::net::IsSupportAlly(game.World(),*selected)){
+                if(!game.CanSupportTarget(id,selected->vid))return tell("Acércate al aliado");
+                const auto target=game.SampleActor(*selected);
+                ally=selected->vid;
+                castHeading=std::atan2(target.x-GlobalX(),target.y-GlobalY())*180.f/3.141592654f;
+                if(castHeading<0)castHeading+=360.f;
+            }
         }
         const bool deactivate=ToggleSkillActive(id);
         const auto* original=OriginalClassSkillMotion(id);
@@ -167,7 +163,7 @@
             WorldReport();Report();return false;
         }
         CancelQuestTravel();CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();
-        const bool sent=ally?game.UseSupportSkill(id,ally,castHeading):game.UseSelfSkill(id,heading);
+        const bool sent=supportSelection?game.UseSupportSkill(id,supportSelection,ally?castHeading:heading):game.UseSelfSkill(id,heading);
         if(!sent){
             skillMessage=deactivate?"Espera antes de desactivar":
                 !ally&&game.SkillActiveMs(id)?"La habilidad ya está activa":game.SkillCooldownMs(id)?"La habilidad sigue recargando":

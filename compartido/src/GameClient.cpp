@@ -1357,7 +1357,13 @@ const std::deque<GameChatLine>& GameClient::ChatLines()const{return impl_->chatL
 const GameSkills& GameClient::Skills()const{return impl_->skills;}
 bool GameClient::UseSelfSkill(unsigned id,float heading){return impl_->UseSelfSkill(id,heading,0);}
 bool GameClient::UseSupportSkill(unsigned id,std::uint32_t allyVid,float heading){
-    return allyVid&&impl_->UseSelfSkill(id,heading,allyVid);
+    const auto* rule=SelfSkill(id);
+    const auto found=impl_->actors.find(allyVid);
+    if(!rule||!rule->allyRange||!allyVid||allyVid==impl_->world.vid||found==impl_->actors.end()||
+       !IsPlayerActor(found->second)||found->second.dead||impl_->target.requestedVid!=allyVid||impl_->target.vid!=allyVid)return false;
+    // All six Shaman support skills have CAN_USE_FOR_ME in PC skilldesc.
+    // PythonPlayerSkill::__UseSkill redirects an enemy selection to self.
+    return impl_->UseSelfSkill(id,heading,IsSupportAlly(impl_->world,found->second)?allyVid:0);
 }
 bool GameClient::UseAimedSkill(unsigned id,std::int32_t x,std::int32_t y,std::int32_t mapBaseY,float heading){
     // The PC point cast transmits renderer Y for the fly target and map Y for /aim.

@@ -175,7 +175,7 @@ void ExerciseAllySupport(bool heal){
     Check(!client.CanSupportTarget(id,5005)&&!client.UseSupportSkill(id,5005,90)&&client.SendTarget(5006),
           "requires server-confirmed player selection");
     actorPermit.store(1);stage(2);
-    Check(client.Target().vid==5006&&!client.CanSupportTarget(id,5006),"foreign empire is never a support target");
+    Check(client.Target().vid==5006&&!client.CanSupportTarget(id,5006),"foreign empire is not an allied support target outside arena");
     const auto retarget=std::chrono::steady_clock::now()+std::chrono::milliseconds(120);
     pollUntil([&]{return std::chrono::steady_clock::now()>=retarget;});
     Check(client.SendTarget(5005),"nearby player can be selected");
@@ -223,6 +223,63 @@ void ExerciseAllySupport(bool heal){
     actorPermit.store(8);stage(9);
     Check(!client.CanSupportTarget(id,5005)&&!client.Target().vid,"departed ally cannot be targeted");
     actorPermit.store(9);client.Cancel();server.Join();
+}
+void ExerciseSupportRouting(){
+    GameClient client;
+    for(const auto id:{BlessingSkillId,ReflectSkillId,DragonAidSkillId,HealingSkillId,SwiftSkillId,AttackBuffSkillId}){
+        for(const auto route:{SupportRoute::DuelSelf,SupportRoute::ForeignSelf,SupportRoute::ArenaSelf,SupportRoute::ArenaForeignAlly}){
+            const SupportRoutingCase entry{id,route};
+            const bool ally=route==SupportRoute::ArenaForeignAlly;
+            const auto& rule=*SelfSkill(id);
+            actorPermit.store(0);
+            Server server([&](Socket s){Protocol(s,Scenario::SupportRouting,false,0,&entry);});
+            Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Support routing login");
+            Wait(client);Check(client.SelectCharacter(0),"Support routing selects");Wait(client);
+            Check(client.EnterWorld(),"Support routing enters");Wait(client);
+            unsigned stage=0;
+            const auto next=[&](){
+                actorPermit.store(stage++);
+                const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+                while(client.Connected()&&client.PingsAnswered()<10+stage&&std::chrono::steady_clock::now()<end){
+                    client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+stage)
+                    throw std::runtime_error("Support routing "+std::to_string(id)+" stage "+std::to_string(stage));
+            };
+            next();
+            Check(!client.CanSupportTarget(id,5002)&&!client.UseSupportSkill(id,5002,90)&&client.SendTarget(5002),
+                  "Support redirection still requires a selected, acknowledged living player");
+            next();
+            Check(!client.Target().hpKnown&&!client.CanSupportTarget(id,5002)&&!client.UseSupportSkill(id,5002,90),
+                  "PC support range excludes the exact boundary and does not spend mana");
+            next();Check(client.CanSupportTarget(id,5002),"An allied player one unit inside the PC range is eligible");
+            next();Check(client.CanSupportTarget(id,5002),"A pending challenge does not make its recipient an enemy");
+            next();Check(client.CanSupportTarget(id,5002),"Revenge awaiting consent permits allied support");
+            next();Check(!client.CanSupportTarget(id,5002),"A confirmed fight excludes the rival from allied support");
+            next();Check(client.CanSupportTarget(id,5002),"Closing the fight restores allied support");
+            next();Check(client.CanSupportTarget(id,5002),"Arena pauses give precedence to arena attackability over empire");
+            next();
+            Check(client.CanSupportTarget(id,5002)==ally&&client.UseSupportSkill(id,5002,90)&&!client.UseSupportSkill(id,5002,90),
+                  "Selected enemies redirect to self even beyond ally range; arena allies retain their VID");
+            Check(client.Skills().targetVid==(ally?5002u:9001u)&&
+                  client.Skills().targetGeneration==(ally?client.Actors().at(5002).generation:0u)&&client.Target().vid==5002,
+                  "Support routing retains the selected combat target and records the actual recipient generation");
+            next();
+            Check(client.Skills().usesSent==1&&client.Skills().motionsSent==1&&client.Skills().confirmed==1&&!client.Skills().pending&&
+                  client.World().points[7]==1000-int(SkillMana(rule,1))&&client.World().points[5]==19000&&client.SkillCooldownMs(id),
+                  "One original motion/use pair is confirmed by server SP or affect, without invented healing");
+            Check(bool(client.SkillActiveMs(id))==(!ally&&!rule.instant),"Only an authoritative persistent self affect creates a local active buff");
+            next();
+            Check(client.World().points[5]==(rule.instant&&!ally?19100:19000),"Only a received self HP update changes the caster's health");
+            if(ally&&!rule.instant){
+                const auto aura=std::find_if(RemoteSkillAuras.begin(),RemoteSkillAuras.end(),[&](const auto& a){return a.skill==id;});
+                Check(aura!=RemoteSkillAuras.end()&&ActorHasAffect(client.Actors().at(5002),aura->flag)&&!client.SkillEffect(id),
+                      "A remote buff appears only on the ally's received affect state");
+            }
+            Check(!client.UseSupportSkill(id,5002,90),"Support redirection preserves cooldown and prevents duplicate casts");
+            actorPermit.store(stage);client.Cancel();server.Join();
+        }
+    }
 }
 void ExerciseDarkSummon(){
     actorPermit.store(0);
@@ -337,6 +394,7 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    ExerciseSupportRouting();
     ExerciseBuffs(false);
     ExerciseBuffs(true);
     ExerciseDarkSummon();

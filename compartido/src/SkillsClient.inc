@@ -29,14 +29,14 @@
     bool SkillReady(unsigned id)const{const auto* rule=SelfSkill(id);return rule&&SkillContextReady(rule->job,rule->group);}
     bool CanSupportTarget(unsigned id,std::uint32_t vid)const{
         const auto* rule=SelfSkill(id);
-        if(!rule||!rule->allyRange||!vid||vid==world.vid||!world.empire||world.race>=8||
+        if(!rule||!rule->allyRange||!vid||vid==world.vid||world.race>=8||
            world.race%4!=rule->job||world.skillGroup!=rule->group||target.requestedVid!=vid||target.vid!=vid)return false;
         const auto found=actors.find(vid);
-        if(found==actors.end()||!IsPlayerActor(found->second)||found->second.dead||found->second.empire!=world.empire)return false;
+        if(found==actors.end()||!IsSupportAlly(world,found->second))return false;
         const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
-        return std::hypot(double(pose.x)-x,double(pose.y)-y)<=rule->allyRange;
+        return std::hypot(double(pose.x)-x,double(pose.y)-y)<rule->allyRange;
     }
     bool QueueSelfSkillUse(const SelfSkillRule& rule,bool deactivate,std::uint32_t allyVid=0){
         std::array<unsigned char,12> use{};
