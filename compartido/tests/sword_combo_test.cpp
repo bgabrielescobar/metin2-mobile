@@ -40,5 +40,25 @@ int main(){try{using C=m2::input::SwordCombo;C c;
         }
     }
     Check(m2::input::SwordComboForRace(5)[2].duration>m2::input::SwordComboForRace(1)[2].duration);
+    for(unsigned race:{1u,5u}){
+        constexpr auto style=m2::input::SwordStyle::DualHand;
+        Check(c.Start(0,200,race,style));now=200;unsigned impacts=0;
+        for(unsigned step=0;step<4;++step){
+            const auto& timing=m2::input::SwordComboForRace(race,style)[step];
+            for(unsigned hit=0;hit<m2::input::StrikeContactCount(style,step);++hit){
+                const auto window=m2::input::StrikeContact(race,style,step,hit);
+                Check(c.Tick(now+window.begin-.004,true,true)==C::Event::None);
+                Check(c.Tick(now+window.begin+.001,true,true)==C::Event::Impact);++impacts;
+                Check(c.Tick(now+window.begin+.002,true,true)==C::Event::None);
+            }
+            if(step<3){now+=timing.directInput+.001;Check(c.Tick(now,true,true)==C::Event::Next);}
+            else Check(c.Tick(now+timing.duration+.001,true,true)==C::Event::Finished);
+        }
+        Check(impacts==6&&!c.Active());
+        Check(c.Start(0,300,race,style)&&c.Tick(300.3,true)==C::Event::Impact);
+        Check(c.Tick(300.4,false)==C::Event::Finished&&c.Tick(300.61,true,true)==C::Event::None);
+        Check(c.Start(0,301,race,style)&&c.Tick(301.5,true)==C::Event::Finished); // No late contact.
+    }
+    Check(!m2::input::SupportsSwordCombo(0,m2::input::SwordStyle::DualHand));
     std::cout<<"PASS sword combo: four original windows, one buffered input, four impacts, held repeat stops on release, stale/cancel/reset guards\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

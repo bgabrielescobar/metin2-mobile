@@ -183,7 +183,7 @@ struct GameClient::Impl {
     std::uint32_t lastMeleeVictim=0,lastMeleeGeneration=0;
     std::vector<std::size_t> attackFrames;
     std::vector<std::size_t> comboFrames;
-    bool comboLive=false,comboImpactResolved=false,comboManaged=false;unsigned comboStep=0;
+    bool comboLive=false,comboManaged=false;unsigned comboStep=0,comboContactsResolved=0;
     m2::input::SwordStyle comboStyle=m2::input::SwordStyle::OneHand;
     std::uint32_t comboWeapon=0;
     std::uint32_t comboVictim=0;double comboSpeed=1;float comboHeading=0;
@@ -224,7 +224,7 @@ struct GameClient::Impl {
     bool enterSent=false;
     bool Busy()const{return state==GameState::Transferring || state==GameState::Connecting || state==GameState::Handshake || state==GameState::LoggingIn || state==GameState::ManagingCharacter || state==GameState::Selecting || state==GameState::Entering || (state==GameState::Loading && (!world.mainCharacterReady || !world.pointsReady));}
     bool Connected()const{return Busy() || state==GameState::Roster || state==GameState::Loading || state==GameState::World;}
-    void CancelMeleeCombo(){comboLive=comboImpactResolved=false;comboVictim=0;}
+    void CancelMeleeCombo(){comboLive=false;comboContactsResolved=0;comboVictim=0;}
     void ApplyPlayerCombatState(GameActor& actor){
         if(actor.type!=6)return;
         const auto duel=duels.find(actor.vid);
@@ -487,7 +487,7 @@ struct GameClient::Impl {
         const auto now=Clock::now();
         if(step==0){if(now<comboRecovery)return false;}
         else{
-            if(!comboLive||!comboImpactResolved||vid!=comboVictim||step!=comboStep+1||weapon!=comboWeapon||style!=comboStyle)return false;
+            if(!comboLive||comboContactsResolved!=m2::input::StrikeContactCount(comboStyle,comboStep)||vid!=comboVictim||step!=comboStep+1||weapon!=comboWeapon||style!=comboStyle)return false;
             const auto elapsed=std::chrono::duration<double>(now-comboStarted).count()*comboSpeed;
             const auto& prior=m2::input::SwordComboForRace(world.race,comboStyle)[comboStep];
             if(elapsed+0.002<prior.directInput||elapsed>prior.inputLimit+.05)return false;
@@ -499,15 +499,15 @@ struct GameClient::Impl {
         Write32(packet.data()+11,static_cast<unsigned>(movement.hasRequestedPosition?movement.lastRequestedY:world.y));Write32(packet.data()+15,ServerTimeMs());
         if(!Queue(packet.data(),packet.size()))return false;
         comboFrames.push_back(output.size());++combat.comboMotionsQueued;++combat.revision;
-        comboStep=step;comboLive=comboManaged=true;comboImpactResolved=false;comboVictim=vid;comboStarted=now;comboSpeed=std::clamp(world.points[17],50,200)/100.0;
+        comboStep=step;comboLive=comboManaged=true;comboContactsResolved=0;comboVictim=vid;comboStarted=now;comboSpeed=std::clamp(world.points[17],50,200)/100.0;
         comboStyle=style;comboWeapon=weapon;comboHeading=packet[6]*5.f;
         comboRecovery=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(m2::input::SwordComboForRace(world.race,style)[step].duration/comboSpeed));return true;
     }
     bool CanResolveMeleeImpact(Clock::time_point now)const{
-        if(!comboLive||comboImpactResolved||EquippedMeleeWeapon()!=comboWeapon)return false;
-        const auto& timing=m2::input::SwordComboForRace(world.race,comboStyle)[comboStep];
+        if(!comboLive||comboContactsResolved>=m2::input::StrikeContactCount(comboStyle,comboStep)||EquippedMeleeWeapon()!=comboWeapon)return false;
+        const auto contact=m2::input::StrikeContact(world.race,comboStyle,comboStep,comboContactsResolved);
         const auto elapsed=std::chrono::duration<double>(now-comboStarted).count()*comboSpeed;
-        return elapsed+0.002>=timing.impact&&elapsed<=timing.impact+.2;
+        return elapsed+0.002>=contact.begin&&elapsed<=contact.end;
     }
     bool SendMeleeAttack(std::uint32_t vid){
         if(!MeleeEligible(vid))return false;
@@ -556,7 +556,7 @@ struct GameClient::Impl {
             if(!victim||distance<closest||(distance==closest&&vid<victim)){victim=vid;closest=distance;}
         }
         if(victim)return QueueMeleeHit(victim,now);
-        comboImpactResolved=true;
+        ++comboContactsResolved;
         return true;
     }
     bool SyncMeleePosition(std::int32_t x,std::int32_t y,float heading){
@@ -591,7 +591,7 @@ struct GameClient::Impl {
         Write32(packet.data()+5,vid);
         if(!Queue(packet.data(),packet.size()))return false;
         RecordBasicAttack(vid,now);
-        if(comboLive)comboImpactResolved=true;
+        if(comboLive)++comboContactsResolved;
         return true;
     }
     void ReceiveDamage(const unsigned char* packet){

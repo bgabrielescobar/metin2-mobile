@@ -384,6 +384,13 @@
     }
     static constexpr unsigned BuffReleaseMs=240;
     struct RemoteSwingFrame {float elapsed,impact,duration;unsigned step;};
+    bool RemoteNinjaDaggers(const m2::net::GameActor& actor)const{
+        const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
+        return m2::input::IsNinjaSwordRace(actor.race)&&weapon!=weaponCatalog.end()&&weapon->second.hands==3;
+    }
+    bool RemoteNinjaMelee(const m2::net::GameActor& actor)const{
+        return RemoteNinjaDaggers(actor)||(m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart]));
+    }
     std::optional<RemoteSwingFrame> ActiveRemoteBasicSwing(const m2::net::GameActor& actor,std::uint32_t now)const{
         const auto& swing=actor.basicSwing;
         if(!swing.step||actor.dead||actor.stunned||!m2::net::IsPlayerActor(actor))return std::nullopt;
@@ -397,6 +404,10 @@
             const auto style=battleGreatswords.count(actor.parts[WeaponPart])?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
             const auto& step=m2::input::SwordComboForRace(actor.race,style)[std::min(swing.step,4u)-1];
             duration=float(step.duration);impact=float(step.impact);
+        }else if(RemoteNinjaDaggers(actor)){
+            const auto& motions=m2::input::NinjaDaggerMotionsForRace(actor.race);
+            if(swing.step>motions.size())return std::nullopt;
+            duration=float(motions[swing.step-1].duration);impact=float(motions[swing.step-1].impact);
         }else if(m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart])){
             if(swing.step>m2::input::NinjaSwordMotions.size())return std::nullopt;
             const auto step=swing.step-1;
@@ -445,7 +456,7 @@
             return pose;
         }
         if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);swing&&!m2::input::IsSuraSwordRace(actor.race)&&
-           !(m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart]))){
+           !RemoteNinjaMelee(actor)){
             pose.heading=actor.basicSwing.heading;
             return ApplySkillBodyPose(pose,RemoteSwingBody(*swing));
         }
@@ -470,8 +481,7 @@
             const auto found=game.Actors().find(vid);
             if(found==game.Actors().end())continue;
             const auto& actor=found->second;
-            if(m2::input::IsSuraSwordRace(actor.race)||
-               (m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart])))continue;
+            if(m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor))continue;
             const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);
             if(!swing||swing->elapsed<swing->impact)continue;
             const auto age=std::uint32_t((swing->elapsed-swing->impact)*1000.f);

@@ -4,7 +4,7 @@
 void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     using m2::input::SwordStyle;
     actorPermit.store(0);
-    const auto scenario=race==1?Scenario::NinjaSwordCombo:race==5?Scenario::NinjaSwordComboMale:race==2?Scenario::SuraWeaponCombo:race==6?Scenario::SuraMagicCombo:
+    const auto scenario=style==SwordStyle::DualHand?(race==5?Scenario::NinjaDaggerComboMale:Scenario::NinjaDaggerCombo):race==1?Scenario::NinjaSwordCombo:race==5?Scenario::NinjaSwordComboMale:race==2?Scenario::SuraWeaponCombo:race==6?Scenario::SuraMagicCombo:
         style==SwordStyle::TwoHand?Scenario::TwoHandCombo:Scenario::Combo;
     Server server([=](Socket s){Protocol(s,scenario);});GameClient client;
     Check(!client.BeginMeleeCombo(5002,0,90),"no combo before world");
@@ -22,14 +22,20 @@ void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
         const auto& t=m2::input::SwordComboForRace(race,style)[step];
         Check(client.BeginMeleeCombo(5002,step,90,style),"next original combo motion queues");const auto started=std::chrono::steady_clock::now();
         Check(!client.SendMeleeAttack(5002)&&!client.BeginMeleeCombo(5002,step,90,style),"motion cannot grant early or duplicate hits");
-        const auto impact=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(t.impact/2+.006));
         if(style==SwordStyle::TwoHand&&step==0){
             const auto oneHandImpact=started+std::chrono::milliseconds(105);
             until([&]{return std::chrono::steady_clock::now()>=oneHandImpact;});
             Check(!client.SendMeleeAttack(5002),"greatsword rejects impact at one-hand timing");
         }
-        until([&]{return std::chrono::steady_clock::now()>=impact;});Check(client.SendMeleeAttack(5002)&&!client.SendMeleeAttack(5002),"one impact per motion");
-        Check(client.Target().hpPercent==80,"queued attacks cannot invent damage");
+        const auto contacts=m2::input::StrikeContactCount(style,step);
+        for(unsigned contact=0;contact<contacts;++contact){
+            const auto window=m2::input::StrikeContact(race,style,step,contact);
+            const auto impact=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(window.begin/2+.006));
+            until([&]{return std::chrono::steady_clock::now()>=impact;});
+            Check(client.SendMeleeAttack(5002)&&!client.SendMeleeAttack(5002),"one hit per original contact; duplicate rejected");
+            Check(client.Target().hpPercent==80,"queued attacks cannot invent damage");
+            if(contact+1<contacts)Check(!client.BeginMeleeCombo(5002,step+1,90,style),"second hand contact must resolve before next motion");
+        }
         if(step<3){Check(!client.BeginMeleeCombo(5002,step+1,90,style),"next motion waits for original direct input time");
             const auto next=started+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(t.directInput/2+.008));until([&]{return std::chrono::steady_clock::now()>=next;});
             const auto otherStyle=style==SwordStyle::TwoHand?SwordStyle::OneHand:SwordStyle::TwoHand;
@@ -38,7 +44,7 @@ void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     }
     client.CancelMeleeCombo();Check(!client.SendMeleeAttack(5002)&&!client.BeginMeleeCombo(5002,0,90),"cancel retains recovery and cannot fall through to basic hit");
     until([&]{return client.PingsAnswered()>=13;});
-    Check(client.Combat().attacksSent==4&&client.Combat().comboMotionsSent==4&&client.Combat().targetDamagePackets==1&&client.Target().hpPercent==20,"four encrypted motions/attacks distinct from real received HP");
+    Check(client.Combat().attacksSent==(style==SwordStyle::DualHand?6u:4u)&&client.Combat().comboMotionsSent==4&&client.Combat().targetDamagePackets==1&&client.Target().hpPercent==20,"four encrypted motions/attacks distinct from real received HP");
     actorPermit.store(3);client.Poll();client.Cancel();Check(!client.Combat().comboMotionsSent&&!client.Combat().comboMotionsQueued&&!client.BeginMeleeCombo(5002,0,90),"cancel clears combo transport state");server.Join();
 }
 void ExerciseFreeCombo(bool assisted){
@@ -98,6 +104,8 @@ int main(){try{
     ExerciseCombo(m2::input::SwordStyle::OneHand,6);
     ExerciseCombo(m2::input::SwordStyle::OneHand,1);
     ExerciseCombo(m2::input::SwordStyle::OneHand,5);
+    ExerciseCombo(m2::input::SwordStyle::DualHand,1);
+    ExerciseCombo(m2::input::SwordStyle::DualHand,5);
     ExerciseFreeCombo(false);
     ExerciseFreeCombo(true);
     std::cout<<"PASS Warrior, Ninja and Sura sword combos: four encrypted motions, timed hits and recovery\n";return 0;

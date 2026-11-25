@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdint>
 namespace m2::input {
-enum class SwordStyle { OneHand, TwoHand };
+enum class SwordStyle { OneHand, TwoHand, DualHand };
 inline constexpr int BasicMeleeAttackIntervalMs(int attackSpeed){
     return 100000/std::clamp(attackSpeed,50,200);
 }
@@ -60,18 +60,60 @@ inline constexpr std::array<SwordStrike,4> NinjaSwordCombo{{
 // The male GR2 clip is longer than its MSA MotionDuration, as in the PC asset.
 inline constexpr auto NinjaSwordComboMale=[](){auto t=NinjaSwordCombo;t[2].duration=1.166667;return t;}();
 inline constexpr bool IsNinjaSwordRace(unsigned race){return race==1||race==5;}
+// PC dualhand_sword clips. Durations come from GR2; input and contacts from MSA.
+inline constexpr std::array<SwordStrike,8> NinjaDaggerMotions{{
+    {1.0,.287179,.287179,.731624,.817094},
+    {1.1,.217179,.218803,.635897,.735043},
+    {.9,.367949,.218803,.635897,.735043},
+    {.666667,.167521,.666667,.666667,.666667},
+    {1.166667,.221411,.3,.4,.5},
+    {1.166667,.201541,.3,.4,.5},
+    {1.166667,.428629,1.166667,1.166667,1.166667},
+    {1.166667,.354826,1.166667,1.166667,1.166667}
+}};
+inline constexpr auto NinjaDaggerMotionsMale=[](){auto t=NinjaDaggerMotions;
+    t[0].duration=t[1].duration=1.166667;t[6].impact=.354826;return t;}();
+inline constexpr std::array<SwordStrike,4> NinjaDaggerCombo{{NinjaDaggerMotions[0],NinjaDaggerMotions[1],NinjaDaggerMotions[2],NinjaDaggerMotions[3]}};
+inline constexpr std::array<SwordStrike,4> NinjaDaggerComboMale{{NinjaDaggerMotionsMale[0],NinjaDaggerMotionsMale[1],NinjaDaggerMotionsMale[2],NinjaDaggerMotionsMale[3]}};
+inline constexpr const auto& NinjaDaggerMotionsForRace(unsigned race){return race==5?NinjaDaggerMotionsMale:NinjaDaggerMotions;}
+struct MeleeContact {double begin,end;};
+inline constexpr std::array<unsigned,8> NinjaDaggerContactCounts{{2,2,1,1,2,2,1,1}};
+inline constexpr std::array<std::array<MeleeContact,2>,8> NinjaDaggerContacts{{
+    {{{.287179,.392308},{.605128,.712821}}},
+    {{{.217179,.318718},{.558462,.603590}}},
+    {{{.367949,.436752},{0,0}}},
+    {{{.167521,.292308},{0,0}}},
+    {{{.221411,.317924},{.244120,.394566}}},
+    {{{.201541,.346310},{.201541,.442822}}},
+    {{{.428629,.598946},{0,0}}},
+    {{{.354826,.553528},{0,0}}}
+}};
 inline constexpr bool SupportsSwordCombo(unsigned race,SwordStyle style){
+    if(style==SwordStyle::DualHand)return IsNinjaSwordRace(race);
     return race==0||race==4||((IsSuraSwordRace(race)||IsNinjaSwordRace(race))&&style==SwordStyle::OneHand);
 }
 inline constexpr const std::array<SwordStrike,4>& SwordComboForRace(unsigned race,SwordStyle style=SwordStyle::OneHand){
+    if(style==SwordStyle::DualHand)return race==5?NinjaDaggerComboMale:NinjaDaggerCombo;
     if(IsSuraSwordRace(race))return race==6?SuraSwordComboFemale:SuraSwordCombo;
     if(IsNinjaSwordRace(race))return race==5?NinjaSwordComboMale:NinjaSwordCombo;
     if(style==SwordStyle::TwoHand)return WarriorTwoHandCombo;
     return race==4?WarriorSwordComboFemale:WarriorSwordCombo;
 }
+inline constexpr unsigned StrikeContactCount(SwordStyle style,unsigned step){
+    return style==SwordStyle::DualHand&&step<8?NinjaDaggerContactCounts[step]:1;
+}
+inline constexpr MeleeContact StrikeContact(unsigned race,SwordStyle style,unsigned step,unsigned contact){
+    if(style==SwordStyle::DualHand){
+        if(race==5&&step==6)return {.354826,.553528};
+        return NinjaDaggerContacts[step][contact];
+    }
+    const auto impact=SwordComboForRace(race,style)[step].impact;
+    return {impact,impact+.2};
+}
 // Ground-plane accumulation from combo_01..04.msa, identical for both races.
 // PC stores forward along negative Y. The second component here is forward distance.
 inline constexpr std::array<std::array<float,2>,4> SwordAdvance(SwordStyle style,unsigned race=0){
+    if(style==SwordStyle::DualHand)return {{{0,88.08f},{0,103.95f},{0,81.03f},{0,53.27f}}};
     if(IsSuraSwordRace(race))return {{{0,126.02f},{0,80.07f},{0,133.56f},{0,115.82f}}};
     if(IsNinjaSwordRace(race))return {{{0,113.80f},{0,51.48f},{0,129.35f},{0,117.30f}}};
     if(style==SwordStyle::TwoHand)return {{{0,139.49f},{-12.75f,106.62f},{0,155.03f},{0,139.85f}}};
@@ -82,7 +124,7 @@ public:
     enum class Event {None,Impact,Next,Finished};
     bool Start(std::uint32_t victim,double now,unsigned race=0,SwordStyle style=SwordStyle::OneHand){
         if(active_||!std::isfinite(now)||now<0||!SupportsSwordCombo(race,style))return false;
-        active_=true;victim_=victim;step_=0;race_=race;style_=style;started_=now;queued_=hit_=false;return true;
+        active_=true;victim_=victim;step_=0;race_=race;style_=style;started_=now;queued_=false;hits_=0;return true;
     }
     bool Queue(double now,double earlyBuffer=0){
         if(!active_||queued_||step_==3||!std::isfinite(now)||now<started_)return false;
@@ -98,23 +140,28 @@ public:
         if(!eligible||!std::isfinite(now)||now<started_){Cancel();return Event::Finished;}
         const auto elapsed=now-started_;const auto& t=SwordComboForRace(race_,style_)[step_];
         if(elapsed>=t.duration){Cancel();return Event::Finished;}
-        if(!hit_&&elapsed>=t.impact){
-            hit_=true;if(elapsed>t.impact+.2){Cancel();return Event::Finished;}return Event::Impact;
+        const auto count=StrikeContactCount(style_,step_);
+        if(hits_<count){
+            const auto contact=StrikeContact(race_,style_,step_,hits_);
+            if(elapsed>=contact.begin){
+                if(elapsed>contact.end){Cancel();return Event::Finished;}
+                ++hits_;return Event::Impact;
+            }
         }
         const bool heldInWindow=held&&step_<3&&elapsed<=t.inputLimit+.03;
-        if((queued_||heldInWindow)&&hit_&&elapsed>=t.directInput){
-            ++step_;started_=now;queued_=hit_=false;return Event::Next;
+        if((queued_||heldInWindow)&&hits_==count&&elapsed>=t.directInput){
+            ++step_;started_=now;queued_=false;hits_=0;return Event::Next;
         }
         return Event::None;
     }
-    void Cancel(){active_=queued_=hit_=false;victim_=0;step_=0;}
+    void Cancel(){active_=queued_=false;victim_=0;step_=hits_=0;}
     bool Active()const{return active_;}
     bool Buffered()const{return queued_;}
     unsigned Step()const{return step_;}
     double Elapsed(double now)const{return now-started_;}
     std::uint32_t Victim()const{return victim_;}
 private:
-    bool active_=false,queued_=false,hit_=false;unsigned step_=0,race_=0;
+    bool active_=false,queued_=false;unsigned step_=0,race_=0,hits_=0;
     SwordStyle style_=SwordStyle::OneHand;
     std::uint32_t victim_=0;double started_=0;
 };

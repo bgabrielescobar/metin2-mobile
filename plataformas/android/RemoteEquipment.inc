@@ -59,6 +59,11 @@
         };
         const auto* classFolder=OriginalClassSkillFolder(job);
         if(m2::input::IsNinjaSwordRace(race)){
+            const auto& daggers=m2::input::NinjaDaggerMotionsForRace(race);
+            for(unsigned step=0;step<daggers.size();++step){
+                const auto name=AttackClip(m2::input::SwordStyle::DualHand,step);
+                load(name.c_str(),"ninja-dagger-battle",daggers[step].duration,false);
+            }
             for(unsigned step=0;step<m2::input::NinjaSwordMotions.size();++step){
                 const auto name=AttackClip(m2::input::SwordStyle::OneHand,step);
                 load(name.c_str(),"ninja-sword-battle",step<4?m2::input::SwordComboForRace(race)[step].duration:m2::input::NinjaSwordMotions[step].duration,false);

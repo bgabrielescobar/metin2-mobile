@@ -1,3 +1,13 @@
+# Android 1.0.122 · Combo de dagas del Ninja
+
+Los dos modelos de Ninja usan los cuatro movimientos básicos de `dualhand_sword` del cliente de PC, con seis contactos: dos en el primer movimiento, dos en el segundo y uno en cada uno de los restantes. Cada contacto tiene su propia ventana MSA y solo puede enviar un impacto; el servidor determina el daño. Se conservan las duraciones GR2 de cada modelo, las distancias de avance MSA, ambas trayectorias de arma y las pistas MSS disponibles.
+
+Se exportan los ocho clips de cada modelo para representar también movimientos recibidos de otros jugadores. La voz `sound/pc2/assassin/dualhand_sword/combo7.wav`, referenciada por el séptimo movimiento masculino, no existe en los recursos originales locales: se registra esa ausencia y se mantienen los demás sonidos de ese guion.
+
+Validación: combo de seis contactos para ambos modelos, rechazo de duplicados y ataques fuera de tiempo, cancelación, protocolo cifrado, 16 clips y 120 reconstrucciones con armaduras. Siguen pendientes el arco, las secuencias avanzadas del control local, los barridos geométricos `HitPosition` de PC y la comparación visual en el Samsung. El avance sigue usando la interpolación compartida del port.
+
+[APK firmado 1.0.122](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.121 · Combo de espada del Ninja
 
 El Ninja femenino y masculino usan el combo básico de cuatro golpes de `onehand_sword` del cliente de PC: clips GR2, trayectorias de la mano, ventanas de encadenado e instantes de impacto de MSA y sonidos de MSS. Se conserva la duración distinta del tercer clip masculino. Emboscada también admite espada, como su restricción de armas en PC.

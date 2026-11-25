@@ -75,6 +75,7 @@ def package_game_audio(archive):
     samples = {}
     files = {}
     cues = {}
+    missing_samples = []
 
     def add_sample(name):
         if name not in samples:
@@ -106,6 +107,22 @@ def package_game_audio(archive):
         for step in range(1, 8):
             clip = 'attack' if step == 1 else f'attack{step}'
             cues[f'{race}/{clip}'] = [(time, add_sample(name)) for time, name in sound_cues(base / f'combo_{step:02}.mss')]
+
+    for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin' / 'dualhand_sword'
+        for step in range(1, 9):
+            clip = 'attack_dagger' if step == 1 else f'attack_dagger{step}'
+            cue = cues[f'{race}/{clip}'] = []
+            for time, name in sound_cues(base / f'combo_{step:02}.mss'):
+                try:
+                    sample = add_sample(name)
+                except FileNotFoundError:
+                    # The PC script references a voice absent from its own packs.
+                    if (race, step, name) != (5, 7, 'sound/pc2/assassin/dualhand_sword/combo7.wav'):
+                        raise
+                    missing_samples.append(dict(animation=f'{race}/{clip}', time=time, file=name))
+                    continue
+                cue.append((time, sample))
 
     for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
         for job, family, scripts in BUFF_SCRIPTS:
@@ -172,7 +189,7 @@ def package_game_audio(archive):
     # Only the ungraded impact MSE has a corresponding PC sound script.
     dispel_impact = CLIENT / 'assets/sound_m/sound/pc/sura/effect/pabeopsul_blow.mss'
     cues['2/pabeopsul_blow'] = [(time, add_sample(name)) for time, name in sound_cues(dispel_impact)]
-    manifest = {'animations': cues, 'files': {}}
+    manifest = {'animations': cues, 'files': {}, 'missing_samples': missing_samples}
     for key, catalog, base in (
         ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),
         ('skill_arrivals', OFFENSIVE_ARRIVAL_FILES, ARRIVAL_SOUND_BASE),
