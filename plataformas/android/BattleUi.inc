@@ -126,7 +126,7 @@
         const auto& map=terrainScene.Center();
         const double reach=m2::input::FreeSwordReach(BattleStyle());
         for(const auto& [vid,actor]:game.Actors()){
-            if(actor.dead||!m2::net::IsCombatTargetType(actor.type))continue;
+            if(!m2::net::IsBasicAttackEnemy(actor))continue;
             const auto pose=game.SampleActor(actor);
             if(std::hypot(double(pose.x-map.baseX-localPosition.x),double(pose.y-map.baseY-localPosition.y))<=reach)return true;
         }
@@ -210,7 +210,7 @@
         if(std::hypot(axis[0],axis[1])<=.0001f){
             if(!combatAimAssist)return 0;
             const auto* target=SelectedActor();
-            if(!target||target->dead||!m2::net::IsCombatTargetType(target->type))return 0;
+            if(!target||!m2::net::IsBasicAttackEnemy(*target))return 0;
             const auto pose=game.SampleActor(*target);
             const auto& map=terrainScene.Center();
             const float x=pose.x-map.baseX,y=pose.y-map.baseY;
@@ -244,7 +244,7 @@
         const float dx=to.x-localPosition.x,dy=to.y-localPosition.y;
         constexpr float contactRadius=80;
         for(const auto& [vid,actor]:game.Actors()){
-            if(actor.dead||!m2::net::IsCombatTargetType(actor.type))continue;
+            if(!m2::net::IsBasicAttackEnemy(actor))continue;
             const auto pose=game.SampleActor(actor);
             const float x=pose.x-map.baseX-localPosition.x,y=pose.y-map.baseY-localPosition.y;
             if(x*dx+y*dy>0&&std::hypot(x-dx,y-dy)<contactRadius)return false;

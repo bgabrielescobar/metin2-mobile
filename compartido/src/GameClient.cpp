@@ -444,7 +444,7 @@ struct GameClient::Impl {
             !inventory.action.pending&&!ground.pending&&!revival.pending;
     }
     const GameActor* SelectedCombatTarget(std::uint32_t vid)const{
-        if(!vid||vid==world.vid||vid!=target.requestedVid||vid!=target.vid||!target.hpKnown)return nullptr;
+        if(!vid||vid==world.vid||vid!=target.requestedVid||vid!=target.vid)return nullptr;
         const auto found=actors.find(vid);
         return found!=actors.end()&&IsAttackableMeleeTarget(found->second,target)?&found->second:nullptr;
     }
@@ -527,7 +527,7 @@ struct GameClient::Impl {
         double closest=limitSquared;
         const auto* preferred=SelectedCombatTarget(preferredVid);
         for(const auto& [vid,actor]:actors){
-            if(OwnActor(vid)||actor.dead||!IsCombatTargetType(actor.type))continue;
+            if(OwnActor(vid)||!IsBasicAttackEnemy(actor))continue;
             const auto pose=GameClient::SampleActorAt(actor,sampleTime);
             const double dx=double(pose.x)-x,dy=double(pose.y)-y;
             const double distance=dx*dx+dy*dy,forward=dx*fx+dy*fy;
@@ -585,10 +585,10 @@ struct GameClient::Impl {
         const auto remote=actors.find(hit.victimVid);
         if(!received&&remote==actors.end()){++combat.unknownDamagePackets;return;}
         if(received)++combat.ownDamagePackets;
-        else if(hit.victimVid==target.requestedVid&&IsCombatTargetType(remote->second.type))++combat.targetDamagePackets;
+        else if(hit.victimVid==target.requestedVid&&IsBasicAttackEnemy(remote->second))++combat.targetDamagePackets;
         const bool avoided=(hit.flags&AvoidedDamageFlags)!=0;
         const bool landed=hit.amount>0&&!avoided;
-        if(!received&&IsCombatTargetType(remote->second.type)&&!remote->second.dead&&landed){
+        if(!received&&IsBasicAttackEnemy(remote->second)&&landed){
             ++remote->second.hitSerial;remote->second.hitStartedMs=MonotonicMs();++actorStats.hits;
         }
         combat.lastDamage=hit;++combat.revision;

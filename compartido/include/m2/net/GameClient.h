@@ -214,15 +214,18 @@ inline bool IsSelectableActor(const GameActor& actor){
 }
 // GC_TARGET is rounded: 0% is not GC_DEAD. A server-stunned monster can
 // still receive the finishing hit, as in the original PC client.
-inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& target){
-    return actor.vid&&IsCombatTargetType(actor.type)&&!actor.dead&&target.requestedVid==actor.vid&&
-        target.vid==actor.vid&&target.hpKnown;
-}
 inline bool IsDispelPlayerTarget(const GameActor& actor){
     return actor.vid&&!actor.dead&&actor.pvpFightWithLocal&&IsPlayerActor(actor);
 }
+inline bool IsBasicAttackEnemy(const GameActor& actor){
+    return actor.vid&&!actor.dead&&(IsCombatTargetType(actor.type)||IsDispelPlayerTarget(actor));
+}
+inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& target){
+    return IsBasicAttackEnemy(actor)&&target.requestedVid==actor.vid&&target.vid==actor.vid&&
+        (IsCombatTargetType(actor.type)?target.hpKnown:actor.pvpFightWithLocal);
+}
 inline bool IsAttackableOffensiveTarget(unsigned skill,const GameActor& actor,const GameTarget& target){
-    return IsAttackableMeleeTarget(actor,target)||
+    return (IsCombatTargetType(actor.type)&&IsAttackableMeleeTarget(actor,target))||
         (skill==DispelSkillId&&IsDispelPlayerTarget(actor)&&actor.vid==target.requestedVid&&actor.vid==target.vid);
 }
 
