@@ -51,11 +51,13 @@
         return true;
     }
 
-    void UpdateFingerStrikeContact(){
+    std::optional<FingerStrikeVisual> localAmbushContact;
+    std::map<std::uint32_t,FingerStrikeDefender> ambushDefenders;
+    void UpdateSkillSphereContact(const FingerStrikeVisual& cast,const m2::net::SkillContactPoint& offset,
+                                  std::map<std::uint32_t,FingerStrikeDefender>& previousDefenders){
         using namespace m2::net;
-        if(!localFingerStrike||game.OffensiveSkill().windowClosed)return;
-        const auto& cast=*localFingerStrike;
-        const auto impact=SkillSphereCenter({double(cast.x),double(cast.y),cast.z},cast.heading,FingerStrikeCenter);
+        if(game.OffensiveSkill().windowClosed)return;
+        const auto impact=SkillSphereCenter({double(cast.x),double(cast.y),cast.z},cast.heading,offset);
         const auto& cell=terrainScene.Center();
         const auto now=GameClient::ActorTimeMs();
         std::map<std::uint32_t,FingerStrikeDefender> defenders;
@@ -72,8 +74,8 @@
                 sphere=&found->second;
             }
             const auto sampled=GameClient::SampleActorAt(actor,now);
-            const auto previous=fingerStrikeDefenders.find(vid);
-            const bool hasPrevious=previous!=fingerStrikeDefenders.end()&&previous->second.generation==actor.generation;
+            const auto previous=previousDefenders.find(vid);
+            const bool hasPrevious=previous!=previousDefenders.end()&&previous->second.generation==actor.generation;
             // A distant actor with no last sample cannot contribute a sweep this tick.
             const auto distance=std::hypot(sampled.x-impact[0],sampled.y-impact[1]);
             if(!hasPrevious&&distance>=1000.)continue;
@@ -84,8 +86,20 @@
             if(FingerStrikeTouches(impact,from,center,sphere->radius))contacts.push_back(vid);
             defenders.emplace(vid,FingerStrikeDefender{actor.generation,center});
         }
-        fingerStrikeDefenders.swap(defenders);
+        previousDefenders.swap(defenders);
         if(!contacts.empty()&&game.PulseOffensiveSkill(contacts))WorldReport();
+    }
+
+    void UpdateFingerStrikeContact(){
+        if(localFingerStrike)UpdateSkillSphereContact(*localFingerStrike,m2::net::FingerStrikeCenter,fingerStrikeDefenders);
+    }
+    void BeginAmbushContact(){
+        ambushDefenders.clear();
+        localAmbushContact=FingerStrikeVisual{game.Skills().levels[m2::net::AmbushSkillId].master,
+            m2::net::GameClient::ActorTimeMs(),0,GlobalX(),GlobalY(),localHeight,heading};
+    }
+    void UpdateAmbushContact(){
+        if(localAmbushContact)UpdateSkillSphereContact(*localAmbushContact,m2::net::AmbushCenter(localAmbushContact->grade),ambushDefenders);
     }
 
     bool LoadFingerStrikeEffects(){
@@ -110,6 +124,7 @@
         return fingerStrikeEffects.Load(images,fingerStrikeError);
     }
     void ResetFingerStrikeEffects(){
+        localAmbushContact.reset();ambushDefenders.clear();
         localFingerStrike.reset();
         fingerStrikeDefenders.clear();
         remoteFingerStrikes.clear();

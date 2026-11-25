@@ -56,6 +56,9 @@ inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkill
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
 inline constexpr unsigned DispelSkillId=66;
+inline constexpr unsigned AmbushMaxVictims=6;
+inline constexpr double AmbushImpact=.428224,AmbushHitWindow=.200000,AmbushDuration=1.333333;
+inline double OffensiveApproachDistance(double targetRange){return std::clamp(targetRange-15.,1.,175.);}
 inline constexpr double DispelRelease=1.189744,DispelDuration=2.;
 inline constexpr double DragonSwirlDuration=1.333333;
 inline constexpr std::array<double,SkillMotionGrades> DragonSwirlImpact{.506083,.519059,.541768,.541768};
@@ -71,6 +74,7 @@ inline constexpr std::array<double,SkillMotionGrades> FingerStrikeImpact{
 using SkillContactPoint = std::array<double,3>;
 inline constexpr SkillContactPoint FingerStrikeCenter{0.,-90.,120.};
 inline constexpr double FingerStrikeRadius=130.;
+inline constexpr SkillContactPoint AmbushCenter(unsigned grade){return {0.,grade? -50.:-90.,100.};}
 
 inline SkillContactPoint SkillSphereCenter(const SkillContactPoint& origin,float heading,const SkillContactPoint& offset){
     const double radians=heading*3.141592653589793/180.;
@@ -105,8 +109,8 @@ inline constexpr std::array<OffensiveRule,16> OffensiveRules{{
      {{{StompImpact,.3,0,0}}},25000,OffensiveDelivery::SelfArea},
     {SwordShotSkillId,20,2,1,40,120,1400,"Golpe de espada","geompung",1.4,0,1200,
      {{{SwordShotRelease,.25,0,0}}},20000,OffensiveDelivery::Projectile},
-    {AmbushSkillId,1,1,1,40,160,900,"Emboscada",nullptr,.9,0,170,
-     {{{.32,.52,0,0}}},15000,OffensiveDelivery::SelectedHit,1},
+    {AmbushSkillId,1,1,AmbushMaxVictims,40,160,1334,"Emboscada",nullptr,AmbushDuration,0,170,
+     {{{AmbushImpact,AmbushHitWindow,0,0}}},15000,OffensiveDelivery::SelectedHit,1},
     {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,
      {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,170,

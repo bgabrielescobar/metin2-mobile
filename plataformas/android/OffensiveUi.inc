@@ -558,16 +558,16 @@
     void CancelOffensiveApproach(){if(offensiveEnemy){offensiveEnemy=0;pendingOffensiveSkill=0;StopMovement();}}
     enum class EnemyRoute { Waiting, Started, Unreachable };
     EnemyRoute FollowEnemyRoute(const m2::net::GameActorPose& pose,std::chrono::steady_clock::time_point now,
-                                std::chrono::steady_clock::time_point& nextRoute){
+                                std::chrono::steady_clock::time_point& nextRoute,float stopDistance){
         const auto& center=terrainScene.Center();
         constexpr float routeRefreshDistance=275.f;
         const auto drift=std::hypot(pose.x-center.baseX-lastTarget.x,pose.y-center.baseY-lastTarget.y);
         if(now<nextRoute||(moving&&drift<=routeRefreshDistance))return EnemyRoute::Waiting;
         nextRoute=now+std::chrono::milliseconds(400);
-        if(RouteNearEnemy(pose))return EnemyRoute::Started;
+        if(RouteNearEnemy(pose,false,stopDistance))return EnemyRoute::Started;
         return moving?EnemyRoute::Waiting:EnemyRoute::Unreachable;
     }
-    bool RouteNearEnemy(const m2::net::GameActorPose& pose,bool markGroundDestination=false){
+    bool RouteNearEnemy(const m2::net::GameActorPose& pose,bool markGroundDestination=false,float stopDistance=175.f){
         const auto& center=terrainScene.Center();
         const m2::world::TerrainPoint target{pose.x-center.baseX,pose.y-center.baseY};
         const auto angle=std::atan2(localPosition.y-target.y,localPosition.x-target.x);
@@ -575,7 +575,7 @@
         if(markGroundDestination&&!WorldHeight(target.x,target.y,targetHeight))return false;
         for(unsigned i=0;i<8;++i){
             const auto a=angle+float(i)*.785398163f;
-            const m2::world::TerrainPoint destination{target.x+175*std::cos(a),target.y+175*std::sin(a)};
+            const m2::world::TerrainPoint destination{target.x+stopDistance*std::cos(a),target.y+stopDistance*std::sin(a)};
             if(markGroundDestination){
                 float ground=0;
                 if(!WorldHeight(destination.x,destination.y,ground)||
@@ -601,6 +601,7 @@
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
+            if(rule.id==m2::net::AmbushSkillId)BeginAmbushContact();
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
             if(rule.id==m2::net::DragonSwirlSkillId)BeginDragonSwirl();
             if(rule.id==m2::net::DispelSkillId){
@@ -715,7 +716,8 @@
                 }else movementMessage="El enemigo se ha movido o no puedes lanzar todavía";
                 WorldReport();Report();
             }else{
-                const auto route=FollowEnemyRoute(pose,now,nextOffensiveRoute);
+                const auto route=FollowEnemyRoute(pose,now,nextOffensiveRoute,float(m2::net::OffensiveApproachDistance(
+                    m2::net::OffensiveTargetRange(game.World(),*rule,actor->race))));
                 if(route==EnemyRoute::Unreachable){
                     CancelOffensiveApproach();movementMessage="No hay camino hasta el enemigo";WorldReport();return;
                 }
@@ -728,6 +730,7 @@
             const auto* rule=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
             if(!rule||!OffensivePresentationReady(*rule)){game.CancelOffensiveSkill();return;}
             if(rule->id==m2::net::FingerStrikeSkillId){UpdateFingerStrikeContact();return;}
+            if(rule->id==m2::net::AmbushSkillId){UpdateAmbushContact();return;}
             if(rule->delivery==m2::net::OffensiveDelivery::SelfArea){UpdateStompSounds();return;}
             if(rule->delivery!=m2::net::OffensiveDelivery::TypedHit)return;
             std::vector<std::uint32_t> visible;

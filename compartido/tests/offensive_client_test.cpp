@@ -319,6 +319,8 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
         const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
             client.Poll();
+            if(attack.id==AmbushSkillId&&!attack.interrupt&&n==6&&client.OffensiveSkill().manaObserved)
+                client.PulseOffensiveSkill({5002});
             if(attack.id==FingerStrikeSkillId&&!attack.interrupt&&n==6&&client.OffensiveSkill().manaObserved){
                 Check(!client.PulseOffensiveSkill({}),"No Finger Strike packet without contact");
                 if(duel){
@@ -679,14 +681,66 @@ void ExerciseSkillRange(unsigned id,Scenario scenario){
     if(rule&&rule->delivery==OffensiveDelivery::Projectile)
         Check(client.OffensiveSkill().shotsSent==unsigned(!lost)&&client.OffensiveSkill().positiveDamageEvents==unsigned(!lost),
               "Projectile release rechecks the current range bonus and damage comes only from the server");
-    if(id==FingerStrikeSkillId)
+    if(id==FingerStrikeSkillId||id==AmbushSkillId)
         Check(!client.OffensiveSkill().hitsQueued,"An extended selection range does not enlarge melee impact spheres");
     Check(client.SkillCooldownMs(id)>0,"Losing range or missing contact preserves the skill cooldown");
     actorPermit.store(7);stage(8);
     Check(client.World().points[34]==0&&(!ally||!client.CanSupportTarget(id,5002)),"Removing the server bonus restores the normal support range");
     actorPermit.store(8);client.Cancel();server.Join();
 }
+void ExerciseAmbushContact(unsigned grade,Scenario scenario){
+    const bool duel=scenario==Scenario::AmbushContactDuel,expired=scenario==Scenario::AmbushContactExpired;
+    actorPermit.store(0);
+    Server server([=](Socket s){Protocol(s,scenario,false,0,nullptr,grade);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Ambush contact login");
+    Wait(client);Check(client.SelectCharacter(0),"Ambush contact selects");Wait(client);
+    Check(client.EnterWorld(),"Ambush contact enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Ambush contact stage");
+    };
+    stage(1);Check(client.SendTarget(5002),"Select Ambush primary");actorPermit.store(1);stage(2);
+    Check(client.BeginOffensiveSkill(AmbushSkillId,5002,90),"Begin original Ambush motion");
+    const auto started=std::chrono::steady_clock::now();actorPermit.store(2);stage(3);
+    Check(client.OffensiveSkill().manaObserved&&!client.PulseOffensiveSkill({5002}),"Contact cannot precede PC's Ambush event");
+    const auto waitUntil=[&](double seconds){
+        while(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<seconds){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+    };
+    waitUntil(expired?AmbushImpact+AmbushHitWindow+.04:AmbushImpact+.01);
+    Check(!client.OffensiveSkill().hitsQueued,"SP and elapsed time alone cannot invent an Ambush hit");
+    const std::vector<std::uint32_t> contacts{5011,5010,5002,5002,5003,5004,5005,5006,5007,5008,5009};
+    if(expired){
+        Check(!client.PulseOffensiveSkill(contacts)&&client.OffensiveSkill().windowClosed&&client.SkillCooldownMs(AmbushSkillId),
+              "Missing the original contact window sends no late hit and preserves cooldown");
+    }else{
+        Check(!client.PulseOffensiveSkill({})&&client.PulseOffensiveSkill(contacts),"Only explicit collision contacts can send Ambush impacts");
+        Check(client.OffensiveSkill().hitsQueued==(duel?1u:AmbushMaxVictims)&&!client.PulseOffensiveSkill(contacts),
+              "Ambush deduplicates contacts, rejects dead and neutral actors, caps six PvE victims and snipes only its selected player");
+    }
+    actorPermit.store(3);stage(4);
+    Check(client.OffensiveSkill().positiveDamageEvents==unsigned(!expired)&&client.SkillCastMs()>0,
+          "Ambush damage is received from the server and the original animation recovery remains");
+    waitUntil(1.36);Check(!client.SkillCastMs()&&client.SkillCooldownMs(AmbushSkillId),"Recovery ends after the original 1.333333-second clip while cooldown remains");
+    actorPermit.store(4);client.Cancel();server.Join();
+}
 void OffensiveMotionContracts(){
+    Check(OffensiveApproachDistance(170)==155&&OffensiveApproachDistance(70)==55&&
+          OffensiveApproachDistance(370)==175&&OffensiveApproachDistance(1800)==175,
+          "Automatic skill routes stop inside the current range, including melee skills and range penalties");
+    const auto* ambushContact=OffensiveSkillRule(AmbushSkillId);
+    Check(ambushContact->recoveryMs==1334&&ambushContact->duration==AmbushDuration&&
+          ambushContact->FirstImpact()==AmbushImpact&&ambushContact->LastImpactEnd()==AmbushImpact+AmbushHitWindow,
+          "Ambush uses PC motion duration and stationary sphere event");
+    for(unsigned grade=0;grade<4;++grade){
+        const auto center=SkillSphereCenter({100,200,20},90,AmbushCenter(grade));
+        Check(std::abs(center[0]-(grade?150:190))<.001&&std::abs(center[1]-200)<.001&&center[2]==120,
+              "Ambush sphere follows the original grade-specific forward offset and height");
+        Check(FingerStrikeTouches(center,center,center,70)&&
+              !FingerStrikeTouches(center,{center[0],center[1],center[2]+201},{center[0],center[1],center[2]+201},70),
+              "Ambush shares original 130-radius sphere collision without hitting through height separation");
+    }
     GameWorld rangeWorld;
     rangeWorld.points[SkillRangeBonusPoint]=2;
     Check(SkillTargetRange(rangeWorld,800)==1000&&OffensiveTargetRange(rangeWorld,*OffensiveSkillRule(DarkStrikeSkillId),2493)==1900&&
@@ -751,6 +805,11 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    for(unsigned grade=0;grade<4;++grade){
+        ExerciseAmbushContact(grade,Scenario::AmbushContact);
+        ExerciseAmbushContact(grade,Scenario::AmbushContactDuel);
+    }
+    ExerciseAmbushContact(3,Scenario::AmbushContactExpired);
     for(const auto& skill:OffensiveRules)
         if(skill.delivery!=OffensiveDelivery::SelfArea)ExerciseSkillRange(skill.id,Scenario::SkillRange);
     for(const auto& skill:SelfSkillRules)

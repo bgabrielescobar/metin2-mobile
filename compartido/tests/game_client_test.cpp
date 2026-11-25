@@ -133,7 +133,7 @@ Bytes RosterBytes(unsigned slots,bool empty){
 enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,WrongEndpoint,Malformed,Truncated,BadName,Duplicate,OutOfOrder,Disconnect,
     World,Movement,MovementCancel,MainLength,MainOrder,MainTruncated,WorldUnknown,QuestLength,QuestFlags,QuestTruncated,ManageCreate,ManageCreateRejected,ManageDelete,ManageDeleteRejected,
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
-    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,SkillCooldownReset,SkillRange,SkillRangeHuge,SkillRangeLost,SkillRangeAlly,
+    DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,SkillCooldownReset,SkillRange,SkillRangeHuge,SkillRangeLost,SkillRangeAlly,AmbushContact,AmbushContactDuel,AmbushContactExpired,
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
@@ -1568,13 +1568,42 @@ void SkillRangeProtocol(Socket s,ServerCipher& c,Scenario scenario,unsigned id){
         auto shot=Frame(0x0403,5);shot[4]=id;Check(EncryptedReceive(s,c,5)==shot,"Bonus range launches the original skill projectile");
         auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);EncryptedSend(s,c,damage);
     }
-    if(id==AmbushSkillId){
-        auto hit=Frame(0x0401,11);hit[4]=id;Put32(hit,5,5002);
-        Check(EncryptedReceive(s,c,11)==hit,"Extended Ambush preserves its original typed hit");
-    }
     if(lost)std::this_thread::sleep_for(std::chrono::milliseconds(2100));
     ActorBarrier(s,c,7);
     SkillPoint(s,c,34,0);ActorBarrier(s,c,8);AwaitClose(s);
+}
+void AmbushContactProtocol(Socket s,ServerCipher& c,Scenario scenario,unsigned grade){
+    const bool duel=scenario==Scenario::AmbushContactDuel,expired=scenario==Scenario::AmbushContactExpired;
+    for(unsigned vid=5002;vid<=5011;++vid){
+        const bool player=vid==5010||(duel&&(vid==5002||vid==5003));
+        auto actor=AddActorBytes(vid,player?4:101,player?6:0);
+        Put32(actor,12,469430);Put32(actor,16,964200);Put32(actor,30,0);Put32(actor,34,0);
+        EncryptedSend(s,c,actor);
+        if(player){auto extra=AdditionalBytes(vid,"AmbushRival",50);Put32(extra,93,0);EncryptedSend(s,c,extra);}
+    }
+    EncryptedSend(s,c,ActorIdBytes(0x0217,5011));
+    EncryptedSend(s,c,InventorySet(274,1000));
+    const unsigned level=grade==0?1:grade==1?20:grade==2?30:40;
+    auto skills=SkillLevels(10,AmbushSkillId,level);skills[4+10*AmbushSkillId]=grade;
+    EncryptedSend(s,c,skills);SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);
+    if(duel){for(const auto vid:{5002u,5003u}){auto pvp=Frame(0x0414,13);Put32(pvp,4,vid);Put32(pvp,8,9001);pvp[12]=2;EncryptedSend(s,c,pvp);}}
+    ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,duel?0:80));ActorBarrier(s,c,2);
+    const auto motion=EncryptedReceive(s,c,19);
+    Check(motion[4]==(0x80|(1+grade*25))&&motion[6]==18,"Ambush retains the PC motion index and grade");
+    auto use=Frame(0x0402,12);Put32(use,4,AmbushSkillId);Put32(use,8,5002);
+    Check(EncryptedReceive(s,c,12)==use,"Ambush use preserves the primary target");
+    const auto started=std::chrono::steady_clock::now();
+    SkillPoint(s,c,7,1000-OffensiveMana(*OffensiveSkillRule(AmbushSkillId),level));ActorBarrier(s,c,3);
+    if(expired){ActorBarrier(s,c,4);AwaitClose(s);return;}
+    for(unsigned i=0;i<(duel?1u:AmbushMaxVictims);++i){
+        auto hit=Frame(0x0401,11);hit[4]=AmbushSkillId;Put32(hit,5,5002+i);
+        Check(EncryptedReceive(s,c,11)==hit,"Ambush contacts send one typed hit per permitted victim");
+        const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+        Check(seconds>=AmbushImpact-.05&&seconds<=AmbushImpact+AmbushHitWindow+.1,"Ambush packets stay inside the original PC contact event");
+    }
+    auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);EncryptedSend(s,c,damage);
+    ActorBarrier(s,c,4);AwaitClose(s);
 }
 void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uint16_t transferPort=0,const SupportRoutingCase* supportRouting=nullptr,unsigned cooldownSkill=0){
     auto select=EncryptedReceive(socket,cipher,5);Check(select==Bytes({3,2,5,0,0}),"CHARACTER_SELECT frame and slot");
@@ -1607,6 +1636,9 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         const auto* self=SelfSkill(cooldownSkill);const auto* attack=OffensiveSkillRule(cooldownSkill);
         Check(self||attack,"Cooldown reset fixture skill");
         Put16(main,8,(self?self->job:attack->job)+(cooldownSkill%2?4:0));main[117]=self?self->group:attack->group;
+    }
+    if(scenario==Scenario::AmbushContact||scenario==Scenario::AmbushContactDuel||scenario==Scenario::AmbushContactExpired){
+        Put16(main,8,cooldownSkill%2?5:1);main[117]=1;
     }
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
@@ -1703,6 +1735,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(heal){ShamanHealProtocol(socket,cipher,scenario==Scenario::ShamanHealFull);return;}
     if(scenario==Scenario::SupportRouting){SupportRoutingProtocol(socket,cipher,*supportRouting);return;}
     if(scenario==Scenario::SkillCooldownReset){SkillCooldownResetProtocol(socket,cipher,cooldownSkill);return;}
+    if(scenario==Scenario::AmbushContact||scenario==Scenario::AmbushContactDuel||scenario==Scenario::AmbushContactExpired){AmbushContactProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(scenario==Scenario::SkillRange||scenario==Scenario::SkillRangeHuge||scenario==Scenario::SkillRangeLost||scenario==Scenario::SkillRangeAlly){SkillRangeProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
     if(scenario==Scenario::NinjaBow){NinjaBowProtocol(socket,cipher);return;}

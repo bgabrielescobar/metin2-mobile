@@ -3,12 +3,12 @@
     std::array<Clock::time_point,OffensiveRules.size()> offensiveCooldowns{};
     unsigned offensiveGrade=0;
     int offensiveMana=0;unsigned offensiveWeapon=0,offensiveAreaCooldown=0;
-    bool offensiveAreaReleased=false;
+    bool offensiveAreaReleased=false,offensivePlayerTarget=false;
     std::uint32_t offensiveTarget=0,offensiveTargetGeneration=0;
     double offensiveHeading=0;
     std::set<std::uint32_t> offensiveVictims;
     struct OffensiveFrame {std::size_t end;unsigned kind;};std::vector<OffensiveFrame> offensiveFrames;
-    void ResetOffensive(){offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
+    void ResetOffensive(){offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=offensivePlayerTarget=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
     void CancelOffensive(){if(offensive.active){offensive.active=false;offensive.windowClosed=true;++offensive.cancellations;++offensive.revision;}}
     Clock::time_point& OffensiveCooldown(const OffensiveRule& rule){return offensiveCooldowns[&rule-OffensiveRules.data()];}
     const Clock::time_point& OffensiveCooldown(const OffensiveRule& rule)const{return offensiveCooldowns[&rule-OffensiveRules.data()];}
@@ -108,6 +108,7 @@
         offensiveAreaReleased=selfArea&&!deferredArea;offensiveAreaCooldown=deferredArea?cooldown:0;
         if(offensiveAreaReleased)offensive.windowClosed=true;
         offensiveWeapon=weapon?weapon->vnum:0;offensiveTarget=victim;offensiveTargetGeneration=selfArea?0:actors.at(victim).generation;offensiveMana=world.points[7];
+        offensivePlayerTarget=!selfArea&&actors.at(victim).type==6;
         ++offensive.revision;return true;
     }
     void CheckOffensive(){
@@ -127,9 +128,6 @@
             if(rule->delivery==OffensiveDelivery::SelfArea&&world.points[7]>=int(OffensiveMana(*rule,skills.levels[rule->id].level))&&
                QueueOffensiveUse(*rule,0,offensiveAreaCooldown)){
                 offensiveMana=world.points[7];offensiveAreaReleased=true;offensive.windowClosed=true;++offensive.revision;
-            }else if(rule->delivery==OffensiveDelivery::SelectedHit&&rule->id!=FingerStrikeSkillId&&offensive.manaObserved&&
-                     OffensiveVictimInRange(*rule)&&QueueOffensiveHit(offensiveTarget)){
-                offensive.windowClosed=true;++offensive.revision;
             }else if(rule->delivery==OffensiveDelivery::Projectile&&offensive.manaObserved&&QueueOffensiveShot(*rule)){
                 offensive.windowClosed=true;++offensive.revision;
             }
@@ -141,7 +139,7 @@
         CheckOffensive();if(!offensive.active||offensive.windowClosed||!offensive.manaObserved||visibleEnemies.size()>GameClient::MaxActors)return false;
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
         const auto* rule=OffensiveSkillRule(offensive.id);
-        if(rule->id==FingerStrikeSkillId){
+        if(rule->id==FingerStrikeSkillId||rule->id==AmbushSkillId){
             if(seconds<OffensiveFirstImpact(*rule,offensiveGrade))return false;
             bool queued=false;
             for(const auto vid:visibleEnemies){
@@ -150,6 +148,9 @@
                 const auto found=actors.find(vid);
                 if(found==actors.end()||!IsBasicAttackEnemy(found->second)||
                    (vid==offensiveTarget&&found->second.generation!=offensiveTargetGeneration))continue;
+                // Original amseup AttackType=SNIPE restricts a player-targeted
+                // cast to its captured fly target, including nearby monsters.
+                if(rule->id==AmbushSkillId&&offensivePlayerTarget&&vid!=offensiveTarget)continue;
                 if(!QueueOffensiveHit(vid))break;
                 queued=true;
             }
