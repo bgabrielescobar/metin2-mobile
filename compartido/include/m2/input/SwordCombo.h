@@ -43,11 +43,29 @@ inline constexpr std::array<SwordStrike,4> SuraSwordCombo{{
 }};
 inline constexpr auto SuraSwordComboFemale=[](){auto t=SuraSwordCombo;t[2].duration=1.0;return t;}();
 inline constexpr bool IsSuraSwordRace(unsigned race){return race==2||race==6;}
+// Assassin/assassin_w onehand_sword: seven registered PC motions, base combo 1..4.
+// combo_04 delivers its hit through MotionEventType 4 at .434359 seconds.
+inline constexpr std::array<SwordStrike,7> NinjaSwordMotions{{
+    {1.0,.224359,.215385,.592308,.969231},
+    {1.0,.232479,.229744,.508718,.834188},
+    {1.133333,.296410,.238291,.488205,.851453},
+    {1.266667,.434359,1.266667,1.266667,1.266667},
+    {1.1,.272993,.235523,.586131,.786861},
+    {1.333333,.295215,.259530,.862936,.707218},
+    {1.266667,.468451,1.266667,1.266667,1.266667}
+}};
+inline constexpr std::array<SwordStrike,4> NinjaSwordCombo{{
+    NinjaSwordMotions[0],NinjaSwordMotions[1],NinjaSwordMotions[2],NinjaSwordMotions[3]
+}};
+// The male GR2 clip is longer than its MSA MotionDuration, as in the PC asset.
+inline constexpr auto NinjaSwordComboMale=[](){auto t=NinjaSwordCombo;t[2].duration=1.166667;return t;}();
+inline constexpr bool IsNinjaSwordRace(unsigned race){return race==1||race==5;}
 inline constexpr bool SupportsSwordCombo(unsigned race,SwordStyle style){
-    return race==0||race==4||(IsSuraSwordRace(race)&&style==SwordStyle::OneHand);
+    return race==0||race==4||((IsSuraSwordRace(race)||IsNinjaSwordRace(race))&&style==SwordStyle::OneHand);
 }
 inline constexpr const std::array<SwordStrike,4>& SwordComboForRace(unsigned race,SwordStyle style=SwordStyle::OneHand){
     if(IsSuraSwordRace(race))return race==6?SuraSwordComboFemale:SuraSwordCombo;
+    if(IsNinjaSwordRace(race))return race==5?NinjaSwordComboMale:NinjaSwordCombo;
     if(style==SwordStyle::TwoHand)return WarriorTwoHandCombo;
     return race==4?WarriorSwordComboFemale:WarriorSwordCombo;
 }
@@ -55,6 +73,7 @@ inline constexpr const std::array<SwordStrike,4>& SwordComboForRace(unsigned rac
 // PC stores forward along negative Y. The second component here is forward distance.
 inline constexpr std::array<std::array<float,2>,4> SwordAdvance(SwordStyle style,unsigned race=0){
     if(IsSuraSwordRace(race))return {{{0,126.02f},{0,80.07f},{0,133.56f},{0,115.82f}}};
+    if(IsNinjaSwordRace(race))return {{{0,113.80f},{0,51.48f},{0,129.35f},{0,117.30f}}};
     if(style==SwordStyle::TwoHand)return {{{0,139.49f},{-12.75f,106.62f},{0,155.03f},{0,139.85f}}};
     return {{{0,131.76f},{0,85.25f},{0,143.01f},{-12.89f,105.52f}}};
 }

@@ -482,7 +482,8 @@ struct GameClient::Impl {
            !m2::input::SupportsSwordCombo(world.race,style))return false;
         const auto weapon=EquippedMeleeWeapon();
         if(style==m2::input::SwordStyle::TwoHand&&!weapon)return false;
-        if(m2::input::IsSuraSwordRace(world.race)&&(!weapon||world.mountVnum||world.appearanceRace!=world.race))return false;
+        if((m2::input::IsSuraSwordRace(world.race)||m2::input::IsNinjaSwordRace(world.race))&&
+           (!weapon||world.mountVnum||world.appearanceRace!=world.race))return false;
         const auto now=Clock::now();
         if(step==0){if(now<comboRecovery)return false;}
         else{

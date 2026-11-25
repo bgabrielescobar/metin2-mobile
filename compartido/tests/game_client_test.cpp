@@ -138,7 +138,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,NinjaSwordCombo,NinjaSwordComboMale,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -1626,6 +1626,8 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
         Put16(main,8,6);main[117]=2;
     }
     if(scenario==Scenario::SuraWeaponCombo)Put16(main,8,2);
+    if(scenario==Scenario::NinjaSwordCombo)Put16(main,8,1);
+    if(scenario==Scenario::NinjaSwordComboMale)Put16(main,8,5);
     if(scenario==Scenario::SuraDragonSwirl)Put16(main,8,2);
     if(scenario==Scenario::SuraMagicCombo){Put16(main,8,6);main[117]=2;}
     if(scenario==Scenario::SupportRouting){
@@ -1746,7 +1748,8 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::MentalStomp){MentalStompProtocol(socket,cipher);return;}
     if(scenario==Scenario::MentalSwordShot){MentalSwordShotProtocol(socket,cipher);return;}
     if(scenario==Scenario::Skills||scenario==Scenario::TwoHandSkills){SkillsProtocol(socket,cipher,scenario==Scenario::TwoHandSkills);return;}
-    const bool suraCombo=scenario==Scenario::SuraWeaponCombo||scenario==Scenario::SuraMagicCombo;
+    const bool suraCombo=scenario==Scenario::SuraWeaponCombo||scenario==Scenario::SuraMagicCombo||
+        scenario==Scenario::NinjaSwordCombo||scenario==Scenario::NinjaSwordComboMale;
     if(scenario==Scenario::Combo||scenario==Scenario::TwoHandCombo||suraCombo){
         ComboProtocol(socket,cipher,scenario==Scenario::TwoHandCombo,suraCombo);return;
     }

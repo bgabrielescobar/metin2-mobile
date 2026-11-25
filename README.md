@@ -1,3 +1,13 @@
+# Android 1.0.121 · Combo de espada del Ninja
+
+El Ninja femenino y masculino usan el combo básico de cuatro golpes de `onehand_sword` del cliente de PC: clips GR2, trayectorias de la mano, ventanas de encadenado e instantes de impacto de MSA y sonidos de MSS. Se conserva la duración distinta del tercer clip masculino. Emboscada también admite espada, como su restricción de armas en PC.
+
+Los siete clips registrados están disponibles para representar combos recibidos de otros jugadores. El control local usa la secuencia básica 1, 2, 3, 4. Los modelos cercanos con espada usan esos clips sin la estela provisional.
+
+Validación: 14 clips, 105 reconstrucciones con armaduras, pruebas de los cuatro impactos y mensajes cifrados para ambos Ninjas, y 424 pruebas de Python (9 omitidas). Falta comprobarlo visualmente en el Samsung. Este hito no completa las dagas, el arco, los combos avanzados del control local ni las colisiones exactas de PC; el barrido de impacto sigue usando el sistema compartido actual.
+
+[APK firmado 1.0.121](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.76 · Iconos de PC para el Sura
 
 Las cinco habilidades disponibles del Sura usan los iconos de PC y aparecen en el orden de su doctrina. [Hito 176](HITO-176.md).

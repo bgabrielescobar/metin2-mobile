@@ -58,6 +58,12 @@
             clips.emplace(name,std::move(clip));
         };
         const auto* classFolder=OriginalClassSkillFolder(job);
+        if(m2::input::IsNinjaSwordRace(race)){
+            for(unsigned step=0;step<m2::input::NinjaSwordMotions.size();++step){
+                const auto name=AttackClip(m2::input::SwordStyle::OneHand,step);
+                load(name.c_str(),"ninja-sword-battle",step<4?m2::input::SwordComboForRace(race)[step].duration:m2::input::NinjaSwordMotions[step].duration,false);
+            }
+        }
         if(m2::input::IsSuraSwordRace(race)){
             for(unsigned step=0;step<m2::input::SuraSwordMotions.size();++step){
                 const auto name=AttackClip(m2::input::SwordStyle::OneHand,step);

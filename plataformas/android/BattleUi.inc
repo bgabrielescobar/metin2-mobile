@@ -82,7 +82,12 @@
             return true;
         };
         if(modelRace<8)switch(modelRace%4){
-        case 1:return loadClass(NinjaSkillIcons);
+        case 1:{
+            for(unsigned step=0;step<m2::input::NinjaSwordMotions.size();++step)
+                if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::OneHand,step),"ninja-sword-battle",
+                    step<4?m2::input::SwordComboForRace(modelRace)[step].duration:m2::input::NinjaSwordMotions[step].duration))return false;
+            return loadClass(NinjaSkillIcons);
+        }
         case 2:{
             const auto& timings=m2::input::SwordComboForRace(modelRace);
             for(unsigned step=0;step<timings.size();++step)
@@ -165,18 +170,22 @@
     }
     bool IsSura()const{return m2::input::IsSuraSwordRace(modelRace);}
     bool IsShaman()const{return modelRace==3||modelRace==7;}
-    bool UsesTargetedBasicAttack()const{return IsNinja()||IsShaman();}
+    bool NinjaSwordEquipped()const{
+        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
+        return IsNinja()&&item&&item->vnum==weaponVnum&&weaponView.Ready()&&weaponHands==1&&battleSwords.count(weaponVnum);
+    }
+    bool UsesTargetedBasicAttack()const{return (IsNinja()&&!NinjaSwordEquipped())||IsShaman();}
     bool TargetedBasicWeaponEquipped()const{
-        if(!UsesTargetedBasicAttack()&&!IsSura())return false;
+        if(!IsNinja()&&!IsShaman()&&!IsSura())return false;
         const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
         if(!item||item->vnum!=weaponVnum||!weaponView.Ready())return false;
-        if(IsNinja())return weaponHands==3||NinjaBowSelected();
+        if(IsNinja())return weaponHands==3||NinjaBowSelected()||NinjaSwordEquipped();
         return weaponHands==1&&(IsShaman()?shamanWeapons.count(weaponVnum):battleSwords.count(weaponVnum));
     }
     bool BasicAttackWeaponEquipped()const{return WarriorSwordEquipped()||TargetedBasicWeaponEquipped();}
     bool BattleReady()const {
         if(!armorError.empty()||!battleError.empty())return false;
-        if(IsSura()?(!TargetedBasicWeaponEquipped()||game.World().mountVnum||game.World().appearanceRace!=modelRace):
+        if((IsSura()||IsNinja())?(!TargetedBasicWeaponEquipped()||(IsNinja()&&!NinjaSwordEquipped())||game.World().mountVnum||game.World().appearanceRace!=modelRace):
                      (!WarriorSwordEquipped()||!characterView.HasAnimation("dead")))return false;
         const auto style=BattleStyle();
         for(unsigned step=0;step<4;++step)if(!characterView.HasAnimation(AttackClip(style,step)))return false;
@@ -296,7 +305,7 @@
 
     LocalRenderPose LocalAttackRenderPose()const{
         LocalRenderPose pose{ActorPosition(),heading};
-        if(!targetedSlashStarted||moving)return pose;
+        if(NinjaSwordEquipped()||!targetedSlashStarted||moving)return pose;
         constexpr unsigned peakMs=76,durationMs=245;
         const auto age=std::uint32_t(frameActorTime-*targetedSlashStarted);
         if(age>=durationMs)return pose;
@@ -318,7 +327,7 @@
         };
         if(!TargetedBasicWeaponEquipped()){
             if(IsShaman())return tell("Equipa una campana o un abanico");
-            return tell("Equipa dagas o un arco");
+            return tell("Equipa una espada, dagas o un arco");
         }
         const bool bow=NinjaBowSelected();
         const auto& world=game.World();
@@ -382,7 +391,7 @@
         return true;
     }
     void DrawTargetedBasicSlash(d3dlite::Device& dev,const LocalRenderPose& pose)const{
-        if(!targetedSlashStarted||!characterView.Ready()||scale<=0)return;
+        if(NinjaSwordEquipped()||!targetedSlashStarted||!characterView.Ready()||scale<=0)return;
         constexpr unsigned durationMs=200;
         const auto age=std::uint32_t(frameActorTime-*targetedSlashStarted);
         if(age>=durationMs)return;
@@ -438,7 +447,7 @@
         CancelDarkAuraAim();
         if(UsesTargetedBasicAttack())return RequestTargetedBasicAttack();
         if(!BattleReady()){
-            movementMessage=IsSura()?"Equipa una espada de una mano":"Equipa una espada de una mano o un arma de dos manos del guerrero";
+            movementMessage=(IsSura()||IsNinja())?"Equipa una espada de una mano":"Equipa una espada de una mano o un arma de dos manos del guerrero";
             WorldReport();return false;
         }
         if(strike.Active()){
@@ -485,6 +494,8 @@
         }
         if(deathPose){deathPose=false;characterView.SetAnimation("idle",modelSeconds);}
         if(UsesTargetedBasicAttack()){
+            // A server equipment change can leave the sword combo without a sword.
+            if(strike.Active())CancelCombat();
             UpdateTargetedAttackHold(std::chrono::steady_clock::now());
             return;
         }

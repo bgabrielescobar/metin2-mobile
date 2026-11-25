@@ -29,6 +29,7 @@ from ground_assets import package_ground_items
 from skinned_assets import package_armors
 from terrain_materials import package_materials
 from combo_assets import package_battle, package_sura_battle
+from ninja_sword_assets import package_ninja_sword
 from dark_aura_assets import package_dark_aura
 from dragon_swirl_assets import package_dragon_swirl
 from fear_assets import package_fear
@@ -217,6 +218,7 @@ def package_apk(args, sdk, abis):
         terrain_materials=package_materials(archive)
         battle=package_battle(archive)
         battle['sura']=package_sura_battle(archive)
+        battle['ninja_sword']=package_ninja_sword(archive)
         skills=package_skills(archive)
         sura_skills=package_sura_skills(archive)
         ninja_shaman_skills=package_ninja_shaman_skills(archive)

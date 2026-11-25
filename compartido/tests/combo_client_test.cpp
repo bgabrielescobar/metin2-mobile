@@ -4,7 +4,7 @@
 void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     using m2::input::SwordStyle;
     actorPermit.store(0);
-    const auto scenario=race==2?Scenario::SuraWeaponCombo:race==6?Scenario::SuraMagicCombo:
+    const auto scenario=race==1?Scenario::NinjaSwordCombo:race==5?Scenario::NinjaSwordComboMale:race==2?Scenario::SuraWeaponCombo:race==6?Scenario::SuraMagicCombo:
         style==SwordStyle::TwoHand?Scenario::TwoHandCombo:Scenario::Combo;
     Server server([=](Socket s){Protocol(s,scenario);});GameClient client;
     Check(!client.BeginMeleeCombo(5002,0,90),"no combo before world");
@@ -13,8 +13,8 @@ void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     auto until=[&](const std::function<bool()>& done){auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);while(client.Connected()&&!done()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(done(),"combo fixture timed out");};
     until([&]{return client.PingsAnswered()>=11;});
     Check(client.World().race==race,"fixture uses the requested sword race");
-    if(m2::input::IsSuraSwordRace(race))
-        Check(!client.BeginMeleeCombo(0,0,90,style),"Sura requires an equipped sword");
+    if(m2::input::IsSuraSwordRace(race)||m2::input::IsNinjaSwordRace(race))
+        Check(!client.BeginMeleeCombo(0,0,90,style),"Ninja and Sura require an equipped sword");
     Check(client.SendTarget(5002),"combo requests target");actorPermit.store(1);
     until([&]{return client.PingsAnswered()>=12;});actorPermit.store(2);
     Check(!client.BeginMeleeCombo(5002,1,90)&&!client.BeginMeleeCombo(5002,4,90)&&!client.BeginMeleeCombo(5002,0,std::numeric_limits<float>::quiet_NaN()),"combo rejects skipped, unknown and invalid rotation");
@@ -96,7 +96,9 @@ int main(){try{
     ExerciseCombo(m2::input::SwordStyle::TwoHand);
     ExerciseCombo(m2::input::SwordStyle::OneHand,2);
     ExerciseCombo(m2::input::SwordStyle::OneHand,6);
+    ExerciseCombo(m2::input::SwordStyle::OneHand,1);
+    ExerciseCombo(m2::input::SwordStyle::OneHand,5);
     ExerciseFreeCombo(false);
     ExerciseFreeCombo(true);
-    std::cout<<"PASS Warrior and Sura sword combos: four encrypted motions, timed hits and recovery\n";return 0;
+    std::cout<<"PASS Warrior, Ninja and Sura sword combos: four encrypted motions, timed hits and recovery\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL combo: "<<e.what()<<'\n';return 1;}}

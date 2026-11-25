@@ -101,6 +101,12 @@ def package_game_audio(archive):
             clip = 'attack' if step == 1 else f'attack{step}'
             cues[f'{race}/{clip}'] = [(time, add_sample(name)) for time, name in sound_cues(base / f'combo_{step:02}.mss')]
 
+    for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin' / 'onehand_sword'
+        for step in range(1, 8):
+            clip = 'attack' if step == 1 else f'attack{step}'
+            cues[f'{race}/{clip}'] = [(time, add_sample(name)) for time, name in sound_cues(base / f'combo_{step:02}.mss')]
+
     for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
         for job, family, scripts in BUFF_SCRIPTS:
             base = CLIENT / 'assets' / pack / 'sound' / pc / family / 'skill'

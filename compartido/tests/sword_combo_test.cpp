@@ -27,5 +27,18 @@ int main(){try{using C=m2::input::SwordCombo;C c;
     Check(c.Tick(61.09,true,false)==C::Event::None&&c.Step()==1);
     Check(c.Tick(61.48,true,false)==C::Event::Finished);
     Check(m2::input::SwordComboForRace(4)[2].duration>m2::input::SwordComboForRace(0)[2].duration);
+    for(unsigned race:{1u,5u}){
+        Check(!c.Start(0,100,race,m2::input::SwordStyle::TwoHand));
+        Check(c.Start(0,100,race));now=100;
+        for(unsigned step=0;step<4;++step){
+            const auto& t=m2::input::SwordComboForRace(race)[step];
+            Check(c.Step()==step&&c.Tick(now+t.impact-.005,true,true)==C::Event::None);
+            Check(c.Tick(now+t.impact+.001,true,true)==C::Event::Impact);
+            Check(c.Tick(now+t.impact+.002,true,true)==C::Event::None);
+            if(step<3){now+=t.directInput+.001;Check(c.Tick(now,true,true)==C::Event::Next);}
+            else Check(c.Tick(now+t.duration+.001,true,true)==C::Event::Finished);
+        }
+    }
+    Check(m2::input::SwordComboForRace(5)[2].duration>m2::input::SwordComboForRace(1)[2].duration);
     std::cout<<"PASS sword combo: four original windows, one buffered input, four impacts, held repeat stops on release, stale/cancel/reset guards\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
