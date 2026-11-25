@@ -25,7 +25,11 @@ void ExerciseBuffs(bool twoHand){
     Check(weapon&&weapon->vnum==(twoHand?3000u:15u),"observed the expected equipped weapon from the server");
     Check(client.UseSelfSkill(4,90),"aura with actually received sword");actorPermit.store(9);stage(10);
     Check(client.Skills().confirmed==3&&client.World().points[7]==742&&client.Skills().usesSent==3&&client.Skills().motionsSent==3,"three original casts/effects, exact encrypted transport");actorPermit.store(10);stage(11);
-    Check(!client.UseSelfSkill(4,90)&&!client.UpgradeSelfSkill(4),"death blocks skills and training");actorPermit.store(11);until([&]{return !client.Connected();});
+    Check(!client.SkillCooldownMs(4)&&client.SkillCooldownMs(3)&&
+          client.SkillActiveMs(4)&&client.SkillActiveMs(19)&&client.World().points[7]==742,
+          "Resetting Aura by vnum leaves Berserk cooldown, active affects and mana unchanged");
+    actorPermit.store(11);stage(12);
+    Check(!client.UseSelfSkill(4,90)&&!client.UpgradeSelfSkill(4),"death blocks skills and training");actorPermit.store(12);until([&]{return !client.Connected();});
     Check(client.Code()=="PROTOCOL_ERROR"&&!client.Skills().ready&&!client.Skills().usesSent&&!client.SkillActiveMs(4),"invalid level fails closed and clears session effects");server.Join();
 }
 void ExerciseClassBuff(const ClassBuffCase& buff){
@@ -281,6 +285,56 @@ void ExerciseSupportRouting(){
         }
     }
 }
+void ExerciseCooldownReset(unsigned id){
+    const auto* self=SelfSkill(id);const auto* attack=OffensiveSkillRule(id);
+    actorPermit.store(0);
+    Server server([id](Socket s){Protocol(s,Scenario::SkillCooldownReset,false,0,nullptr,id);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Cooldown reset login");
+    Wait(client);Check(client.SelectCharacter(0),"Cooldown reset selects");Wait(client);
+    Check(client.EnterWorld(),"Cooldown reset enters");Wait(client);
+    unsigned stage=0;
+    const auto next=[&](){
+        actorPermit.store(stage++);
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+stage&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+stage)
+            throw std::runtime_error("Cooldown reset "+std::to_string(id)+" stage "+std::to_string(stage));
+    };
+    next();Check(client.SendTarget(5002),"Reset fixture selects a live target");next();
+    if(self)Check(id==DarkAuraSkillId?client.UseAimedSkill(id,469300,964600,960000,90):client.UseSelfSkill(id,90),
+                  "Reset fixture queues the original self or ground skill");
+    else Check(client.BeginOffensiveSkill(id,attack->delivery==OffensiveDelivery::SelfArea?0:5002,90),
+               "Reset fixture queues the original offensive skill");
+    next();
+    const bool cooldown=id!=EnchantedBladeSkillId;
+    Check(bool(client.SkillCooldownMs(id))==cooldown,"Original cast starts its own cooldown");
+    const int mana=client.World().points[7];
+    const bool effect=self&&!self->instant;
+    Check(bool(client.SkillEffect(id))==effect&&bool(client.SkillActiveMs(id))==effect,
+          "Persistent self effects come from the received affect packet");
+    const auto recoveryEnd=std::chrono::steady_clock::now()+std::chrono::milliseconds(client.SkillCastMs());
+    next();Check(bool(client.SkillCooldownMs(id))==cooldown,"Unknown skill IDs and menu slots cannot reset this skill's cooldown");
+    next();
+    Check(!client.SkillCooldownMs(id)&&client.World().points[7]==mana&&bool(client.SkillEffect(id))==effect&&
+          bool(client.SkillActiveMs(id))==effect,"A repeated vnum reset clears only cooldown, retaining mana and active effects");
+    if(std::chrono::steady_clock::now()+std::chrono::milliseconds(30)<recoveryEnd)
+        Check(client.SkillCastMs()>0,"Cooldown completion preserves the original animation recovery");
+    if(attack)Check(client.OffensiveSkill().castsSent==1&&!client.OffensiveSkill().hitsQueued&&!client.OffensiveSkill().shotsQueued,
+                    "A cooldown completion cannot invent SP, release a projectile or repeat an impact");
+    if(id==FireArrowSkillId||id==DarkStrikeSkillId||id==FlyingTalismanSkillId){
+        actorPermit.store(stage);
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(client.SkillCastMs()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        Check(!client.SkillCastMs()&&client.BeginOffensiveSkill(id,5002,90),"Server cooldown completion permits a new class cast after recovery");
+    }
+    next();
+    Check(bool(client.SkillCooldownMs(id))==(id==FireArrowSkillId||id==DarkStrikeSkillId||id==FlyingTalismanSkillId),
+          "Only a new cast restarts cooldown after a reset");
+    actorPermit.store(stage);client.Cancel();server.Join();
+}
 void ExerciseDarkSummon(){
     actorPermit.store(0);
     Server server([](Socket s){Protocol(s,Scenario::SuraDarkSummon);});
@@ -394,6 +448,8 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    for(const auto& skill:SelfSkillRules)ExerciseCooldownReset(skill.id);
+    for(const auto& skill:OffensiveRules)ExerciseCooldownReset(skill.id);
     ExerciseSupportRouting();
     ExerciseBuffs(false);
     ExerciseBuffs(true);

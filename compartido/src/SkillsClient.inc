@@ -133,9 +133,9 @@
             ++skills.revision;
         }else if(h==0x021d){if(p[4]>2){Fail("PROTOCOL_ERROR","Doctrina incompatible.");return false;}world.skillGroup=p[4];++skills.revision;
         }else if(h==0x021c){
-            // This GC contains a skill SLOT, not a skill vnum.
-            if(world.race!=0&&world.race!=4)return true;
-            const unsigned id=world.skillGroup==1?p[4]:world.skillGroup==2?unsigned(p[4])+15:0;
+            // PC RecvSkillCoolTimeEnd passes this skill vnum directly to
+            // EndSkillCoolTime, which resolves its registered slot internally.
+            const unsigned id=p[4];
             const auto i=SkillIndex(id);if(const auto* rule=OffensiveSkillRule(id)){OffensiveCooldown(*rule)={};++offensive.revision;}else if(i<skillCooldown.size()){skillCooldown[i]={};++skills.revision;}
         }else if(h==0x0a20||h==0x0a21){
             const unsigned id=Read32(p+4);

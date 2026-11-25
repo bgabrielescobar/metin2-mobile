@@ -39,7 +39,7 @@ void ExerciseSpin(bool twoHand){
     Check(client.OffensiveSkill().castsSent==1&&client.OffensiveSkill().motionsSent==1&&client.OffensiveSkill().hitsSent==12&&client.OffensiveSkill().positiveDamageEvents==1&&client.OffensiveSkill().lastDamageFlags==1&&client.Target().hpPercent==20&&!client.Combat().attacksSent,"typed skill hits distinct from real damage and basic attacks");
     client.CancelOffensiveSkill();Check(!client.OffensiveSkill().active&&client.SkillCastMs()>0&&client.SkillCooldownMs(2)>13000&&!client.PulseOffensiveSkill(targets)&&!client.BeginOffensiveSkill(2,5002,90),"cancel retains recovery/cooldown and suppresses future hits");
     until([&]{return !client.SkillCastMs();});actorPermit.store(6);stage(7);
-    Check(!client.SkillCooldownMs(2)&&client.BeginOffensiveSkill(2,5002,90),"original GC slot cooldown completion allows next cast");actorPermit.store(7);stage(8);
+    Check(!client.SkillCooldownMs(2)&&client.BeginOffensiveSkill(2,5002,90),"original GC skill-vnum cooldown completion allows next cast");actorPermit.store(7);stage(8);
     const auto late=std::chrono::steady_clock::now()+std::chrono::milliseconds(1250);until([&]{return std::chrono::steady_clock::now()>=late;});
     Check(!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().windowClosed&&client.OffensiveSkill().hitsQueued==12,"a missed event window cannot send late hits");actorPermit.store(8);stage(9);
     Check(client.Combat().dead&&!client.OffensiveSkill().active&&!client.PulseOffensiveSkill(targets)&&client.OffensiveSkill().hitsQueued==12,"death during windup cannot hit");
@@ -83,7 +83,7 @@ void ExerciseSpiritPulse(){
           client.OffensiveSkill().positiveDamageEvents==1&&client.Target().hpPercent==50&&
           client.SkillCooldownMs(PulseSkillId)>12000&&!client.SkillCooldownMs(SpinSkillId),"real hit result and independent cooldown");
     actorPermit.store(5);stage(6);
-    Check(!client.SkillCooldownMs(PulseSkillId),"mental slot one resets Pulso cooldown");
+    Check(!client.SkillCooldownMs(PulseSkillId),"Pulso skill vnum resets its own cooldown");
     actorPermit.store(6);client.Cancel();server.Join();
 }
 void ExerciseMentalStrike(){
@@ -300,7 +300,7 @@ void ExerciseMentalSwordShot(){
     Check(!client.Actors().at(6001).swordCast.active&&!client.Actors().at(6001).swordCast.aimed,
           "a recycled actor VID cannot reuse its old cast");
     until([&]{return !client.SkillCastMs();},"finish original cast animation");
-    Check(!client.SkillCooldownMs(SwordShotSkillId)&&client.BeginOffensiveSkill(SwordShotSkillId,5002,90),"reset the original fifth slot's cooldown");
+    Check(!client.SkillCooldownMs(SwordShotSkillId)&&client.BeginOffensiveSkill(SwordShotSkillId,5002,90),"reset Golpe de espada by its skill vnum");
     actorPermit.store(7);stage(8);actorPermit.store(8);
     Check(!client.Actors().at(6022).basicSwing.step,"a movement cancels remote combo presentation");
     until([&]{return !client.SkillCastMs();},"complete interrupted shot");
