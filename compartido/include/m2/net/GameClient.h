@@ -227,7 +227,7 @@ inline bool IsAttackableMeleeTarget(const GameActor& actor,const GameTarget& tar
 inline bool IsAttackableOffensiveTarget(unsigned skill,const GameActor& actor,const GameTarget& target){
     const auto* rule=OffensiveSkillRule(skill);
     return (IsCombatTargetType(actor.type)&&IsAttackableMeleeTarget(actor,target))||
-        (rule&&(rule->delivery==OffensiveDelivery::Projectile||rule->delivery==OffensiveDelivery::SelectedHit)&&IsDispelPlayerTarget(actor)&&
+        (rule&&IsDispelPlayerTarget(actor)&&
          actor.vid==target.requestedVid&&actor.vid==target.vid);
 }
 

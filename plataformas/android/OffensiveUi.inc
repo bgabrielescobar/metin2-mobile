@@ -675,9 +675,6 @@
         const auto* actor=SelectedActor();
         std::uint32_t id=actor&&m2::net::IsCombatTargetType(actor->type)&&!actor->dead?actor->vid:0;
         if(actor&&m2::net::IsPlayerActor(*actor)){
-            if(rule.delivery!=m2::net::OffensiveDelivery::Projectile&&rule.delivery!=m2::net::OffensiveDelivery::SelectedHit){
-                skillMessage=movementMessage="Esta habilidad aún está pendiente para duelos";WorldReport();Report();return false;
-            }
             if(!m2::net::IsDispelPlayerTarget(*actor)){
                 skillMessage=movementMessage="Necesitas un PvP activo con este jugador";WorldReport();Report();return false;
             }
@@ -733,7 +730,9 @@
             if(rule->delivery==m2::net::OffensiveDelivery::SelfArea){UpdateStompSounds();return;}
             if(rule->delivery!=m2::net::OffensiveDelivery::TypedHit)return;
             std::vector<std::uint32_t> visible;
-            for(const auto& entry:game.Actors())if(m2::net::IsCombatTargetType(entry.second.type)&&!entry.second.dead&&actorRaces.count(entry.second.race))visible.push_back(entry.first);
+            for(const auto& [vid,actor]:game.Actors())
+                if(m2::net::IsBasicAttackEnemy(actor)&&(actorRaces.count(actor.race)||m2::net::IsPlayerActor(actor)))
+                    visible.push_back(vid);
             if(modelSeconds-offensiveAnimationStarted>=rule->FirstImpact()&&modelSeconds-offensiveAnimationStarted<=rule->LastImpactEnd()&&game.PulseOffensiveSkill(visible))WorldReport();
         }
     }

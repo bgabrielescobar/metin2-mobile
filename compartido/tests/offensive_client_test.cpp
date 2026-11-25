@@ -453,6 +453,56 @@ void ExerciseDuel(Scenario scenario){
     Check(!client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000),"Closed duel rejects additional hits");
     actorPermit.store(8);client.Cancel();server.Join();
 }
+void ExerciseDuelArea(const DuelAreaCase& entry){
+    actorPermit.store(0);
+    Server server([&entry](Socket s){Protocol(s,entry.scenario);});
+    GameClient client;
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Area duel login");
+    Wait(client);Check(client.SelectCharacter(0),"Area duel selects");Wait(client);
+    Check(client.EnterWorld(),"Area duel enters");Wait(client);
+    const auto stage=[&](unsigned n){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+n)
+            throw std::runtime_error("Area duel "+std::to_string(entry.skill)+" stage "+std::to_string(n));
+    };
+    stage(1);
+    Check(client.SendTarget(5002),"Select area duel rival");
+    actorPermit.store(1);stage(2);
+    const auto& rule=*OffensiveSkillRule(entry.skill);
+    const bool self=rule.delivery==OffensiveDelivery::SelfArea;
+    Check(!client.Target().hpKnown&&client.BeginOffensiveSkill(entry.skill,self?0:5002,90),
+          "Area duel uses the original target policy while keeping player HP private");
+    actorPermit.store(2);stage(3);
+    if(entry.interrupt){
+        Check(!client.OffensiveSkill().active&&client.OffensiveSkill().cancellations,"Closed duel cancels area impacts");
+        const auto end=std::chrono::steady_clock::now()+std::chrono::milliseconds(2100);
+        while(client.Connected()&&std::chrono::steady_clock::now()<end){
+            client.Poll();Check(!client.PulseOffensiveSkill({5002,5003}),"Closed duel blocks subsequent area contact");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(!client.OffensiveSkill().hitsQueued&&client.SkillCooldownMs(entry.skill),"Area cancellation retains cooldown");
+        actorPermit.store(3);client.Cancel();server.Join();return;
+    }
+    Check(client.OffensiveSkill().manaObserved&&!client.OffensiveSkill().hitsQueued,"Area waits for authoritative mana and contact");
+    actorPermit.store(3);
+    if(!self){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while(client.Connected()&&!client.OffensiveSkill().hitsSent&&std::chrono::steady_clock::now()<end){
+            client.Poll();client.PulseOffensiveSkill({5003,5002,5002});
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }else Check(!client.PulseOffensiveSkill({5002,5003}),"Server-resolved areas send no client hits");
+    stage(4);
+    Check(client.OffensiveSkill().hitsQueued==unsigned(!self)&&client.OffensiveSkill().positiveDamageEvents==1&&
+          !client.Target().hpKnown,"Server damage reaches the rival once while neutral players are excluded");
+    actorPermit.store(4);stage(5);
+    Check(!client.Actors().at(5002).pvpFightWithLocal&&!client.PulseOffensiveSkill({5002,5003}),
+          "Duel closure removes the rival from area contacts");
+    actorPermit.store(5);client.Cancel();server.Join();
+}
 void OffensiveMotionContracts(){
     const auto forward=SkillSphereCenter({100.,200.,20.},90.f,FingerStrikeCenter);
     Check(std::abs(forward[0]-190.)<.001&&std::abs(forward[1]-200.)<.001&&forward[2]==140.,
@@ -508,6 +558,7 @@ int main(){try{
 #endif
     Check(sodium_init()>=0,"sodium initialization");
     for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
+    for(const auto& area:DuelAreaCases)ExerciseDuelArea(area);
     for(const auto scenario:{Scenario::Duel,Scenario::DuelSura,Scenario::DuelBow})ExerciseDuel(scenario);
     ExerciseSpin(false);
     ExerciseSpin(true);

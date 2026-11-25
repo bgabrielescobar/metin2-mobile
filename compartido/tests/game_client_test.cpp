@@ -135,7 +135,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     Actors,ActorCapacity,ActorBadAngle,ActorBadName,ActorLegacyUnsignedDuration,ActorBadSync,ActorBadSpeedFrame,ActorBadAddFrame,ActorBadWalk,ActorActions,ActorBadFunction,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
     NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -1263,6 +1263,57 @@ void ClassAttackProtocol(Socket s,ServerCipher& c,const ClassAttackCase& attack)
     }
     AwaitClose(s);
 }
+struct DuelAreaCase {Scenario scenario;unsigned skill,race,group;bool interrupt=false;};
+constexpr std::array<DuelAreaCase,9> DuelAreaCases{{
+    {Scenario::DuelSpin,2,4,1},{Scenario::DuelPulse,16,0,2},{Scenario::DuelStrike,17,4,2},
+    {Scenario::DuelStomp,18,0,2},{Scenario::DuelSwirl,62,2,1},{Scenario::DuelFlame,77,6,2},
+    {Scenario::DuelSpinClosed,2,4,1,true},{Scenario::DuelPulseClosed,16,0,2,true},
+    {Scenario::DuelStrikeClosed,17,4,2,true}
+}};
+void DuelAreaProtocol(Socket s,ServerCipher& c,const DuelAreaCase& entry){
+    const auto& rule=*OffensiveSkillRule(entry.skill);
+    const bool self=rule.delivery==OffensiveDelivery::SelfArea;
+    const unsigned distance=entry.skill==16?250:entry.skill==17?580:100;
+    for(unsigned i=0;i<2;++i){
+        auto actor=AddActorBytes(5002+i,4,6);
+        Put32(actor,12,469300+distance);Put32(actor,16,964200);
+        Put32(actor,30,0);Put32(actor,34,0);
+        EncryptedSend(s,c,actor);
+        auto extra=AdditionalBytes(5002+i,i?"NeutralPlayer":"DuelOpponent",50);Put32(extra,93,0);
+        EncryptedSend(s,c,extra);
+    }
+    if(!self)EncryptedSend(s,c,InventorySet(274,3000));
+    EncryptedSend(s,c,SkillLevels(10,entry.skill,1));
+    SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);
+    ActorBarrier(s,c,1);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));
+    auto pvp=Frame(0x0414,13);Put32(pvp,4,5002);Put32(pvp,8,9001);pvp[12]=2;
+    EncryptedSend(s,c,pvp);ActorBarrier(s,c,2);
+    const auto motion=EncryptedReceive(s,c,19);
+    Check(motion[4]==(0x80|rule.motionIndex)&&Get32(motion,7)==469300&&Get32(motion,11)==964200,
+          "Area duel preserves the original stationary motion");
+    const auto started=std::chrono::steady_clock::now();
+    const auto use=EncryptedReceive(s,c,12);
+    Check(use[0]==2&&use[1]==4&&Get32(use,4)==entry.skill&&Get32(use,8)==(self?0:5002),
+          "Area duel preserves the original use target");
+    if(entry.skill==StompSkillId)
+        Check(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()>=StompImpact-.05,
+              "Tocon releases at its original footstrike event");
+    SkillPoint(s,c,7,1000-OffensiveMana(rule,1));
+    if(entry.interrupt){pvp[12]=0;EncryptedSend(s,c,pvp);}
+    ActorBarrier(s,c,3);
+    if(entry.interrupt){AwaitClose(s);return;}
+    if(!self){
+        auto hit=Frame(0x0401,11);hit[4]=entry.skill;Put32(hit,5,5002);
+        Check(EncryptedReceive(s,c,11)==hit,"Area hits the duel rival and excludes the neutral player");
+        const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+        Check(elapsed>=rule.FirstImpact()-.05&&elapsed<=rule.LastImpactEnd()+.1,"Original area impact window");
+    }
+    auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);
+    EncryptedSend(s,c,damage);ActorBarrier(s,c,4);
+    pvp[12]=0;EncryptedSend(s,c,pvp);ActorBarrier(s,c,5);
+    AwaitClose(s);
+}
 void DuelProtocol(Socket s,ServerCipher& c,bool bow){
     auto player=AddActorBytes(5002,2,6);
     Put32(player,12,469450);Put32(player,16,964200);
@@ -1323,6 +1374,9 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     const auto attack=std::find_if(ClassAttackCases.begin(),ClassAttackCases.end(),
         [scenario](const auto& entry){return entry.scenario==scenario;});
     if(attack!=ClassAttackCases.end()){Put16(main,8,attack->race);main[117]=attack->group;}
+    const auto area=std::find_if(DuelAreaCases.begin(),DuelAreaCases.end(),
+        [scenario](const auto& entry){return entry.scenario==scenario;});
+    if(area!=DuelAreaCases.end()){Put16(main,8,area->race);main[117]=area->group;}
     if(scenario==Scenario::DuelSura)Put16(main,8,2);
     if(scenario==Scenario::DuelBow)Put16(main,8,1);
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDarkSummon||scenario==Scenario::SuraDarkAura){
@@ -1401,6 +1455,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::Duel||scenario==Scenario::DuelSura||scenario==Scenario::DuelBow){
         DuelProtocol(socket,cipher,scenario==Scenario::DuelBow);return;
     }
+    if(area!=DuelAreaCases.end()){DuelAreaProtocol(socket,cipher,*area);return;}
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){
         SuraAreaProtocol(socket,cipher,scenario==Scenario::SuraDragonSwirl?DragonSwirlSkillId:FlameStrikeSkillId);return;

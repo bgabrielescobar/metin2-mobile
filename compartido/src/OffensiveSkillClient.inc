@@ -173,7 +173,7 @@
         const auto sampleTime=MonotonicMs();
         for(const auto vid:visibleEnemies){
             const auto it=actors.find(vid);
-            if(vid==world.vid||it==actors.end()||!IsCombatTargetType(it->second.type)||it->second.dead||offensiveVictims.count(vid))continue;
+            if(vid==world.vid||it==actors.end()||!IsBasicAttackEnemy(it->second)||offensiveVictims.count(vid))continue;
             const auto pose=GameClient::SampleActorAt(it->second,sampleTime);
             double nearest=std::numeric_limits<double>::infinity();
             for(std::size_t n=0;n<activeCount;++n){
@@ -201,7 +201,9 @@
         // GC_DAMAGE_INFO does not identify the attacker. Keep this as received
         // damage observed near the cast, never an acknowledgement of a request.
         // The server also sets DAMAGE_NORMAL for melee skill damage.
-        const bool areaTarget=offensiveAreaReleased&&victim&&victim==target.requestedVid&&target.hpKnown;
+        const auto actor=actors.find(victim);
+        const bool areaTarget=offensiveAreaReleased&&victim&&actor!=actors.end()&&
+            IsAttackableMeleeTarget(actor->second,target);
         if(offensive.castsQueued&&Clock::now()-offensiveStarted<std::chrono::seconds(3)&&(areaTarget||offensiveVictims.count(victim))){
             offensive.lastDamageFlags=flags;++offensive.damageEvents;if(amount>0)++offensive.positiveDamageEvents;++offensive.revision;}
     }
