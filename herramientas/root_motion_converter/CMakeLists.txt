@@ -16,3 +16,8 @@ target_include_directories(m2_root_blend_export PRIVATE "${M2_GAME_ROOT}/client-
 target_compile_definitions(m2_root_blend_export PRIVATE BUILDING_GRANNY_STATIC GRANNY_THREADED NOMINMAX)
 target_compile_options(m2_root_blend_export PRIVATE /utf-8)
 target_link_libraries(m2_root_blend_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/library/Granny/granny2_static.lib" legacy_stdio_definitions winmm)
+add_executable(m2_pose_clock_export pose_clock_export.cpp)
+target_include_directories(m2_pose_clock_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/include")
+target_compile_definitions(m2_pose_clock_export PRIVATE BUILDING_GRANNY_STATIC GRANNY_THREADED NOMINMAX)
+target_compile_options(m2_pose_clock_export PRIVATE /utf-8)
+target_link_libraries(m2_pose_clock_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/library/Granny/granny2_static.lib" legacy_stdio_definitions winmm)

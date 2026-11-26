@@ -216,15 +216,16 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     entry.first->second=poses;a.poseBuffers=std::move(buffers);a.clipTimings=std::move(timings);
     a.animations=std::move(next);a.UpdateStats();return true;
 }
-bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart){
+bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double playbackRate){
     auto& a=*impl_;const auto now=Impl::RealTime();
-    if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop,restart,now))return false;
+    if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop,restart,now,playbackRate))return false;
     if(a.transitionClock>=0)a.transitionClock=std::max(a.transitionClock,now);
     if(a.stats.motion!=name){
         a.previousFrame=std::numeric_limits<std::uint32_t>::max();a.stats.sampledFrame=0;a.stats.interpolation=0;
     }
     a.UpdateStats();return true;
 }
+bool CharacterView::SetPlaybackRate(double rate){return Ready()&&impl_->animations.SetPlaybackRate(rate);}
 void CharacterView::SetTransitionClock(double seconds){
     if(std::isfinite(seconds)&&seconds>=0)impl_->transitionClock=seconds;
 }

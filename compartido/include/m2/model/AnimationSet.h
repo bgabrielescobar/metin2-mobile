@@ -23,7 +23,9 @@ public:
     // current clip is idempotent unless restart is explicitly requested.
     // An explicit blendClock uses elapsed real time for the transition while
     // seconds remains the independently scaled clip playback clock.
-    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false,double blendClock=-1);
+    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false,double blendClock=-1,double playbackRate=-1);
+    // Metadata for a looping outgoing control. Current playback still uses seconds.
+    bool SetPlaybackRate(double rate);
     bool Sample(double seconds,FrameSample& output)const;
     const AnimationClip* CurrentClip()const;
     const std::string& Previous()const{return previous_;}
@@ -40,6 +42,8 @@ private:
     FrameSample previousFrame_;
     double started_=0,blendSeconds_=0,blendStarted_=0;
     bool externalBlendClock_=false;
+    double playbackRate_=-1,previousRate_=-1,previousElapsed_=0;
+    bool advancePrevious_=false;
     bool loop_=true;
     std::uint32_t changes_=0;
 };

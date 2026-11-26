@@ -86,16 +86,24 @@ bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string
     if(clip.poseBytes>budget_-poseBytes_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
     clips_.emplace(name,clip);poseBytes_+=clip.poseBytes;return true;
 }
-bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double blendClock){
+bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double blendClock,double playbackRate){
     if(!std::isfinite(seconds)||seconds<0||!std::isfinite(blendSeconds)||blendSeconds<0||
        (blendClock!=-1&&(!std::isfinite(blendClock)||blendClock<0))||
+       (playbackRate!=-1&&(!std::isfinite(playbackRate)||playbackRate<0||playbackRate>3))||
        clips_.find(name)==clips_.end())return false;
-    if(name==current_&&!restart)return true;
+    if(name==current_&&!restart){if(playbackRate>=0)playbackRate_=playbackRate;return true;}
     previous_.clear();
     if(blendSeconds>0&&Sample(seconds,previousFrame_))previous_=current_;
+    previousRate_=playbackRate_;previousElapsed_=std::max(0.,seconds-started_);
+    advancePrevious_=!previous_.empty()&&loop_&&previousRate_>=0&&blendClock>=0;
     current_=name;started_=seconds;blendSeconds_=blendSeconds;loop_=loop;
     externalBlendClock_=blendClock>=0;blendStarted_=externalBlendClock_?blendClock:seconds;
+    playbackRate_=playbackRate;
     ++changes_;return true;
+}
+bool AnimationSet::SetPlaybackRate(double rate){
+    if(!CurrentClip()||!std::isfinite(rate)||rate<0||rate>3)return false;
+    playbackRate_=rate;return true;
 }
 bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& weight,double blendClock)const{
     if(!std::isfinite(seconds)||seconds<0)return false;
@@ -103,7 +111,12 @@ bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& 
     const auto elapsed=(externalBlendClock_?blendClock:seconds)-blendStarted_;
     if(previous_.empty()||!std::isfinite(elapsed)||elapsed<0||elapsed>=blendSeconds_)return false;
     const float t=float(elapsed/blendSeconds_);
-    previous=previousFrame_;weight=1.f-t*t*(3.f-2.f*t);
+    if(advancePrevious_){
+        const auto& clip=clips_.at(previous_);ModelData timing;
+        timing.frameCount=clip.frames;timing.fps=clip.fps;timing.duration=clip.duration;
+        if(!SampleFrames(timing,previousElapsed_+elapsed*previousRate_,previous))return false;
+    }else previous=previousFrame_;
+    weight=1.f-t*t*(3.f-2.f*t);
     return true;
 }
 const AnimationClip* AnimationSet::CurrentClip()const{

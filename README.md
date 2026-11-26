@@ -1,3 +1,17 @@
+# Android 1.0.131 · La pose saliente del arco sigue animándose
+
+La locomoción local del Ninja con arco mantiene la reproducción del clip saliente durante su transición, con la velocidad que tenía al comenzar la salida. La espera, su variante y los clips de caminar/correr ya no quedan congelados en una sola pose al cambiar de gesto. Se muestrean los mismos fotogramas GR2 exportados; cuerpo, pistas de ambas manos y sombra reciben la misma muestra anterior en cada fotograma.
+
+El control guarda por separado la velocidad anterior y la del clip actual. Cambiar la velocidad actual no reescribe la de una salida ya iniciada. Se registra también la intensidad del joystick que escala la reproducción local. Cuando no hay una velocidad registrada, o el clip saliente es una animación de una sola reproducción, se conserva el comportamiento anterior. La duración de la mezcla sigue usando el reloj real de la 1.0.130.
+
+Validación: 672 referencias de relojes del SDK original, extraídas de los cuatro clips de locomoción de ambos Ninjas. Incluyen bucles, velocidades anteriores 50/100/200, velocidades entrantes 0/50/100/200 y la continuidad del clip anterior cuando el nuevo está detenido. Python regenera los ocho informes y compara sus bytes y procedencia. Se comprueban el muestreo repetido, los valores inválidos y los casos de compatibilidad. Quince pruebas nativas y 438 pruebas de Python, con 9 omitidas.
+
+Para regenerar las referencias, compilar `m2_pose_clock_export` en `build/root-motion-export` y ejecutar `python -B herramientas/bow_pose_clock_assets.py`. Los informes de `dependencias/relojes-poses-arco` se usan en las pruebas y no aumentan los recursos del APK.
+
+Este hito es un paso hacia la mezcla de Granny: el render aún mezcla vértices de dos poses ya deformadas. Quedan exportar las transformaciones locales y la jerarquía para mezclar huesos, conservar varios controles superpuestos, migrar el caso de animaciones de una sola reproducción y aplicar el avance saliente a otros modos/personajes. También falta comprobarlo visualmente en el Samsung.
+
+[APK firmado 1.0.131](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.130 · Reloj real para la mezcla visual local
 
 Las transiciones visuales del personaje local usan un reloj real independiente de la reproducción del clip. Cambiar la velocidad de ataque o movimiento ya no acorta ni alarga la duración de la mezcla. La corrección está en `CharacterView`, compartido por las clases locales; el muestreo de las animaciones conserva su reloj escalado. El comportamiento anterior de `AnimationSet` sigue disponible cuando no se proporciona un reloj de transición explícito.
