@@ -1,3 +1,17 @@
+# Android 1.0.129 · Mezcla del desplazamiento con arco
+
+El desplazamiento local del Ninja con arco conserva las contribuciones de los clips al cambiar entre caminar y correr. Reproduce las curvas de entrada/salida de 0,15 s usadas por `Move`, `SetWalkMode` y `SetRunMode`, normaliza las pistas con extracción y respeta `GrannyTrackWeightEpsilon` (0,001). Una contribución de espera sin extracción no reduce artificialmente la velocidad del clip entrante. Cuando espera es el movimiento actual, la traslación se detiene como en `CActorInstance::__AccumulationMovement`.
+
+Los cambios rápidos conservan los controles anteriores hasta que termina su salida, incluida una transición interrumpida por otra. Cambiar la velocidad del personaje inicia una transición de controles, como el `Stop`/`Move` de PC, conservando la velocidad de los que salen. La selección repetida sin cambios no reinicia la curva y los controles completados se eliminan de una colección acotada. Se reinicia el estado al cambiar de clase/modo, montar o salir de la sesión.
+
+Validación: 1.980 referencias del SDK original para ambos Ninjas, diez secuencias de dos/tres clips, velocidades 50/100/200 e intervalos de 60 FPS, 26 FPS y 0,1 s. Incluyen instantes próximos al inicio para comprobar el umbral de peso, cambios interrumpidos, cambios de velocidad sobre un mismo clip y la parada en espera. Python vuelve a generar los veinte informes para comparar bytes y procedencia. Trece pruebas nativas y 437 pruebas de Python, con 9 omitidas. Los informes se guardan en `dependencias/mezcla-desplazamiento-arco` y no se añaden al APK; este reutiliza los cuatro perfiles GR2 de la 1.0.128.
+
+Para regenerar las referencias, compilar `m2_root_blend_export` en `build/root-motion-export` y ejecutar `python -B herramientas/bow_root_blend_assets.py`. Se mantiene el protocolo de red y la representación remota con posiciones del servidor.
+
+Pendientes: comprobar el resultado en el Samsung, sincronizar el reloj de mezcla visual local con el reloj de controles, trasladar la acumulación de ataques/habilidades y otros modos, combate montado y barridos `HitPosition`. Las colisiones y la integración de rutas/joystick mantienen el sistema compartido del port.
+
+[APK firmado 1.0.129](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.128 · Velocidad GR2 del Ninja con arco
 
 El desplazamiento local con arco usa la extracción de los GR2 de PC mediante `GrannyGetRootMotionVectors`, contrastada con `GrannyUpdateModelMatrix`, que es la API usada por el cliente original. Los cuatro clips de caminar y correr tienen extracción constante y frontal, sin giro ni desplazamiento vertical. Se exportan cuatro perfiles portables de 28 bytes; Android no carga el SDK de Granny.

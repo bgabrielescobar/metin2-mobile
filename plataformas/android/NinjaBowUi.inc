@@ -26,6 +26,8 @@
     std::map<std::uint32_t,BowStepCursor> remoteBowSteps;
     unsigned remoteBowStepBudget=0;
     std::array<std::array<m2::model::RootMotion,2>,2> bowRootMotion;
+    m2::model::RootMotionMixer bowRootMixer;
+    unsigned bowRootMixerRace=8;
     std::map<std::uint32_t,m2::model::RemoteBowAttack> remoteBowCursors;
     std::deque<BasicArrow> remoteBasicArrows;
     bool LoadNinjaBow(){
@@ -66,14 +68,28 @@
         game.CancelBowAttack();bowAttack.Cancel();
         if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();}
+    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();bowRootMixer.Reset();bowRootMixerRace=8;}
     float LocalMovementSpeed()const{
         return NinjaBowSelected()&&!game.World().mountVnum?-bowRootMotion[modelRace/4][runMode?1:0].velocity[1]:(runMode?runSpeed:walkSpeed);
     }
-    float LocalMovementDistance(float seconds,float speedRatio)const{
-        return NinjaBowSelected()&&!game.World().mountVnum?
-            float(m2::model::RootMotionDistance(bowRootMotion[modelRace/4][runMode?1:0],seconds,speedRatio)):
-            seconds*LocalMovementSpeed()*speedRatio;
+    static double BowRootClock(std::chrono::steady_clock::time_point now){return std::chrono::duration<double>(now.time_since_epoch()).count();}
+    bool SelectBowRootGait(m2::model::RootGait gait,std::chrono::steady_clock::time_point now){
+        if(!NinjaBowSelected()||game.World().mountVnum){bowRootMixer.Reset();bowRootMixerRace=8;return false;}
+        const auto time=BowRootClock(now);const auto rate=std::clamp(game.World().points[19]/100.,0.,3.);
+        if(bowRootMixerRace!=modelRace){
+            if(!bowRootMixer.Configure(bowRootMotion[modelRace/4][0],bowRootMotion[modelRace/4][1]))return false;
+            bowRootMixerRace=modelRace;bowRootMixer.Select(m2::model::RootGait::Idle,time,rate);
+        }
+        if(!bowRootMixer.Select(gait,time,rate)){bowRootMixer.Reset();bowRootMixerRace=8;return false;}
+        return true;
+    }
+    float LocalMovementDistance(float seconds,float speedRatio){
+        if(NinjaBowSelected()&&!game.World().mountVnum){
+            const auto now=std::chrono::steady_clock::now();
+            return SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,now)?
+                float(bowRootMixer.Distance(BowRootClock(now),seconds)):0.f;
+        }
+        bowRootMixer.Reset();bowRootMixerRace=8;return seconds*LocalMovementSpeed()*speedRatio;
     }
     void UpdateBowLocomotion(){
         const auto& current=characterView.CurrentAnimation();

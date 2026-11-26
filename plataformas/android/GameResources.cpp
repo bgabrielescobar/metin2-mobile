@@ -488,6 +488,7 @@ struct GameResources::Impl {
             <<",\"model_error\":"<<Quote(modelError)
             <<",\"walking\":"<<(moving?"true":"false")<<",\"run_mode\":"<<(runMode?"true":"false")
             <<",\"movement_base_speed\":"<<LocalMovementSpeed()<<",\"movement_gr2_extraction\":"<<(NinjaBowSelected()&&!game.World().mountVnum?"true":"false")
+            <<",\"movement_root_controls\":"<<bowRootMixer.Controls()
             <<",\"local_x\":"<<GlobalX()<<",\"local_y\":"<<GlobalY()
             <<",\"requested_x\":"<<game.Movement().lastRequestedX<<",\"requested_y\":"<<game.Movement().lastRequestedY
             <<",\"last_target_x\":"<<terrain.baseX+int(std::lround(lastTarget.x))
@@ -1273,7 +1274,7 @@ struct GameResources::Impl {
     void StopMovement(bool arrived=false) {
         EndWalkMarker(arrived);
         if(moving){game.SendStop(GlobalX(),GlobalY(),heading);if(arrived){++movementArrivals;worldWalkTest={};worldSeamTest={};seamSearchAttempted=walkSearchAttempted=false;}}
-        moving=false;route.clear();routeIndex=0;if(!deathPose&&!game.SkillCastMs())characterView.SetAnimation("idle",modelSeconds);
+        moving=false;route.clear();routeIndex=0;SelectBowRootGait(m2::model::RootGait::Idle,std::chrono::steady_clock::now());if(!deathPose&&!game.SkillCastMs())characterView.SetAnimation("idle",modelSeconds);
     }
     bool StartRoute(m2::world::TerrainPoint destination,bool markGroundDestination=false) {
         if(page!=4||skillsOpen||game.Skills().pending||game.SkillCastMs()||game.GetState()!=m2::net::GameState::World||!characterView.Ready()||!movementCellValid||game.Combat().dead||game.Combat().stunned||game.World().points[5]<=0||game.GroundItems().pending||game.Revival().pending)return false;
@@ -1289,6 +1290,7 @@ struct GameResources::Impl {
         EndWalkMarker(false);
         if(markGroundDestination){TrackDirectRoute();StartWalkMarker(route.back());}
         const auto now=std::chrono::steady_clock::now();lastMovement=now;
+        SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,now);
         characterView.SetAnimation(runMode?"run":"walk",modelSeconds);
         if(game.SendMove(GlobalX(),GlobalY(),heading))lastMovePacket=now;
         WorldReport();return true;
@@ -1296,7 +1298,7 @@ struct GameResources::Impl {
     void ToggleRun() {
         if(game.GetState()!=m2::net::GameState::World||strike.Active()||bowAttack.Active())return;
         const bool next=!runMode;if(!game.SetWalking(!next))return;runMode=next;
-        if(moving)characterView.SetAnimation(runMode?"run":"walk",modelSeconds);
+        if(moving){SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,std::chrono::steady_clock::now());characterView.SetAnimation(runMode?"run":"walk",modelSeconds);}
         WorldReport();Report();
     }
     void UpdateMovement() {
