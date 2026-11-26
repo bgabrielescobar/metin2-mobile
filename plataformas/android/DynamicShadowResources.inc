@@ -10,9 +10,10 @@
         std::optional<float> classSkillHeading{};
     };
     ActorFrameMotion SampleActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
-        if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor))&&!pose.moving){
+        if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))&&!pose.moving){
             if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
-                const auto clip=AttackClip(RemoteNinjaDaggers(actor)?m2::input::SwordStyle::DualHand:m2::input::SwordStyle::OneHand,swing->step-1);
+                const auto clip=RemoteNinjaBow(actor)?std::string("attack_bow"):
+                    AttackClip(RemoteNinjaDaggers(actor)?m2::input::SwordStyle::DualHand:m2::input::SwordStyle::OneHand,swing->step-1);
                 if(visual.view->HasAnimation(visual.key,clip))
                     return {clip,swing->elapsed,false,false,actor.basicSwing.heading};
             }

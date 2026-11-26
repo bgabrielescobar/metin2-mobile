@@ -1,0 +1,114 @@
+    m2::input::BowAttack bowAttack;
+    float bowSpeed=1;
+    double bowModelStarted=0;
+    std::chrono::steady_clock::time_point bowWallStarted{};
+    std::uint32_t bowWeapon=0,bowGeneration=0;
+    EffectView ninjaArrowView;
+    m2::effects::EffectMesh ninjaArrowMesh;
+    std::array<m2::model::AttachmentPose,2> ninjaBowHands;
+    std::string ninjaBowError;
+    struct BasicArrow {
+        m2::effects::SwordShotFlight motion;
+        std::uint32_t target=0,generation=0,launched=0;
+        std::array<float,3> goal{};
+    } basicArrow;
+    bool LoadNinjaBow(){
+        std::vector<std::uint8_t> bytes;
+        if(!AssetBytes("ninja-bow/arrow_01.mde",bytes,ninjaBowError,2*1024*1024)||
+           !m2::effects::DecodeEffectMesh(bytes.data(),bytes.size(),ninjaArrowMesh,ninjaBowError))return false;
+        m2::assets::DecodedTexture texture;
+        if(!AssetBytes("ninja-bow/arrow_01.tga",bytes,ninjaBowError,2*1024*1024)||
+           !m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,ninjaBowError))return false;
+        for(unsigned race:{1u,5u}){
+            auto& hands=ninjaBowHands[race/4];
+            if(!AssetBytes("ninja-bow/race"+std::to_string(race)+"/attack_bow.m2attach",bytes,ninjaBowError,128032)||
+               !m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,ninjaBowError)||hands.hands!=2||
+               std::abs(hands.duration-m2::input::NinjaBowDuration)>.00001)return false;
+        }
+        return ninjaArrowView.Load({std::move(texture),m2::assets::DecodedTexture{1,1,{255,255,255,255}}},ninjaBowError);
+    }
+    bool NinjaBowReady()const{
+        return NinjaBowSelected()&&TargetedBasicWeaponEquipped()&&characterView.HasAnimation("attack_bow")&&
+            armorError.empty()&&battleError.empty()&&!game.World().mountVnum&&game.World().appearanceRace==modelRace;
+    }
+    void CancelBowWindup(){
+        game.CancelBowAttack();bowAttack.Cancel();
+        if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
+    }
+    void ResetNinjaBow(){CancelBowWindup();basicArrow={};}
+    bool BeginLocalBow(std::uint32_t vid,float direction){
+        if(bowAttack.Active()||!NinjaBowReady()||moving)return false;
+        if(!game.BeginBowAttack(vid,weaponVnum,direction))return false;
+        if(!bowAttack.Start(vid,modelSeconds,modelRace)){game.CancelBowAttack();return false;}
+        bowWeapon=weaponVnum;bowGeneration=game.Actors().at(vid).generation;
+        bowSpeed=std::clamp(game.World().points[17],50,200)/100.f;
+        bowModelStarted=modelSeconds;bowWallStarted=std::chrono::steady_clock::now();
+        characterView.SetAnimation("attack_bow",modelSeconds,.1,false);
+        StartAnimationSound("attack_bow");return true;
+    }
+    void LaunchBasicArrow(const m2::net::GameActor& victim){
+        const auto& track=ninjaBowHands[modelRace/4];m2::model::FrameSample frame;m2::model::Matrix4 hand;
+        if(!SampleRemoteHandFrame(track,m2::input::NinjaBowRelease(modelRace),false,frame)||
+           !m2::model::SampleAttachment(track,frame,0,hand))return;
+        auto from=WorldHandPosition(hand,{float(GlobalX()),-float(GlobalY()),localHeight},heading);
+        from[1]-=30.f; // The PC adds FlyPosition in world coordinates, after the hand translation.
+        basicArrow={};basicArrow.target=victim.vid;basicArrow.generation=victim.generation;
+        basicArrow.launched=m2::net::GameClient::ActorTimeMs();
+        const auto pose=game.SampleActor(victim);basicArrow.goal={pose.x,-pose.y,localHeight+80.f};
+        FollowClassSkillTarget(basicArrow,basicArrow.launched);
+        basicArrow.motion.Start(from,basicArrow.goal,m2::effects::NinjaArrowFlightProfile);
+    }
+    void UpdateLocalBow(){
+        if(!bowAttack.Active())return;
+        const auto target=game.Actors().find(bowAttack.Victim());
+        const bool valid=ManualEligible()&&NinjaBowReady()&&!moving&&bowWeapon==weaponVnum&&
+            target!=game.Actors().end()&&target->second.generation==bowGeneration&&!target->second.dead&&
+            characterView.CurrentAnimation()=="attack_bow";
+        const auto event=bowAttack.Tick(modelSeconds,valid);
+        if(event==m2::input::BowAttack::Event::Release){
+            const auto pose=game.SampleActor(target->second);const auto& map=terrainScene.Center();
+            float ground=0;
+            if(!WorldHeight(pose.x-map.baseX,pose.y-map.baseY,ground)||
+               CombatTargetLineBlocked(pose.x-map.baseX,pose.y-map.baseY,ground)||
+               !game.SendBowAttack(target->first,bowWeapon)){CancelBowWindup();return;}
+            LaunchBasicArrow(target->second);WorldReport();
+        }else if(event==m2::input::BowAttack::Event::Finished)CancelBowWindup();
+    }
+    void DrawBasicBowFlight(d3dlite::Device&,const m2::world::CollisionVec& eye){
+        if(!basicArrow.launched||!ninjaArrowView.Ready()||!terrainScene.Ready())return;
+        const auto now=m2::net::GameClient::ActorTimeMs();
+        FollowClassSkillTarget(basicArrow,now);
+        basicArrow.motion.Advance(std::uint32_t(now-basicArrow.launched)/1000.,basicArrow.goal);
+        if(!basicArrow.motion.Flying()){basicArrow={};return;}
+        const auto& map=terrainScene.Center();auto world=basicArrow.motion.Transform();
+        world[12]-=map.baseX;world[13]+=map.baseY;
+        const auto index=std::size_t(basicArrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
+        ninjaArrowView.DrawMeshes({{&ninjaArrowMesh.frames[index],{0,0,0}}},0,terrainView.WorldToClip(),world,width,height,
+                                 false,ParticleSourceBlend::Color,true);
+        DrawBasicArrowTail(eye);
+    }
+    void DrawBasicArrowTail(const m2::world::CollisionVec& eye){
+        using V=std::array<float,3>;
+        const auto cross=[](V a,V b)->V{return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};};
+        const auto unit=[](V a)->V{const auto length=std::hypot(a[0],a[1],a[2]);if(length>1e-6f)for(auto& v:a)v/=length;return a;};
+        const auto& matrix=terrainView.WorldToClip();const auto forward=unit(V{matrix[3],matrix[7],matrix[11]});
+        const auto& points=basicArrow.motion.Trail();const auto& map=terrainScene.Center();
+        std::vector<EffectOverlayVertex> triangles;
+        constexpr std::array<unsigned,12> order{{0,1,2,2,1,3,2,3,4,4,3,5}};
+        constexpr std::array<float,4> color{{225.f/255,225.f/255,225.f/255,102.f/255}};
+        for(std::size_t i=points.size();i>1;--i){
+            const auto& a=points[i-1];const auto& b=points[i-2];
+            const V delta{b[0]-a[0],b[1]-a[1],b[2]-a[2]};
+            const V toEye{eye[0]+map.baseX-a[0],eye[1]-map.baseY-a[1],eye[2]-a[2]};
+            const auto up=unit(cross(forward,cross(delta,toEye)));const auto right=cross(forward,up);
+            const float s1=std::max(0.f,1.f-float((points.size()-i)*m2::effects::SwordShotFlight::Step/.18));
+            const float s2=std::max(0.f,1.f-float((points.size()-i+1)*m2::effects::SwordShotFlight::Step/.18));
+            std::array<V,6> corners{};
+            for(unsigned k=0;k<3;++k){
+                corners[0][k]=a[k]+up[k]*s1;corners[1][k]=a[k]-right[k]*s1;corners[2][k]=a[k]+right[k]*s1;
+                corners[3][k]=b[k]-right[k]*s2;corners[4][k]=b[k]+right[k]*s2;corners[5][k]=b[k]-up[k]*s2;
+            }
+            for(auto vertex:order){auto p=corners[vertex];p[0]-=map.baseX;p[1]+=map.baseY;triangles.push_back({p,color});}
+        }
+        ninjaArrowView.DrawOverlay(triangles,1,terrainView.WorldToClip(),width,height,true,true);
+    }

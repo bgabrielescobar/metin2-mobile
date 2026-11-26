@@ -158,7 +158,8 @@
         expectedClassSkillShot=game.OffensiveSkill().shotsSent+1;
         expectedClassSkill=skill;
     }
-    void FollowClassSkillTarget(ClassSkillFlight& shot,std::uint32_t now){
+    template<class Flight>
+    void FollowClassSkillTarget(Flight& shot,std::uint32_t now){
         if(shot.target==game.World().vid){
             if(game.Combat().dead)return;
             const auto height=(characterModel.minZ+characterModel.maxZ)*.5f;

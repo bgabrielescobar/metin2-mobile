@@ -1,3 +1,15 @@
+# Android 1.0.123 · Disparo con arco del Ninja
+
+Los dos Ninjas usan el clip GR2 de ataque con arco y sus pistas de ambas manos. Se conservan los eventos MSA de salida: 0,85 s para el femenino y 0,559611 s para el masculino, escalados por velocidad de ataque. Se envían los paquetes en el orden de PC: objetivo, movimiento de ataque y disparo en el evento de salida. Cancelar la preparación impide enviar la flecha; el servidor sigue decidiendo el daño, la munición y el maná.
+
+El disparo propio usa la malla y la textura originales `arrow_01`, velocidad 4000, alcance 2500, seguimiento del objetivo y estela con color, tamaño y duración del MSF. Otros Ninjas muestran su animación original de disparo. El lector de MDE admite las 547 coordenadas UV de esta flecha, manteniendo límites de tamaño e índices.
+
+La voz `sound/pc2/assassin/bow/attack1.wav` está referenciada por el guion masculino pero falta en los recursos locales de PC; queda registrada esa ausencia. Se conservan los otros sonidos disponibles del guion.
+
+Validación: dos clips y 15 reconstrucciones con armaduras, salida y cancelación por protocolo cifrado en ambos modelos a velocidad 100 y 200, controlador a 26 FPS y velocidades 50/100/200, malla, textura, vuelo y regresiones de otros proyectiles. Python: 430 pruebas, 9 omitidas. Pendientes: efecto original de llegada, proyectiles de arqueros remotos, animaciones de espera y desplazamiento con arco y comparación visual en el Samsung.
+
+[APK firmado 1.0.123](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.122 · Combo de dagas del Ninja
 
 Los dos modelos de Ninja usan los cuatro movimientos básicos de `dualhand_sword` del cliente de PC, con seis contactos: dos en el primer movimiento, dos en el segundo y uno en cada uno de los restantes. Cada contacto tiene su propia ventana MSA y solo puede enviar un impacto; el servidor determina el daño. Se conservan las duraciones GR2 de cada modelo, las distancias de avance MSA, ambas trayectorias de arma y las pistas MSS disponibles.

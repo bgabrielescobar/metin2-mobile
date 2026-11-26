@@ -84,6 +84,7 @@
         };
         if(modelRace<8)switch(modelRace%4){
         case 1:{
+            if(!LoadBattleClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
             const auto& daggers=m2::input::NinjaDaggerMotionsForRace(modelRace);
             for(unsigned step=0;step<daggers.size();++step)
                 if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::DualHand,step),"ninja-dagger-battle",daggers[step].duration))return false;
@@ -208,9 +209,9 @@
     void CancelCombat(){
         CancelOffensiveApproach();
         game.CancelMeleeCombo();
+        CancelBowWindup();
         strikePreferredVid=0;
         targetedSlashStarted.reset();
-        basicBowFlight.reset();
         targetedAttackHold={};
         if(strikeAdvancePending){
             localPosition=strikeOrigin;localHeight=strikeOriginHeight;strikeAdvancePending=false;
@@ -311,7 +312,6 @@
         std::uint32_t started,duration;
         m2::world::CollisionVec from,to;
     };
-    std::optional<ProjectileTrail> basicBowFlight;
 
     LocalRenderPose LocalAttackRenderPose()const{
         LocalRenderPose pose{ActorPosition(),heading};
@@ -340,6 +340,7 @@
             return tell("Equipa una espada, dagas o un arco");
         }
         const bool bow=NinjaBowSelected();
+        if(bow&&bowAttack.Active())return false;
         const auto& world=game.World();
         if(bow){
             const auto* arrows=m2::net::FindInventoryItem(game.Inventory(),{1,m2::net::EquippedArrowCell});
@@ -381,16 +382,13 @@
         CancelQuestTravel();CancelLootApproach();CancelNpcApproach();CancelOffensiveApproach();
         SuspendManualMovement();
         StopMovement();
-        const bool queued=bow?game.SendBowAttack(target->vid,weaponVnum):game.SendMeleeAttack(target->vid);
+        const bool queued=bow?BeginLocalBow(target->vid,attackHeading):game.SendMeleeAttack(target->vid);
         if(!queued)return false;
         heading=attackHeading;
         const auto started=m2::net::GameClient::ActorTimeMs();
         if(bow){
             targetedSlashStarted.reset();
-            basicBowFlight=ProjectileTrail{started,std::uint32_t(std::clamp(distance*.19f,120.f,340.f)),
-                {localPosition.x,-localPosition.y,localHeight+100.f},{x,-y,ground+100.f}};
         }else{
-            basicBowFlight.reset();
             targetedSlashStarted=started;
             const float advance=IsNinja()?42.f:24.f;
             targetedAdvanceDistance=std::clamp(distance-90.f,0.f,advance);
@@ -423,9 +421,6 @@
             dev.SetTexture(0,0);
             dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLESTRIP,2,stroke,sizeof(Vertex));
         }
-    }
-    void DrawBasicBowFlight(d3dlite::Device& dev)const{
-        if(basicBowFlight)DrawProjectileTrail(dev,*basicBowFlight,0xdfffe1a0,0x0097dcff,2.f);
     }
     void DrawProjectileTrail(d3dlite::Device& dev,const ProjectileTrail& flight,std::uint32_t head,
                              std::uint32_t tail,float thickness)const{
@@ -485,8 +480,9 @@
             targetedAttackHold={};
             return;
         }
+        if(bowAttack.Active())return;
         const auto interval=std::chrono::milliseconds(m2::input::BasicMeleeAttackIntervalMs(game.World().points[17]));
-        if(now-targetedAttackHold.lastQueued<interval)return;
+        if(!NinjaBowSelected()&&now-targetedAttackHold.lastQueued<interval)return;
         if(RequestTargetedBasicAttack())targetedAttackHold.lastQueued=std::chrono::steady_clock::now();
         // The target stepped out of reach: follow it and keep the held attack.
         else if(!targetApproach.vid||!targetApproach.attackOnArrival)targetedAttackHold={};
@@ -503,6 +499,7 @@
             movementMessage="Has caído";return;
         }
         if(deathPose){deathPose=false;characterView.SetAnimation("idle",modelSeconds);}
+        UpdateLocalBow();
         if(UsesTargetedBasicAttack()){
             // A server equipment change can leave the sword combo without a sword.
             if(strike.Active())CancelCombat();
@@ -543,7 +540,7 @@
         }else if(held&&StrikeEligible()&&!moving&&!(SwordShouldApproach()&&ApproachToAttack()))BeginStrike();
     }
     void BattleDiagnostics(std::ostringstream& out)const {
-        const auto& c=game.Combat();out<<",\"combat_ready\":"<<((UsesTargetedBasicAttack()?TargetedBasicWeaponEquipped():BattleReady())?"true":"false")<<",\"combat_active\":"<<(strike.Active()?"true":"false")
+        const auto& c=game.Combat();out<<",\"combat_ready\":"<<((UsesTargetedBasicAttack()?TargetedBasicWeaponEquipped():BattleReady())?"true":"false")<<",\"combat_active\":"<<((strike.Active()||bowAttack.Active())?"true":"false")
             <<",\"combat_approaching\":"<<(targetApproach.attackOnArrival?"true":"false")<<",\"combat_approach_starts\":"<<approachAttackStarts<<",\"combat_approach_attacks\":"<<approachAttacks<<",\"combat_starts\":"<<strikesStarted<<",\"combat_cancels\":"<<strikesCancelled
             <<",\"combat_attack_draws\":"<<strikeDraws<<",\"combat_attacks_queued\":"<<c.attacksQueued<<",\"combat_attacks_sent\":"<<c.attacksSent
             <<",\"combat_damage_packets\":"<<c.damagePacketsReceived<<",\"combat_unknown_damage\":"<<c.unknownDamagePackets

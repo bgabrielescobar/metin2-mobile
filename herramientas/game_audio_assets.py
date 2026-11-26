@@ -124,6 +124,19 @@ def package_game_audio(archive):
                     continue
                 cue.append((time, sample))
 
+    for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
+        script = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin/bow/attack.mss'
+        cue = cues[f'{race}/attack_bow'] = []
+        for time, name in sound_cues(script):
+            try:
+                sample = add_sample(name)
+            except FileNotFoundError:
+                if (race, name) != (5, 'sound/pc2/assassin/bow/attack1.wav'):
+                    raise
+                missing_samples.append(dict(animation=f'{race}/attack_bow', time=time, file=name))
+                continue
+            cue.append((time, sample))
+
     for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
         for job, family, scripts in BUFF_SCRIPTS:
             base = CLIENT / 'assets' / pack / 'sound' / pc / family / 'skill'

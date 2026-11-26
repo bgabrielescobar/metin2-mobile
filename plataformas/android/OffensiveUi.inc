@@ -388,6 +388,10 @@
         const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
         return m2::input::IsNinjaSwordRace(actor.race)&&weapon!=weaponCatalog.end()&&weapon->second.hands==3;
     }
+    bool RemoteNinjaBow(const m2::net::GameActor& actor)const{
+        const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
+        return m2::input::IsNinjaSwordRace(actor.race)&&weapon!=weaponCatalog.end()&&weapon->second.hands==2;
+    }
     bool RemoteNinjaMelee(const m2::net::GameActor& actor)const{
         return RemoteNinjaDaggers(actor)||(m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart]));
     }
@@ -395,7 +399,7 @@
         const auto& swing=actor.basicSwing;
         if(!swing.step||actor.dead||actor.stunned||!m2::net::IsPlayerActor(actor))return std::nullopt;
         const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
-        if(weapon==weaponCatalog.end()||weapon->second.hands==2)return std::nullopt;
+        if(weapon==weaponCatalog.end()||(weapon->second.hands==2&&!RemoteNinjaBow(actor)))return std::nullopt;
         const auto age=std::uint32_t(now-swing.startedMs);
         if(age>0x7fffffffu)return std::nullopt;
         const float elapsed=age/1000.f*std::clamp(actor.attackSpeed/100.f,.5f,2.f);
@@ -404,6 +408,9 @@
             const auto style=battleGreatswords.count(actor.parts[WeaponPart])?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
             const auto& step=m2::input::SwordComboForRace(actor.race,style)[std::min(swing.step,4u)-1];
             duration=float(step.duration);impact=float(step.impact);
+        }else if(RemoteNinjaBow(actor)){
+            if(swing.step!=1)return std::nullopt;
+            duration=float(m2::input::NinjaBowDuration);impact=float(m2::input::NinjaBowRelease(actor.race));
         }else if(RemoteNinjaDaggers(actor)){
             const auto& motions=m2::input::NinjaDaggerMotionsForRace(actor.race);
             if(swing.step>motions.size())return std::nullopt;
@@ -456,7 +463,7 @@
             return pose;
         }
         if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);swing&&!m2::input::IsSuraSwordRace(actor.race)&&
-           !RemoteNinjaMelee(actor)){
+           !RemoteNinjaMelee(actor)&&!RemoteNinjaBow(actor)){
             pose.heading=actor.basicSwing.heading;
             return ApplySkillBodyPose(pose,RemoteSwingBody(*swing));
         }
@@ -481,7 +488,7 @@
             const auto found=game.Actors().find(vid);
             if(found==game.Actors().end())continue;
             const auto& actor=found->second;
-            if(m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor))continue;
+            if(m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))continue;
             const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);
             if(!swing||swing->elapsed<swing->impact)continue;
             const auto age=std::uint32_t((swing->elapsed-swing->impact)*1000.f);

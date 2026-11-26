@@ -188,11 +188,11 @@ void EffectView::Impl::DrawVertices(unsigned texture,const std::vector<Vertex>& 
     glDrawArrays(GL_TRIANGLES,0,GLsizei(vertices.size()));
 }
 void EffectView::DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,
-                             const m2::model::Matrix4& camera,int width,int height,bool depth){
+                             const m2::model::Matrix4& camera,int width,int height,bool depth,bool additive){
     auto& a=*impl_;
     if(!Ready()||triangles.empty()||triangles.size()%3||whiteTexture>=a.textures.size()||width<=0||height<=0)return;
     m2fxgl::State state;
-    a.Prepare(camera,width,height,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    a.Prepare(camera,width,height,GL_SRC_ALPHA,additive?GL_ONE:GL_ONE_MINUS_SRC_ALPHA);
     if(!depth)glDisable(GL_DEPTH_TEST);
     constexpr std::size_t batch=MaxEffectVertices/3*3;
     std::vector<Vertex> vertices;
@@ -233,7 +233,7 @@ bool EffectView::DrawTrail(const std::vector<std::array<float,3>>& points,unsign
 }
 bool EffectView::DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>& meshes,unsigned texture,
                             const m2::model::Matrix4& camera,const m2::model::Matrix4& world,int width,int height,
-                            bool alphaBlend,ParticleSourceBlend source){
+                            bool alphaBlend,ParticleSourceBlend source,bool inverseDestinationAlpha){
     auto& a=*impl_;
     a.stats.liveMeshes=0;
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||meshes.empty()||meshes.size()>4||
@@ -241,7 +241,7 @@ bool EffectView::DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>& 
     for(auto value:camera)if(!std::isfinite(value))return false;
     for(auto value:world)if(!std::isfinite(value))return false;
     m2fxgl::State state;
-    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE);
+    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],inverseDestinationAlpha?GL_ONE_MINUS_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE);
     std::vector<Vertex> vertices;
     for(const auto& mesh:meshes){
         if(!mesh.vertices||mesh.vertices->empty()||mesh.vertices->size()>m2::effects::MaxEffectMeshIndices||mesh.vertices->size()%3)continue;

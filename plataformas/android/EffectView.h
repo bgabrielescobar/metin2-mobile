@@ -20,11 +20,11 @@ public:
               float colorMultiplier=1.f,bool destinationAlpha=false);
     bool DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>&,unsigned texture,
                     const m2::model::Matrix4& camera,const m2::model::Matrix4& world,int width,int height,
-                    bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Color);
+                    bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Color,bool inverseDestinationAlpha=false);
     bool DrawTrail(const std::vector<std::array<float,3>>& points,unsigned texture,
                    const m2::model::Matrix4& camera,int width,int height);
     void DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,
-                     const m2::model::Matrix4& camera,int width,int height,bool depth);
+                     const m2::model::Matrix4& camera,int width,int height,bool depth,bool additive=false);
     const EffectViewStats& Stats()const;
     void ResetStats();
 private:

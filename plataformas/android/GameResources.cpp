@@ -1,3 +1,4 @@
+#include <m2/input/BowAttack.h>
 #include "GameResources.h"
 #include "PythonRuntime.h"
 #include "TextInput.h"
@@ -604,7 +605,7 @@ struct GameResources::Impl {
         enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
-        strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();basicBowFlight.reset();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
+        strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();ResetNinjaBow();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
         armorKey.clear();armorError.clear();armorCutouts.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
         armorBoneClips.clear();armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
         weaponView.Destroy();weaponTracks.clear();weaponKey.clear();weaponError.clear();weaponVnum=~0u;weaponHands=weaponChanges=weaponDraws=weaponFrame=0;
@@ -1287,7 +1288,7 @@ struct GameResources::Impl {
         WorldReport();return true;
     }
     void ToggleRun() {
-        if(game.GetState()!=m2::net::GameState::World||strike.Active())return;
+        if(game.GetState()!=m2::net::GameState::World||strike.Active()||bowAttack.Active())return;
         const bool next=!runMode;if(!game.SetWalking(!next))return;runMode=next;
         if(moving)characterView.SetAnimation(runMode?"run":"walk",modelSeconds);
         WorldReport();Report();
@@ -1302,7 +1303,7 @@ struct GameResources::Impl {
         const auto& world=game.World();
         if(world.positionUpdates!=seenPositionUpdates){
             seenPositionUpdates=world.positionUpdates;
-            if(strike.Active())CancelCombat();
+            if(strike.Active()||bowAttack.Active())CancelCombat();
             // Received corrections have priority over local prediction.
             const float x=float(world.x-terrainScene.Center().baseX);
             const float y=float(world.y-terrainScene.Center().baseY);float z=0;
@@ -1324,7 +1325,8 @@ struct GameResources::Impl {
         UpdateTargetApproach(now);
         const float speedFactor=std::clamp(world.points[19]/100.f,0.f,3.f);
         // Timed impact packets use real elapsed time, including slow frames.
-        if(strike.Active())modelSeconds+=elapsed*strikeSpeed;
+        if(bowAttack.Active())modelSeconds=bowModelStarted+std::max(0.,std::chrono::duration<double>(now-bowWallStarted).count())*bowSpeed;
+        else if(strike.Active())modelSeconds+=elapsed*strikeSpeed;
         else if(skillAnimating&&(classSkillMotionEnds||skillAnimation=="daejin"||skillAnimation=="geompung"))modelSeconds+=elapsed;
         else modelSeconds+=delta*(moving?speedFactor:1.f);
         if(!moving)return;
@@ -2129,7 +2131,7 @@ struct GameResources::Impl {
         float px=0,py=0;
         if(!characterView.Ready() && terrainView.ProjectSpawn(px,py) && scale>0 && px>=0 && px<=1 && py>=0 && py<=1)
             DrawSprite(dev,"world_position",{(px*width-originX)/scale-12,(py*height-originY)/scale-12,24,24});
-        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights();DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
+        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev,cameraPosition);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights();DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
         DrawTarget(dev);
         DrawCombatNotice(dev);
         if(!terrainError.empty()) {
@@ -2302,6 +2304,7 @@ struct GameResources::Impl {
 #include "FingerStrikeEffects.inc"
 #include "AmbushEffects.inc"
 #include "DarkStrikeEffects.inc"
+#include "NinjaBowUi.inc"
 #include "SpiritStrikeEffects.inc"
 #include "DarkOrbEffects.inc"
 #include "DispelEffects.inc"
@@ -2348,6 +2351,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(!a.LoadDispelEffects())throw std::runtime_error("Efectos de Anular magia incompatibles: "+a.dispelError);
         if(!a.LoadFlyingTalismanEffects()||!a.LoadFlyingTalismanFlight())throw std::runtime_error("Preparacion de Talisman volador incompatible: "+a.flyingTalismanError);
         if(!a.LoadLightningShotEffects())throw std::runtime_error("Efectos de Tiro relampago incompatibles: "+a.lightningShotError);
+        if(!a.LoadNinjaBow())throw std::runtime_error("Arco original incompatible: "+a.ninjaBowError);
         if(!a.LoadFireArrowEffects())throw std::runtime_error("Preparacion de Flecha de fuego incompatible: "+a.fireArrowError);
         if(!a.LoadFlameStrikeEffects())throw std::runtime_error("Efectos de Golpe de Llama incompatibles: "+a.flameStrikeError);
         if(!a.LoadDragonSwirlEffects())throw std::runtime_error("Efectos de Remolino de Dragón incompatibles: "+a.dragonSwirlError);
@@ -2490,7 +2494,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);

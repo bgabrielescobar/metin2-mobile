@@ -34,7 +34,7 @@
         CancelDarkAuraAim();
         // A second thumb can steer the next swing without resetting the
         // current attack pose or turning the held attack into a walk.
-        if(touchControls.AttackHeld()&&strike.Active())return;
+        if(touchControls.AttackHeld()&&(strike.Active()||bowAttack.Active()))return;
         CancelQuestTravel();
         if(!touchControls.AttackHeld())CancelCombat();
         CancelNpcApproach();CancelLootApproach();StopMovement();manualDriving=false;

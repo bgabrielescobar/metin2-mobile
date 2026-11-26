@@ -1,3 +1,4 @@
+#include <m2/input/BowAttack.h>
 #include <m2/net/GameClient.h>
 #include <m2/net/ControlPackets.h>
 #include <sodium.h>
@@ -188,6 +189,9 @@ struct GameClient::Impl {
     std::uint32_t comboWeapon=0;
     std::uint32_t comboVictim=0;double comboSpeed=1;float comboHeading=0;
     Clock::time_point comboStarted{},comboRecovery{};
+    struct BowState {std::uint32_t victim=0,generation=0,weapon=0;unsigned race=0;double speed=1;Clock::time_point started{};bool released=false;} bow;
+    Clock::time_point bowRecovery{};
+    void CancelBowAttack(){bow={};}
     GameNpcInteraction npc;
     std::deque<GameDamagePopup> damagePopups;
     std::uint64_t damagePopupSequence=0;
@@ -234,7 +238,7 @@ struct GameClient::Impl {
         actor.pvpFightWithLocal=world.arenaMode==ArenaMode::None?actor.duel==DuelState::Fighting:
             world.arenaMode==ArenaMode::Fighting&&arenaOpponents.count(actor.vid);
     }
-    void ResetCombat(){duels.clear();arenaOpponents.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
+    void ResetCombat(){CancelBowAttack();bowRecovery={};duels.clear();arenaOpponents.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
     void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
     void CloseTransport(){if(socket!=Invalid){Close(socket);socket=Invalid;}Erase(input);Erase(output);outputOffset=0;cipher.Reset();}
     void CloseAndErase(){CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
@@ -396,7 +400,7 @@ struct GameClient::Impl {
         packet[4]=stop?0:1;packet[6]=static_cast<unsigned char>(heading/5.0f);
         Write32(packet.data()+7,static_cast<std::uint32_t>(x));Write32(packet.data()+11,static_cast<std::uint32_t>(y));Write32(packet.data()+15,time);
         if(!Queue(packet.data(),packet.size()))return false;
-        if(!meleeSync)CancelMeleeCombo();
+        if(!meleeSync){CancelMeleeCombo();CancelBowAttack();}
         movementFrames.push_back({output.size(),static_cast<std::uint8_t>(stop?1:0)});
         if(stop)++movement.stopPacketsQueued;else{++movement.movePacketsQueued;lastMoveQueued=now;}
         movement.moving=!stop;movement.hasRequestedPosition=true;movement.lastRequestedX=x;movement.lastRequestedY=y;movement.lastPacketTime=time;
@@ -485,6 +489,7 @@ struct GameClient::Impl {
         if((m2::input::IsSuraSwordRace(world.race)||m2::input::IsNinjaSwordRace(world.race))&&
            (!weapon||world.mountVnum||world.appearanceRace!=world.race))return false;
         const auto now=Clock::now();
+        if(now<bowRecovery)return false;
         if(step==0){if(now<comboRecovery)return false;}
         else{
             if(!comboLive||comboContactsResolved!=m2::input::StrikeContactCount(comboStyle,comboStep)||vid!=comboVictim||step!=comboStep+1||weapon!=comboWeapon||style!=comboStyle)return false;
@@ -515,20 +520,43 @@ struct GameClient::Impl {
         const auto interval=std::chrono::milliseconds(m2::input::BasicMeleeAttackIntervalMs(world.points[17]));
         if(comboLive){
             if(vid!=comboVictim||!CanResolveMeleeImpact(now))return false;
-        }else if(comboManaged||now<comboRecovery||(combat.attacksQueued&&now-lastAttackQueued<interval))return false;
+        }else if(comboManaged||now<bowRecovery||now<comboRecovery||(combat.attacksQueued&&now-lastAttackQueued<interval))return false;
         return QueueMeleeHit(vid,now);
     }
-    bool SendBowAttack(std::uint32_t vid,std::uint32_t bowVnum){
+    bool BowEligible(std::uint32_t vid,std::uint32_t bowVnum)const{
         if((world.race!=1&&world.race!=5)||world.appearanceRace!=world.race||world.mountVnum||
            !bowVnum||EquippedMeleeWeapon()!=bowVnum||!MeleeEligible(vid,BasicBowReach))return false;
         const auto* arrows=FindInventoryItem(inventory,{1,EquippedArrowCell});
-        if(!arrows||!arrows->count||(world.skillGroup==1&&world.points[7]<5))return false;
+        return arrows&&arrows->count&&!(world.skillGroup==1&&world.points[7]<5);
+    }
+    bool BeginBowAttack(std::uint32_t vid,std::uint32_t weapon,float heading){
         const auto now=Clock::now();
-        const auto interval=std::chrono::milliseconds(m2::input::BasicMeleeAttackIntervalMs(world.points[17]));
-        if(comboLive||comboManaged||now<comboRecovery||(combat.attacksQueued&&now-lastAttackQueued<interval))return false;
-        if(!QueueTargetedShot(actors.at(vid),0))return false;
-        RecordBasicAttack(vid,now);
+        if(!BowEligible(vid,weapon)||!movement.clockReady||!std::isfinite(heading)||
+           comboLive||now<comboRecovery||now<bowRecovery)return false;
+        heading=std::fmod(heading,360.f);if(heading<0)heading+=360.f;
+        std::array<unsigned char,35> packet{};WriteFlyTarget(packet.data(),actors.at(vid));
+        auto* motion=packet.data()+16;Write16(motion,0x0301);Write16(motion+2,19);
+        motion[4]=3;motion[5]=m2::input::NinjaBowMotion;motion[6]=static_cast<unsigned char>(heading/5.f);
+        Write32(motion+7,static_cast<unsigned>(movement.hasRequestedPosition?movement.lastRequestedX:world.x));
+        Write32(motion+11,static_cast<unsigned>(movement.hasRequestedPosition?movement.lastRequestedY:world.y));
+        Write32(motion+15,ServerTimeMs());
+        if(!Queue(packet.data(),packet.size()))return false;
+        comboFrames.push_back(output.size());++combat.comboMotionsQueued;++combat.revision;
+        const double speed=std::clamp(world.points[17],50,200)/100.;
+        bow={vid,actors.at(vid).generation,weapon,world.race,speed,now,false};
+        bowRecovery=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(m2::input::NinjaBowDuration/speed));
         return true;
+    }
+    bool SendBowAttack(std::uint32_t vid,std::uint32_t weapon){
+        if(!bow.victim||bow.released||vid!=bow.victim||weapon!=bow.weapon||world.race!=bow.race||
+           !BowEligible(vid,weapon)||actors.at(vid).generation!=bow.generation)return false;
+        const auto now=Clock::now();
+        const double elapsed=std::chrono::duration<double>(now-bow.started).count()*bow.speed;
+        const auto release=m2::input::NinjaBowRelease(bow.race);
+        if(elapsed+.002<release||elapsed>release+.2||elapsed>=m2::input::NinjaBowDuration)return false;
+        std::array<unsigned char,5> shot{};Write16(shot.data(),0x0403);Write16(shot.data()+2,shot.size());
+        if(!Queue(shot.data(),shot.size()))return false;
+        bow.released=true;RecordBasicAttack(vid,now);return true;
     }
     bool ResolveFreeMeleeImpact(std::uint32_t preferredVid){
         const auto now=Clock::now();
@@ -1339,6 +1367,8 @@ bool GameClient::SendStop(std::int32_t x,std::int32_t y,float heading){return im
 bool GameClient::SetWalking(bool walking){return impl_->SetWalking(walking);}
 bool GameClient::SendTarget(std::uint32_t vid){return impl_->SendTarget(vid);}
 bool GameClient::SendMeleeAttack(std::uint32_t vid){return impl_->SendMeleeAttack(vid);}
+bool GameClient::BeginBowAttack(std::uint32_t vid,std::uint32_t weapon,float heading){return impl_->BeginBowAttack(vid,weapon,heading);}
+void GameClient::CancelBowAttack(){impl_->CancelBowAttack();}
 bool GameClient::SendBowAttack(std::uint32_t vid,std::uint32_t bowVnum){return impl_->SendBowAttack(vid,bowVnum);}
 bool GameClient::PickUpItem(std::uint32_t vid){return impl_->PickUpItem(vid);}
 const GameGroundItems& GameClient::GroundItems()const{return impl_->ground;}

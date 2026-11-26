@@ -56,7 +56,7 @@ class NinjaDaggerTests(unittest.TestCase):
         with ZipFile(output) as archive:
             data = json.loads(archive.read('assets/audio/manifest.json'))
             missing_path = 'sound/pc2/assassin/dualhand_sword/combo7.wav'
-            self.assertEqual(data['missing_samples'], [dict(animation='5/attack_dagger7',time=.066,file=missing_path)])
+            self.assertIn(dict(animation='5/attack_dagger7',time=.066,file=missing_path),data['missing_samples'])
             with self.assertRaises(FileNotFoundError):
                 audio.sound_file(missing_path)
             for race,pack,pc in ((1,'sound_m','pc'),(5,'sound2','pc2')):

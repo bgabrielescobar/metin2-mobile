@@ -137,7 +137,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
-    NinjaBow,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
+    NinjaBow,NinjaBowMale,NinjaBowFast,NinjaBowMaleFast,NinjaBowCancel,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
     SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,NinjaSwordCombo,NinjaSwordComboMale,NinjaDaggerCombo,NinjaDaggerComboMale,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
@@ -910,7 +910,8 @@ void QuestPortalDestinationProtocol(Socket socket,ServerCipher& cipher){
     AwaitClose(socket);
 }
 
-void NinjaBowProtocol(Socket socket,ServerCipher& cipher){
+void NinjaBowProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
+    SkillPoint(socket,cipher,17,scenario==Scenario::NinjaBowFast||scenario==Scenario::NinjaBowMaleFast?200:100);
     auto mob=AddActorBytes(5002,101,0);
     Put32(mob,12,471200);Put32(mob,16,964200);
     EncryptedSend(socket,cipher,mob);
@@ -931,6 +932,10 @@ void NinjaBowProtocol(Socket socket,ServerCipher& cipher){
     auto aim=ActorIdBytes(0x0404,5002,16);
     Put32(aim,8,471100);Put32(aim,12,964200);
     Check(EncryptedReceive(socket,cipher,16)==aim,"basic bow targeting uses the current VID and coordinates");
+    const auto motion=EncryptedReceive(socket,cipher,19);
+    Check(motion[0]==1&&motion[1]==3&&motion[4]==3&&motion[5]==14&&motion[6]==18&&
+          Get32(motion,7)==469300&&Get32(motion,11)==964200,"bow starts with original FUNC_COMBO/14");
+    if(scenario==Scenario::NinjaBowCancel){ActorBarrier(socket,cipher,6);AwaitClose(socket);return;}
     Check(EncryptedReceive(socket,cipher,5)==Frame(0x0403,5),"basic bow shot follows targeting with type zero");
     auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,125);
     EncryptedSend(socket,cipher,damage);
@@ -1649,7 +1654,8 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     const bool heal=scenario==Scenario::ShamanHeal||scenario==Scenario::ShamanHealFull;
     const bool ally=scenario==Scenario::ShamanAllyBuff||scenario==Scenario::ShamanAllyHeal;
     if(heal||ally){Put16(main,8,7);main[117]=scenario==Scenario::ShamanAllyBuff?1:2;}
-    if(scenario==Scenario::NinjaBow)Put16(main,8,1);
+    if(scenario==Scenario::NinjaBow||scenario==Scenario::NinjaBowFast||scenario==Scenario::NinjaBowCancel)Put16(main,8,1);
+    if(scenario==Scenario::NinjaBowMale||scenario==Scenario::NinjaBowMaleFast)Put16(main,8,5);
     if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo){
         std::memcpy(main.data()+75,"enter_the_east.mp3",18);
         Put32(main,100,0x3e800000); // 0.25 as an IEEE-754 float.
@@ -1744,7 +1750,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::AmbushContact||scenario==Scenario::AmbushContactDuel||scenario==Scenario::AmbushContactExpired){AmbushContactProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(scenario==Scenario::SkillRange||scenario==Scenario::SkillRangeHuge||scenario==Scenario::SkillRangeLost||scenario==Scenario::SkillRangeAlly){SkillRangeProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
-    if(scenario==Scenario::NinjaBow){NinjaBowProtocol(socket,cipher);return;}
+    if(scenario>=Scenario::NinjaBow&&scenario<=Scenario::NinjaBowCancel){NinjaBowProtocol(socket,cipher,scenario);return;}
     if(scenario>=Scenario::Combat && scenario<=Scenario::CombatTruncated){CombatProtocol(socket,cipher,scenario);return;}
     if(scenario==Scenario::Offensive||scenario==Scenario::TwoHandOffensive){OffensiveProtocol(socket,cipher,scenario==Scenario::TwoHandOffensive);return;}
     if(scenario==Scenario::SpiritPulse){SpiritPulseProtocol(socket,cipher);return;}
@@ -2407,9 +2413,9 @@ void ConsumableTest(){
     until([&]{return !client.Inventory().action.pending;});Check(client.Inventory().action.timeouts==1&&client.Inventory().action.completed==3&&client.Inventory().action.sentByKind[8]==3,"no response releases gate without fake success or automatic retry");
     actorPermit.store(7);client.Cancel();Check(client.Inventory().items.empty()&&client.Inventory().action.sentByKind[8]==0,"use state resets on cancel");server.Join();
 }
-void NinjaBowTest(){
+void NinjaBowTest(Scenario scenario=Scenario::NinjaBow){
     actorPermit.store(0);
-    Server server([](Socket socket){Protocol(socket,Scenario::NinjaBow);});
+    Server server([=](Socket socket){Protocol(socket,scenario);});
     GameClient client;
     Check(!client.SendBowAttack(5002,2000),"bow rejects a shot outside the world");
     Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"bow test login");
@@ -2425,14 +2431,31 @@ void NinjaBowTest(){
     };
     stage(1);Check(client.SendTarget(5002),"bow test requests target");
     actorPermit.store(1);stage(2);
-    Check(!client.SendBowAttack(5002,2000),"confirmed enemy is beyond bow range");
+    Check(!client.BeginBowAttack(5002,2000,90),"confirmed enemy is beyond bow range");
     actorPermit.store(2);stage(3);
-    Check(!client.SendBowAttack(5002,2000),"bow requires equipped arrows");
+    Check(!client.BeginBowAttack(5002,2000,90),"bow requires equipped arrows");
     actorPermit.store(3);stage(4);
-    Check(!client.SendBowAttack(5002,2000),"dagger group bow shot requires five mana");
+    Check(!client.BeginBowAttack(5002,2000,90),"dagger group bow shot requires five mana");
     actorPermit.store(4);stage(5);
-    Check(!client.SendBowAttack(5002,2001)&&!client.SendMeleeAttack(5002),"bow rejects stale equipment and target is outside melee range");
-    Check(client.SendBowAttack(5002,2000)&&!client.SendBowAttack(5002,2000),"basic bow queues one shot at range and throttles a duplicate");
+    Check(!client.BeginBowAttack(5002,2001,90)&&!client.SendMeleeAttack(5002),"bow rejects stale equipment and target is outside melee range");
+    Check(!client.SendBowAttack(5002,2000),"bow cannot shoot without its motion");
+    Check(client.BeginBowAttack(5002,2000,90)&&!client.BeginBowAttack(5002,2000,90),"one bow windup");
+    Check(!client.SendBowAttack(5002,2000),"bow cannot release immediately");
+    const bool male=scenario==Scenario::NinjaBowMale||scenario==Scenario::NinjaBowMaleFast;
+    const double speed=scenario==Scenario::NinjaBowFast||scenario==Scenario::NinjaBowMaleFast?2.:1.;
+    const auto started=std::chrono::steady_clock::now();
+    if(scenario==Scenario::NinjaBowCancel){
+        client.CancelBowAttack();Check(!client.BeginBowAttack(5002,2000,90),"cancel retains bow recovery");
+    }
+    const double release=(male?.559611:.85)/speed;
+    while(std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count()<release+.006){
+        client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if(scenario==Scenario::NinjaBowCancel){
+        Check(!client.SendBowAttack(5002,2000)&&client.Combat().attacksQueued==0,"canceled windup sends no arrow");
+        actorPermit.store(5);stage(6);actorPermit.store(6);client.Cancel();server.Join();return;
+    }
+    Check(client.SendBowAttack(5002,2000)&&!client.SendBowAttack(5002,2000),"one shot at the original release time");
     const auto* arrows=FindInventoryItem(client.Inventory(),{1,279});
     Check(client.Combat().attacksQueued==1&&!client.Combat().attacksSent&&!client.Combat().damagePacketsReceived&&
           arrows&&arrows->count==1&&client.World().points[7]==5,"bow waits for authoritative damage, arrow and mana updates");

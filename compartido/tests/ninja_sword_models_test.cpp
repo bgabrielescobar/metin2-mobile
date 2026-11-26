@@ -1,3 +1,4 @@
+#include <m2/input/BowAttack.h>
 #include <m2/input/SwordCombo.h>
 #include <m2/model/Skinning.h>
 #include <m2/model/AttachmentPose.h>
@@ -18,15 +19,15 @@ std::vector<std::uint8_t> Read(const Path& path){
 void CheckAt(bool ok,int line){if(!ok)throw std::runtime_error("Ninja sword skin/weapon contract failed at line "+std::to_string(line));}
 #define Check(ok) CheckAt((ok),__LINE__)
 int main(int argc,char** argv){try{
-    Check(argc==3||argc==4);const bool daggers=argc==4&&std::string(argv[3])=="--daggers";
+    Check(argc==3||argc==4);const bool daggers=argc==4&&std::string(argv[3])=="--daggers",bow=argc==4&&std::string(argv[3])=="--bow";
     const Path root=argv[1],skins=argv[2];std::string error;
     auto manifestBytes=Read(root/"manifest.json");rapidjson::Document manifest;
     manifest.Parse(reinterpret_cast<const char*>(manifestBytes.data()),manifestBytes.size());Check(!manifest.HasParseError());
     auto bytes=Read(skins/"manifest.json");rapidjson::Document catalog;
     catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());Check(!catalog.HasParseError());
     unsigned clips=0,armors=0;
-    for(unsigned race:{1u,5u})for(unsigned step=0;step<(daggers?8u:7u);++step){
-        const std::string prefix=daggers?"attack_dagger":"attack";
+    for(unsigned race:{1u,5u})for(unsigned step=0;step<(bow?1u:daggers?8u:7u);++step){
+        const std::string prefix=bow?"attack_bow":daggers?"attack_dagger":"attack";
         const std::string clip=step?prefix+std::to_string(step+1):prefix;
         const auto base=root/("race"+std::to_string(race))/clip;
         bytes=Read(base.string()+".m2bones");BoneAnimation bones;
@@ -35,9 +36,9 @@ int main(int argc,char** argv){try{
         Check(DecodeAttachment(bytes.data(),bytes.size(),hands,error));
         const auto& timing=daggers?m2::input::NinjaDaggerMotionsForRace(race)[step]:
             step<4?m2::input::SwordComboForRace(race)[step]:m2::input::NinjaSwordMotions[step];
-        Check(std::abs(bones.duration-timing.duration)<.00001&&bones.frames==hands.frames&&
+        Check(std::abs(bones.duration-(bow?m2::input::NinjaBowDuration:timing.duration))<.00001&&bones.frames==hands.frames&&
               bones.duration==hands.duration&&bones.fps==hands.fps);
-        Check(hands.hands==(daggers?2u:1u));
+        Check(hands.hands==((bow||daggers)?2u:1u));
         for(unsigned side=0;side<hands.hands;++side){
             bool animated=false;
             for(unsigned frame=0;frame<hands.frames;++frame){
@@ -72,7 +73,7 @@ int main(int argc,char** argv){try{
         }
         ++clips;
     }
-    Check(clips==(daggers?16u:14u)&&armors>=clips);
-    std::cout<<"PASS original Ninja "<<(daggers?"daggers":"sword")<<": "<<clips<<" clips, "<<armors<<" armor reconstructions and matching weapon tracks\n";
+    Check(clips==(bow?2u:daggers?16u:14u)&&armors>=clips);
+    std::cout<<"PASS original Ninja "<<(bow?"bow":daggers?"daggers":"sword")<<": "<<clips<<" clips, "<<armors<<" armor reconstructions and matching weapon tracks\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

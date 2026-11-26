@@ -34,7 +34,8 @@ bool DecodeParts(const void* bytes,std::size_t size,unsigned maxParts,unsigned m
         if(size-offset<partHeader)return fail();
         const auto* part=data+offset;
         const auto positions=U32(part+160),indices=U32(part+164),uvs=U32(part+168);
-        if(!positions||positions>512||!indices||indices%3||indices>maxIndices||!uvs||uvs>512)return fail();
+        // The original Assassin arrow has 547 UV coordinates (53 positions).
+        if(!positions||positions>512||!indices||indices%3||indices>maxIndices||!uvs||uvs>2048)return fail();
         offset+=partHeader;
         const std::size_t stride=4+12*positions+8*indices+8*uvs;
         if(size-offset<stride*frames)return fail();

@@ -13,6 +13,7 @@ struct HomingEffectProfile {
     float homingDeadZoneSquared=0.f;
     bool accelerationFollowsHeading=false;
     float impactRadius=10.f;
+    double trailLength=.15;
 };
 inline constexpr HomingEffectProfile DarkStrikeFlightProfile{3000.f,100.f,3.141592654f,4.,10000.f};
 inline constexpr HomingEffectProfile SpiritStrikeFlightProfile{3000.f,100.f,3.141592654f,3.34,10000.f,true,.001f,true};
@@ -20,6 +21,8 @@ inline constexpr HomingEffectProfile DarkOrbFlightProfile{3000.f,100.f,3.1415926
 inline constexpr HomingEffectProfile DispelFlightProfile(unsigned grade){
     return {grade==3?1500.f:1000.f,100.f,3.141592654f,3.,10000.f,true,.001f,true,10.f};
 }
+
+inline constexpr HomingEffectProfile NinjaArrowFlightProfile{4000.f,0.f,3.141592654f,2500./4000.+1./60.,2500.f,true,0.f,true,20.f,.18};
 
 // Presentation only. The server resolves the shot independently.
 class SwordShotFlight {
@@ -76,7 +79,7 @@ public:
             for(unsigned i=0;i<3;++i)position_[i]+=direction_[i]*distance;
             age_+=Step;
             trail_.push_back(position_);
-            if(trail_.size()>1+unsigned(TrailLength/Step+.5))trail_.pop_front();
+            if(trail_.size()>1+unsigned(profile_.trailLength/Step+1e-6))trail_.pop_front();
             observe(*this);
         }
     }

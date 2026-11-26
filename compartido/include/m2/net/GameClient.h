@@ -360,6 +360,8 @@ public:
     // True means queued; neither it nor attacksSent confirms a landed hit.
     bool SendMeleeAttack(std::uint32_t vid);
     bool SendBowAttack(std::uint32_t vid,std::uint32_t bowVnum);
+    bool BeginBowAttack(std::uint32_t vid,std::uint32_t bowVnum,float headingDegrees);
+    void CancelBowAttack();
     // Original warrior sword combo type 0. Queues CG_MOVE/FUNC_COMBO with
     // arguments 14..17 at the current requested position, without displacement.
     // A motion grants one timed impact; no hit is confirmed by this call.
