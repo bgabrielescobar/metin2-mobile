@@ -86,16 +86,21 @@ bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string
     if(clip.poseBytes>budget_-poseBytes_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
     clips_.emplace(name,clip);poseBytes_+=clip.poseBytes;return true;
 }
-bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart){
+bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double blendClock){
     if(!std::isfinite(seconds)||seconds<0||!std::isfinite(blendSeconds)||blendSeconds<0||
+       (blendClock!=-1&&(!std::isfinite(blendClock)||blendClock<0))||
        clips_.find(name)==clips_.end())return false;
     if(name==current_&&!restart)return true;
     previous_.clear();
     if(blendSeconds>0&&Sample(seconds,previousFrame_))previous_=current_;
-    current_=name;started_=seconds;blendSeconds_=blendSeconds;loop_=loop;++changes_;return true;
+    current_=name;started_=seconds;blendSeconds_=blendSeconds;loop_=loop;
+    externalBlendClock_=blendClock>=0;blendStarted_=externalBlendClock_?blendClock:seconds;
+    ++changes_;return true;
 }
-bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& weight)const{
-    const auto elapsed=seconds-started_;
+bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& weight,double blendClock)const{
+    if(!std::isfinite(seconds)||seconds<0)return false;
+    if(externalBlendClock_&&(!std::isfinite(blendClock)||blendClock<0))return false;
+    const auto elapsed=(externalBlendClock_?blendClock:seconds)-blendStarted_;
     if(previous_.empty()||!std::isfinite(elapsed)||elapsed<0||elapsed>=blendSeconds_)return false;
     const float t=float(elapsed/blendSeconds_);
     previous=previousFrame_;weight=1.f-t*t*(3.f-2.f*t);

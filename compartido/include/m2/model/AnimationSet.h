@@ -21,11 +21,13 @@ public:
     bool Add(const std::string& name,const ModelData&,std::string& error);
     // seconds is the same monotonic clock passed to Sample. Selecting the
     // current clip is idempotent unless restart is explicitly requested.
-    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false);
+    // An explicit blendClock uses elapsed real time for the transition while
+    // seconds remains the independently scaled clip playback clock.
+    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false,double blendClock=-1);
     bool Sample(double seconds,FrameSample& output)const;
     const AnimationClip* CurrentClip()const;
     const std::string& Previous()const{return previous_;}
-    bool SampleTransition(double seconds,FrameSample& previous,float& weight)const;
+    bool SampleTransition(double seconds,FrameSample& previous,float& weight,double blendClock=-1)const;
     const std::string& Current()const{return current_;}
     std::size_t Count()const{return clips_.size();}
     std::size_t PoseBytes()const{return poseBytes_;}
@@ -36,7 +38,8 @@ private:
     std::map<std::string,AnimationClip> clips_;
     std::string current_,previous_;
     FrameSample previousFrame_;
-    double started_=0,blendSeconds_=0;
+    double started_=0,blendSeconds_=0,blendStarted_=0;
+    bool externalBlendClock_=false;
     bool loop_=true;
     std::uint32_t changes_=0;
 };

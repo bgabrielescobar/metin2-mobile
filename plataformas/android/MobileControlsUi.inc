@@ -69,7 +69,7 @@
         const float dx=nx-localPosition.x,dy=ny-localPosition.y,distance=std::hypot(dx,dy);
         if(distance>.001f){
             heading=std::atan2(dx,dy)*180.f/3.141592654f;if(heading<0)heading+=360;
-            if(!moving){moving=true;route.clear();routeIndex=0;characterView.SetAnimation(runMode?"run":"walk",modelSeconds);
+            if(!moving){moving=true;route.clear();routeIndex=0;ApplyLocalLocomotion();
                 if(game.SendMove(GlobalX(),GlobalY(),heading))lastMovePacket=now;}
             localPosition={nx,ny};localHeight=z;predictedDistance+=distance;manualDistance+=distance;++manualSteps;manualBlocked=false;
             if(now-lastMovePacket>=std::chrono::milliseconds(125)&&game.SendMove(GlobalX(),GlobalY(),heading))lastMovePacket=now;

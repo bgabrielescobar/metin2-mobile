@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -62,6 +63,9 @@ std::array<float,16> ModelMatrix(const std::array<float,3>& position,float angle
 }
 }
 struct CharacterView::Impl {
+    double transitionClock=-1;
+    static double RealTime(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+    double TransitionTime()const{return transitionClock>=0?transitionClock:RealTime();}
     struct Material {std::uint32_t first=0,count=0;GLuint texture=0;bool cutout=true;};
     GLuint program=0,vao=0,uv=0,indices=0;
     GLint camera=-1,model=-1,blend=-1,previousBlend=-1,previousWeight=-1,diffuse=-1,alphaCutout=-1,tint=-1;
@@ -96,7 +100,7 @@ struct CharacterView::Impl {
             if(vao)glDeleteVertexArrays(1,&vao);if(program)glDeleteProgram(program);
         }
         program=vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();clipTimings.clear();animations=m2::model::AnimationSet{};
-        stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;
+        stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;transitionClock=-1;
     }
 };
 CharacterView::CharacterView():impl_(new Impl){}
@@ -213,21 +217,26 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     a.animations=std::move(next);a.UpdateStats();return true;
 }
 bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart){
-    auto& a=*impl_;if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop,restart))return false;
+    auto& a=*impl_;const auto now=Impl::RealTime();
+    if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop,restart,now))return false;
+    if(a.transitionClock>=0)a.transitionClock=std::max(a.transitionClock,now);
     if(a.stats.motion!=name){
         a.previousFrame=std::numeric_limits<std::uint32_t>::max();a.stats.sampledFrame=0;a.stats.interpolation=0;
     }
     a.UpdateStats();return true;
 }
+void CharacterView::SetTransitionClock(double seconds){
+    if(std::isfinite(seconds)&&seconds>=0)impl_->transitionClock=seconds;
+}
 const std::string& CharacterView::CurrentAnimation()const{return impl_->animations.Current();}
 bool CharacterView::SamplePose(double seconds,m2::model::FrameSample& out)const{return Ready()&&impl_->animations.Sample(seconds,out);}
 const std::string& CharacterView::PreviousAnimation()const{return impl_->animations.Previous();}
 bool CharacterView::SampleTransition(double seconds,m2::model::FrameSample& previous,float& weight)const{
-    return Ready()&&impl_->animations.SampleTransition(seconds,previous,weight);
+    return Ready()&&impl_->animations.SampleTransition(seconds,previous,weight,impl_->TransitionTime());
 }
 CharacterView::Impl::Transition CharacterView::Impl::GetTransition(double seconds)const{
     Transition transition;
-    if(animations.SampleTransition(seconds,transition.frame,transition.weight))
+    if(animations.SampleTransition(seconds,transition.frame,transition.weight,TransitionTime()))
         transition.buffer=poseBuffers.at(animations.Previous());
     return transition;
 }

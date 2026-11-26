@@ -31,6 +31,8 @@ public:
     // pose buffers. Switching does not decode or recreate any texture.
     bool AddAnimation(const std::string& name,const m2::model::ModelData&,std::string& error);
     bool SetAnimation(const std::string& name,double seconds=0,double blendSeconds=0,bool loop=true,bool restart=false);
+    // Pin steady_clock seconds since epoch for the world's body, weapon and shadow passes.
+    void SetTransitionClock(double seconds);
     const std::string& CurrentAnimation()const;
     bool SamplePose(double seconds,m2::model::FrameSample&)const;
     const std::string& PreviousAnimation()const;

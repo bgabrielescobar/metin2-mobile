@@ -1274,7 +1274,7 @@ struct GameResources::Impl {
     void StopMovement(bool arrived=false) {
         EndWalkMarker(arrived);
         if(moving){game.SendStop(GlobalX(),GlobalY(),heading);if(arrived){++movementArrivals;worldWalkTest={};worldSeamTest={};seamSearchAttempted=walkSearchAttempted=false;}}
-        moving=false;route.clear();routeIndex=0;SelectBowRootGait(m2::model::RootGait::Idle,std::chrono::steady_clock::now());if(!deathPose&&!game.SkillCastMs())characterView.SetAnimation("idle",modelSeconds);
+        moving=false;route.clear();routeIndex=0;SelectBowRootGait(m2::model::RootGait::Idle,std::chrono::steady_clock::now());if(!deathPose&&!game.SkillCastMs())ApplyLocalLocomotion();
     }
     bool StartRoute(m2::world::TerrainPoint destination,bool markGroundDestination=false) {
         if(page!=4||skillsOpen||game.Skills().pending||game.SkillCastMs()||game.GetState()!=m2::net::GameState::World||!characterView.Ready()||!movementCellValid||game.Combat().dead||game.Combat().stunned||game.World().points[5]<=0||game.GroundItems().pending||game.Revival().pending)return false;
@@ -1291,14 +1291,14 @@ struct GameResources::Impl {
         if(markGroundDestination){TrackDirectRoute();StartWalkMarker(route.back());}
         const auto now=std::chrono::steady_clock::now();lastMovement=now;
         SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,now);
-        characterView.SetAnimation(runMode?"run":"walk",modelSeconds);
+        ApplyLocalLocomotion();
         if(game.SendMove(GlobalX(),GlobalY(),heading))lastMovePacket=now;
         WorldReport();return true;
     }
     void ToggleRun() {
         if(game.GetState()!=m2::net::GameState::World||strike.Active()||bowAttack.Active())return;
         const bool next=!runMode;if(!game.SetWalking(!next))return;runMode=next;
-        if(moving){SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,std::chrono::steady_clock::now());characterView.SetAnimation(runMode?"run":"walk",modelSeconds);}
+        if(moving){SelectBowRootGait(runMode?m2::model::RootGait::Run:m2::model::RootGait::Walk,std::chrono::steady_clock::now());ApplyLocalLocomotion();}
         WorldReport();Report();
     }
     void UpdateMovement() {
@@ -1697,6 +1697,7 @@ struct GameResources::Impl {
         UpdateSwordShotEffects();
         UpdateRemoteSwordShots();
         UpdateCombat();
+        UpdateBowLocomotion();
         UpdateFlameSpiritEffects();
         UpdateDarkProtectionEffects();
         PruneFearEffects();
@@ -2083,7 +2084,9 @@ struct GameResources::Impl {
         terrainView.SetFocusPosition(renderFocus);
         const m2::world::CollisionVec cameraPosition{
             renderFocus[0]+eye[0],renderFocus[1]+eye[1],renderFocus[2]+80.f+eye[2]};
-        UpdateArmor();UpdateWeapon();UpdateBowLocomotion();
+        UpdateArmor();UpdateWeapon();
+        characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
+        UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
         terrainView.PrepareCamera(width,height);UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose);
         if(terrainView.Ready()){

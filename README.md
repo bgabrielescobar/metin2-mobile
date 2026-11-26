@@ -1,3 +1,17 @@
+# Android 1.0.130 · Reloj real para la mezcla visual local
+
+Las transiciones visuales del personaje local usan un reloj real independiente de la reproducción del clip. Cambiar la velocidad de ataque o movimiento ya no acorta ni alarga la duración de la mezcla. La corrección está en `CharacterView`, compartido por las clases locales; el muestreo de las animaciones conserva su reloj escalado. El comportamiento anterior de `AnimationSet` sigue disponible cuando no se proporciona un reloj de transición explícito.
+
+Cuerpo, ambas manos y sombra comparten un instante de mezcla por fotograma. Seleccionar una animación registra el instante real del evento, mientras los pases de dibujo reutilizan la misma muestra. Se mantienen los clips y las pistas de manos originales.
+
+El Ninja con arco usa 0,15 s para entrar o cambiar de marcha y 0,5 s al renovar la espera; el retorno del disparo conserva sus 0,1 s. Las entradas de joystick, ruta, parada y cambio caminar/correr seleccionan directamente la pose del arco, conservando la pose anterior para la transición. Cambiar la velocidad de movimiento reinicia la reproducción de esa marcha, como el `Stop`/`Move` de PC. La selección también se actualiza en el paso lógico antes de dibujar. La carga o recuperación incompleta de poses devuelve el control a la locomoción común.
+
+Validación: 792 pesos de salida del SDK original, reproducción a velocidades 0/50/100/200/300, duraciones de 0,05/0,1/0,15/0,5 s, clip pausado, muestreo repetido de cuerpo/manos/sombra, reinicio del mismo clip, relojes inválidos y compatibilidad con el reloj anterior. Se comprueban también los perfiles de desplazamiento, las secuencias del Ninja y las reconstrucciones con armaduras. Catorce pruebas nativas y 437 pruebas de Python, con 9 omitidas.
+
+Pendientes: comprobación visual en el Samsung, mezcla completa de huesos y de varios controles de Granny (la pose anterior del render sigue congelada durante la transición), acumulación de ataques/habilidades y otros modos, combate montado y barridos `HitPosition`. El port completo de las clases continúa abierto.
+
+[APK firmado 1.0.130](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.129 · Mezcla del desplazamiento con arco
 
 El desplazamiento local del Ninja con arco conserva las contribuciones de los clips al cambiar entre caminar y correr. Reproduce las curvas de entrada/salida de 0,15 s usadas por `Move`, `SetWalkMode` y `SetRunMode`, normaliza las pistas con extracción y respeta `GrannyTrackWeightEpsilon` (0,001). Una contribución de espera sin extracción no reduce artificialmente la velocidad del clip entrante. Cuando espera es el movimiento actual, la traslación se detiene como en `CActorInstance::__AccumulationMovement`.

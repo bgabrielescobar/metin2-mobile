@@ -10,7 +10,7 @@ inline bool IsBowLocomotion(std::string_view clip){
     return false;
 }
 enum class BowGait {Idle,Walk,Run};
-struct BowLocomotionFrame {const char* clip=nullptr;double seconds=0,blend=.1;bool changed=false;};
+struct BowLocomotionFrame {const char* clip=nullptr;double seconds=0,blend=.15;bool changed=false;};
 // PC registers WAIT variants with weights 70/30 and queues the next WAIT with a 0.5 s blend.
 // The caller supplies the original GR2 durations and a random integer in [0,99].
 class BowLocomotion {
@@ -28,7 +28,7 @@ public:
             if(gait==BowGait::Idle)variant_=unsigned(roll())%100>=70?1:0;
         }
         const auto index=gait==BowGait::Idle?variant_:gait==BowGait::Walk?2:3;
-        return {BowLocomotionClips[index],now-started_,repeat?.5:.1,entry||repeat};
+        return {BowLocomotionClips[index],now-started_,repeat?.5:.15,entry||repeat};
     }
 private:
     bool active_=false;BowGait gait_=BowGait::Idle;unsigned variant_=0;

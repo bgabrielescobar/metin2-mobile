@@ -19,6 +19,7 @@
     struct ArrowImpact {std::array<float,3> position;std::uint32_t started;};
     std::deque<ArrowImpact> arrowImpacts;
     m2::model::BowLocomotion localBowLocomotion;
+    double localBowLocomotionRate=-1;
     std::map<std::uint32_t,m2::model::BowLocomotion> remoteBowLocomotion;
     std::map<std::uint32_t,m2::model::ActorPoseTransition> remoteBowPoseTransitions;
     m2::model::LoopSoundCursor localBowSteps;
@@ -66,9 +67,9 @@
     }
     void CancelBowWindup(){
         game.CancelBowAttack();bowAttack.Cancel();
-        if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
+        if(characterView.CurrentAnimation()=="attack_bow")ApplyLocalLocomotion(.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();bowRootMixer.Reset();bowRootMixerRace=8;}
+    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();localBowLocomotionRate=-1;remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();bowRootMixer.Reset();bowRootMixerRace=8;}
     float LocalMovementSpeed()const{
         return NinjaBowSelected()&&!game.World().mountVnum?-bowRootMotion[modelRace/4][runMode?1:0].velocity[1]:(runMode?runSpeed:walkSpeed);
     }
@@ -91,26 +92,33 @@
         }
         bowRootMixer.Reset();bowRootMixerRace=8;return seconds*LocalMovementSpeed()*speedRatio;
     }
-    void UpdateBowLocomotion(){
+    void ApplyLocalLocomotion(double blend=-1){
+        if(!UpdateBowLocomotion(true,blend))characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds,blend>=0?blend:0);
+    }
+    bool UpdateBowLocomotion(bool force=false,double blend=-1){
         const auto& current=characterView.CurrentAnimation();
         const bool bowClip=m2::model::IsBowLocomotion(current);
         const bool eligible=game.GetState()==m2::net::GameState::World&&NinjaBowSelected()&&!game.World().mountVnum&&!game.Combat().dead&&!game.Combat().stunned&&
             !bowAttack.Active()&&!strike.Active()&&!skillAnimating&&!game.SkillCastMs()&&
-            (bowClip||current=="idle"||current=="walk"||current=="run");
+            (force||bowClip||current=="idle"||current=="walk"||current=="run");
         if(!eligible){
-            localBowLocomotion.Reset();localBowSteps.Reset();
+            localBowLocomotion.Reset();localBowLocomotionRate=-1;localBowSteps.Reset();
             if(bowClip)characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds,.1);
-            return;
+            return false;
         }
-        for(const auto* clip:m2::model::BowLocomotionClips)if(!characterView.HasAnimation(clip)){localBowLocomotion.Reset();return;}
+        for(const auto* clip:m2::model::BowLocomotionClips)if(!characterView.HasAnimation(clip)||!battleBones.count(clip)){localBowLocomotion.Reset();localBowLocomotionRate=-1;return false;}
         if(!bowClip)localBowLocomotion.Reset();
+        const auto rate=std::clamp(game.World().points[19]/100.,0.,3.);
+        if(moving&&localBowLocomotionRate>=0&&localBowLocomotionRate!=rate)localBowLocomotion.Reset();
+        localBowLocomotionRate=moving?rate:-1;
         const auto gait=!moving?m2::model::BowGait::Idle:runMode?m2::model::BowGait::Run:m2::model::BowGait::Walk;
         const auto frame=localBowLocomotion.Sample(gait,modelSeconds,
             {battleBones.at("idle_bow").duration,battleBones.at("idle_bow_alt").duration},modelRace,[]{return std::rand()%100;});
-        if(frame.changed)characterView.SetAnimation(frame.clip,modelSeconds,frame.blend,true,true);
+        if(frame.changed)characterView.SetAnimation(frame.clip,modelSeconds,blend>=0?blend:frame.blend,true,true);
         if(frame.changed||gait!=m2::model::BowGait::Run)localBowSteps.Reset();
         if(gait==m2::model::BowGait::Run)if(const auto* cues=AnimationSoundCues(modelRace,"run_bow"))
             localBowSteps.Consume(*cues,frame.seconds,battleBones.at("run_bow").duration,[&](unsigned clip){return PlayGameSound(clip);});
+        return true;
     }
     bool BeginLocalBow(std::uint32_t vid,float direction){
         if(bowAttack.Active()||!NinjaBowReady()||moving)return false;
