@@ -11,7 +11,13 @@
         m2::effects::SwordShotFlight motion;
         std::uint32_t target=0,generation=0,launched=0;
         std::array<float,3> goal{};
-    } basicArrow;
+    };
+    std::deque<BasicArrow> localBasicArrows;
+    EffectView arrowImpactView;
+    std::array<m2::effects::BakedEffect,4> arrowImpactLayers;
+    double arrowImpactDuration=0;
+    struct ArrowImpact {std::array<float,3> position;std::uint32_t started;};
+    std::deque<ArrowImpact> arrowImpacts;
     std::map<std::uint32_t,m2::model::RemoteBowAttack> remoteBowCursors;
     std::deque<BasicArrow> remoteBasicArrows;
     bool LoadNinjaBow(){
@@ -27,7 +33,7 @@
                !m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,ninjaBowError)||hands.hands!=2||
                std::abs(hands.duration-m2::input::NinjaBowDuration)>.00001)return false;
         }
-        return ninjaArrowView.Load({std::move(texture),m2::assets::DecodedTexture{1,1,{255,255,255,255}}},ninjaBowError);
+        return ninjaArrowView.Load({std::move(texture),m2::assets::DecodedTexture{1,1,{255,255,255,255}}},ninjaBowError)&&LoadArrowImpact();
     }
     bool NinjaBowReady()const{
         return NinjaBowSelected()&&TargetedBasicWeaponEquipped()&&characterView.HasAnimation("attack_bow")&&
@@ -37,7 +43,7 @@
         game.CancelBowAttack();bowAttack.Cancel();
         if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();basicArrow={};remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();}
+    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();}
     bool BeginLocalBow(std::uint32_t vid,float direction){
         if(bowAttack.Active()||!NinjaBowReady()||moving)return false;
         if(!game.BeginBowAttack(vid,weaponVnum,direction))return false;
@@ -54,11 +60,13 @@
            !m2::model::SampleAttachment(track,frame,0,hand))return;
         auto from=WorldHandPosition(hand,{float(GlobalX()),-float(GlobalY()),localHeight},heading);
         from[1]-=30.f; // The PC adds FlyPosition in world coordinates, after the hand translation.
-        basicArrow={};basicArrow.target=victim.vid;basicArrow.generation=victim.generation;
-        basicArrow.launched=m2::net::GameClient::ActorTimeMs();
-        const auto pose=game.SampleActor(victim);basicArrow.goal={pose.x,-pose.y,localHeight+80.f};
-        FollowClassSkillTarget(basicArrow,basicArrow.launched);
-        basicArrow.motion.Start(from,basicArrow.goal,m2::effects::NinjaArrowFlightProfile);
+        BasicArrow arrow;arrow.target=victim.vid;arrow.generation=victim.generation;
+        arrow.launched=m2::net::GameClient::ActorTimeMs();
+        const auto pose=game.SampleActor(victim);arrow.goal={pose.x,-pose.y,localHeight+80.f};
+        FollowClassSkillTarget(arrow,arrow.launched);
+        arrow.motion.Start(from,arrow.goal,m2::effects::NinjaArrowFlightProfile);
+        if(localBasicArrows.size()>=4)localBasicArrows.pop_front();
+        localBasicArrows.push_back(std::move(arrow));
     }
     void UpdateLocalBow(){
         if(!bowAttack.Active())return;
@@ -104,23 +112,66 @@
         if(!ninjaArrowView.Ready()||!terrainScene.Ready())return;
         const auto now=m2::net::GameClient::ActorTimeMs();
         UpdateRemoteBowArrows(now);
-        DrawBasicArrow(basicArrow,now,eye);
+        for(auto it=localBasicArrows.begin();it!=localBasicArrows.end();){
+            DrawBasicArrow(*it,now,eye);
+            if(!it->launched)it=localBasicArrows.erase(it);else ++it;
+        }
         for(auto it=remoteBasicArrows.begin();it!=remoteBasicArrows.end();){
             DrawBasicArrow(*it,now,eye);
             if(!it->launched)it=remoteBasicArrows.erase(it);else ++it;
         }
+        DrawArrowImpacts(now);
     }
     void DrawBasicArrow(BasicArrow& arrow,std::uint32_t now,const m2::world::CollisionVec& eye){
         if(!arrow.launched)return;
         FollowClassSkillTarget(arrow,now);
         arrow.motion.Advance(std::uint32_t(now-arrow.launched)/1000.,arrow.goal);
-        if(!arrow.motion.Flying()){arrow={};return;}
+        if(!arrow.motion.Flying()){
+            if(arrow.motion.Impacted()){
+                if(arrowImpacts.size()>=64)arrowImpacts.pop_front();
+                arrowImpacts.push_back({arrow.motion.Location(),now});
+            }
+            arrow={};return;
+        }
         const auto& map=terrainScene.Center();auto world=arrow.motion.Transform();
         world[12]-=map.baseX;world[13]+=map.baseY;
         const auto index=std::size_t(arrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
         ninjaArrowView.DrawMeshes({{&ninjaArrowMesh.frames[index],{0,0,0}}},0,terrainView.WorldToClip(),world,width,height,
                                  false,ParticleSourceBlend::Color,true);
         DrawBasicArrowTail(arrow,eye);
+    }
+    bool LoadArrowImpact(){
+        std::vector<m2::assets::DecodedTexture> textures;std::vector<std::uint8_t> bytes;
+        arrowImpactDuration=0;
+        for(unsigned layer=0;layer<arrowImpactLayers.size();++layer){
+            const auto stem=std::string("effects/arrow-impact/");
+            m2::assets::DecodedTexture texture;
+            if(!AssetBytes(stem+"texture"+std::to_string(layer)+".dds",bytes,ninjaBowError,4*1024*1024)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,ninjaBowError)||
+               !AssetBytes(stem+"layer"+std::to_string(layer)+".m2effect",bytes,ninjaBowError,2*1024*1024)||
+               !m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),arrowImpactLayers[layer],ninjaBowError))return false;
+            const auto& track=arrowImpactLayers[layer];
+            if(track.textureCount!=4||track.framesPerSecond!=60)return false;
+            arrowImpactDuration=std::max(arrowImpactDuration,double(track.frames.size()-1)/track.framesPerSecond);
+            textures.push_back(std::move(texture));
+        }
+        return arrowImpactView.Load(textures,ninjaBowError);
+    }
+    void DrawArrowImpacts(std::uint32_t now){
+        if(!arrowImpactView.Ready())return;
+        // PC __Bomb uses the projectile position and an identity rotation, without target attachment.
+        constexpr m2::model::Matrix4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        const auto& map=terrainScene.Center();
+        for(auto it=arrowImpacts.begin();it!=arrowImpacts.end();){
+            const auto elapsed=std::uint32_t(now-it->started)/1000.;
+            if(elapsed>=arrowImpactDuration){it=arrowImpacts.erase(it);continue;}
+            const std::array<float,3> origin{it->position[0]-map.baseX,it->position[1]+map.baseY,it->position[2]};
+            for(const auto& layer:arrowImpactLayers){
+                const auto particles=m2::effects::SampleBakedEffect(layer,elapsed);
+                arrowImpactView.Draw(particles,terrainView.WorldToClip(),origin,0.f,identity,width,height);
+            }
+            ++it;
+        }
     }
     void DrawBasicArrowTail(const BasicArrow& arrow,const m2::world::CollisionVec& eye){
         using V=std::array<float,3>;

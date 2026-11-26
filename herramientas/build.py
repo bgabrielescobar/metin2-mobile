@@ -32,6 +32,7 @@ from combo_assets import package_battle, package_sura_battle
 from ninja_sword_assets import package_ninja_sword
 from ninja_dagger_assets import package_ninja_dagger
 from ninja_bow_assets import package_ninja_bow
+from arrow_impact_assets import package_arrow_impact
 from dark_aura_assets import package_dark_aura
 from dragon_swirl_assets import package_dragon_swirl
 from fear_assets import package_fear
@@ -223,6 +224,7 @@ def package_apk(args, sdk, abis):
         battle['ninja_sword']=package_ninja_sword(archive)
         battle['ninja_dagger']=package_ninja_dagger(archive)
         battle['ninja_bow']=package_ninja_bow(archive)
+        battle['arrow_impact']=package_arrow_impact(archive)
         skills=package_skills(archive)
         sura_skills=package_sura_skills(archive)
         ninja_shaman_skills=package_ninja_shaman_skills(archive)

@@ -1,3 +1,15 @@
+# Android 1.0.125 · Impacto original de la flecha
+
+Las flechas básicas del Ninja propio y de arqueros remotos crean el efecto `blow_1_low_center.mse` indicado por el MSF de PC. Se convierten sus cuatro capas de partículas y se copian sus cuatro texturas originales, conservando curvas, límites de emisión, orientación y mezcla aditiva. No se añade un sonido de llegada: no existe un MSS correspondiente en los recursos locales.
+
+El efecto aparece en la posición de colisión del proyectil, con rotación identidad y sin seguir al objetivo, como `CFlyingInstance::__Bomb`. Una flecha que agota su alcance desaparece sin crear impacto. Las flechas propias admiten vuelos simultáneos y cada llegada continúa durante su propia secuencia aunque se lance otro disparo. El render limita las llegadas activas a 64 y los vuelos propios a 4.
+
+Validación: conversión reproducible y hashes de fuentes, cuatro texturas DDS decodificadas, límites de 8/1/5/5 partículas, muestreo de las curvas a 240 Hz, duración acotada y distinción entre colisión y alcance agotado. Se comprueban también el control del arco y el protocolo cifrado de disparos propios y remotos. Python: 433 pruebas, 9 omitidas. APK compilado para arm64 y x86_64; la comparación visual en el Samsung sigue pendiente.
+
+Pendientes: animaciones de espera y desplazamiento con arco, combate montado, secuencias avanzadas del control local y barridos geométricos `HitPosition` de PC. El port completo de todas las clases continúa abierto.
+
+[APK firmado 1.0.125](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.124 · Flechas de arqueros remotos
 
 Los dos modelos de Ninja crean la flecha remota en el evento original de la animación, con sus tiempos de salida y velocidad de ataque. Se conserva el objetivo recibido por `GC_FLY_TARGETING`, incluso si llega antes del movimiento; apuntar por sí solo no crea una flecha. Cada movimiento tiene una identidad propia para emitir una sola vez.
