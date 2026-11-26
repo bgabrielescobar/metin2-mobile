@@ -1,3 +1,17 @@
+# Android 1.0.128 · Velocidad GR2 del Ninja con arco
+
+El desplazamiento local con arco usa la extracción de los GR2 de PC mediante `GrannyGetRootMotionVectors`, contrastada con `GrannyUpdateModelMatrix`, que es la API usada por el cliente original. Los cuatro clips de caminar y correr tienen extracción constante y frontal, sin giro ni desplazamiento vertical. Se exportan cuatro perfiles portables de 28 bytes; Android no carga el SDK de Granny.
+
+Se corrige una diferencia del Ninja masculino: su `bow/walk.gr2` desplaza aproximadamente 230,921478 unidades/s, mientras el port usaba las 147,65 del MSA. El femenino usa 147,646286 y las carreras aproximadamente 450, según sus propios GR2. El joystick y las rutas aplican estos perfiles con la velocidad de movimiento del personaje; la intensidad del joystick conserva su escala. La representación de otros jugadores mantiene las posiciones recibidas del servidor.
+
+Validación: 80 comprobaciones del SDK por clip, con fases, intervalos y velocidades distintas; además, 36 referencias por clip con cuatro orientaciones. El código portable contrasta sus resultados contra esas 144 referencias, comprueba integración a 26/60/144 FPS y descarta perfiles corruptos o no compatibles. La prueba Python vuelve a exportar los cuatro GR2 y compara los bytes y los informes con la dependencia empaquetada. También se valida la coincidencia de duración entre perfil y animación. Doce pruebas nativas y 436 pruebas de Python, con 9 omitidas.
+
+Para regenerar los perfiles, configurar `herramientas/root_motion_converter` con CMake/MSVC x64 en `build/root-motion-export`, compilar `m2_root_motion_export` en Release y ejecutar `python -B herramientas/ninja_bow_assets.py`. Se usan los archivos y la biblioteca Granny ya presentes en el cliente de PC.
+
+Este hito migra la velocidad constante de caminar/correr con arco. Siguen pendientes la mezcla de contribuciones de desplazamiento al cambiar de movimiento, la acumulación de ataques/habilidades y otros modos de arma, el combate montado, los barridos `HitPosition` y la comprobación en el Samsung. Las colisiones y la integración de rutas/joystick siguen usando el sistema compartido del port.
+
+[APK firmado 1.0.128](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.127 · Pasos y transiciones del Ninja con arco
 
 La carrera con arco reproduce la muestra WAV original de `bow/run.mss` en ambos Ninjas, propios y cercanos. Los eventos se cuantizan a 60 FPS como `AudioLib/Type.cpp`: fotogramas 1 y 19 para el femenino, 3 y 21 para el masculino. Cada ciclo usa la duración GR2 de su modelo. No se crean pasos para caminar o esperar: esos guiones MSS no están en los recursos de PC disponibles.

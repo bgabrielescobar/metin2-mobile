@@ -1,6 +1,7 @@
 #include <m2/model/RemoteBowAttack.h>
 #include <m2/model/BowLocomotion.h>
 #include <m2/model/LoopSoundCursor.h>
+#include <m2/model/RootMotion.h>
 #include <cstdlib>
 #include <m2/input/BowAttack.h>
 #include "GameResources.h"
@@ -486,6 +487,7 @@ struct GameResources::Impl {
             <<",\"animation_frame\":"<<characterView.Stats().sampledFrame<<",\"model_sha256\":"<<Quote(modelSha)
             <<",\"model_error\":"<<Quote(modelError)
             <<",\"walking\":"<<(moving?"true":"false")<<",\"run_mode\":"<<(runMode?"true":"false")
+            <<",\"movement_base_speed\":"<<LocalMovementSpeed()<<",\"movement_gr2_extraction\":"<<(NinjaBowSelected()&&!game.World().mountVnum?"true":"false")
             <<",\"local_x\":"<<GlobalX()<<",\"local_y\":"<<GlobalY()
             <<",\"requested_x\":"<<game.Movement().lastRequestedX<<",\"requested_y\":"<<game.Movement().lastRequestedY
             <<",\"last_target_x\":"<<terrain.baseX+int(std::lround(lastTarget.x))
@@ -1334,7 +1336,7 @@ struct GameResources::Impl {
         else if(skillAnimating&&(classSkillMotionEnds||skillAnimation=="daejin"||skillAnimation=="geompung"))modelSeconds+=elapsed;
         else modelSeconds+=delta*(moving?speedFactor:1.f);
         if(!moving)return;
-        float remaining=delta*LocalMovementSpeed()*speedFactor;
+        float remaining=LocalMovementDistance(delta,speedFactor);
         while(remaining>0 && routeIndex<route.size()){
             const auto destination=route[routeIndex];const float dx=destination.x-localPosition.x,dy=destination.y-localPosition.y;
             const float distance=std::hypot(dx,dy);

@@ -25,7 +25,7 @@
     struct BowStepCursor {std::uint32_t generation=0;m2::model::LoopSoundCursor sound;};
     std::map<std::uint32_t,BowStepCursor> remoteBowSteps;
     unsigned remoteBowStepBudget=0;
-    std::array<std::array<float,2>,2> bowMovementSpeeds{};
+    std::array<std::array<m2::model::RootMotion,2>,2> bowRootMotion;
     std::map<std::uint32_t,m2::model::RemoteBowAttack> remoteBowCursors;
     std::deque<BasicArrow> remoteBasicArrows;
     bool LoadNinjaBow(){
@@ -33,16 +33,16 @@
         if(!AssetBytes("ninja-bow/manifest.json",bytes,ninjaBowError,64*1024))return false;
         rapidjson::Document catalog;catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
-           std::string(catalog["format"].GetString())!="m2ninja-bow-v2"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
+           std::string(catalog["format"].GetString())!="m2ninja-bow-v3"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
         for(unsigned race:{1u,5u}){
             const auto key=std::to_string(race);const auto& locomotion=catalog["locomotion"];
             if(!locomotion.HasMember(key.c_str())||!locomotion[key.c_str()].IsObject())return false;
             for(unsigned i=0;i<2;++i){
                 const auto* clip=i?"run_bow":"walk_bow";const auto& row=locomotion[key.c_str()];
-                if(!row.HasMember(clip)||!row[clip].IsObject()||!row[clip].HasMember("speed")||!row[clip]["speed"].IsNumber())return false;
-                const auto speed=row[clip]["speed"].GetDouble();
-                if(!std::isfinite(speed)||speed<50||speed>1200)return false;
-                bowMovementSpeeds[race/4][i]=float(speed);
+                if(!row.HasMember(clip)||!row[clip].IsObject()||!row[clip].HasMember("duration")||!row[clip]["duration"].IsNumber())return false;
+                if(!AssetBytes("ninja-bow/race"+key+"/"+clip+".m2root",bytes,ninjaBowError,28)||
+                   !m2::model::DecodeRootMotion(bytes.data(),bytes.size(),bowRootMotion[race/4][i],ninjaBowError)||
+                   std::abs(bowRootMotion[race/4][i].duration-row[clip]["duration"].GetDouble())>.00001)return false;
             }
         }
         if(!AssetBytes("ninja-bow/arrow_01.mde",bytes,ninjaBowError,2*1024*1024)||
@@ -68,7 +68,12 @@
     }
     void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();}
     float LocalMovementSpeed()const{
-        return NinjaBowSelected()&&!game.World().mountVnum?bowMovementSpeeds[modelRace/4][runMode?1:0]:(runMode?runSpeed:walkSpeed);
+        return NinjaBowSelected()&&!game.World().mountVnum?-bowRootMotion[modelRace/4][runMode?1:0].velocity[1]:(runMode?runSpeed:walkSpeed);
+    }
+    float LocalMovementDistance(float seconds,float speedRatio)const{
+        return NinjaBowSelected()&&!game.World().mountVnum?
+            float(m2::model::RootMotionDistance(bowRootMotion[modelRace/4][runMode?1:0],seconds,speedRatio)):
+            seconds*LocalMovementSpeed()*speedRatio;
     }
     void UpdateBowLocomotion(){
         const auto& current=characterView.CurrentAnimation();

@@ -3,6 +3,8 @@ from io import BytesIO
 import json
 import re
 import struct
+import subprocess
+import tempfile
 import unittest
 from zipfile import ZipFile
 
@@ -35,7 +37,7 @@ class NinjaBowTests(unittest.TestCase):
         output=BytesIO()
         with ZipFile(output,'w') as archive:n.package_ninja_bow(archive)
         with ZipFile(output) as archive:
-            self.assertEqual(len(archive.namelist()),25)
+            self.assertEqual(len(archive.namelist()),29)
             data=json.loads(archive.read('assets/ninja-bow/manifest.json'))
             for name,digest in data['sources'].items():self.assertEqual(n.sha(n.GAME/name),digest)
             for name,digest in data['files'].items():self.assertEqual(hashlib.sha256(archive.read('assets/ninja-bow/'+name)).hexdigest(),digest)
@@ -98,6 +100,27 @@ class NinjaBowTests(unittest.TestCase):
                     self.assertEqual(archive.read(f'assets/audio/sfx/{sample}.wav'),audio.sound_file(name).read_bytes())
                 for clip in ('walk_bow','idle_bow','idle_bow_alt'):
                     self.assertNotIn(f'{race}/{clip}',manifest['animations'])
+
+    def test_original_gr2_root_motion(self):
+        data=json.loads((n.ROOT/'manifest.json').read_bytes())
+        self.assertEqual(data['format'],'m2ninja-bow-v3')
+        exe=n.PROJECT/'build/root-motion-export/Release/m2_root_motion_export.exe'
+        if not exe.is_file():self.skipTest('Offline original Granny SDK exporter not built')
+        with tempfile.TemporaryDirectory() as temporary:
+            for race,pack in ((1,'pc'),(5,'pc2')):
+                script,_,_=n.RACES[race];base=f'ymir work/{pack}/assassin'
+                text=(n.GAME/f'client/assets/root/msm/{script}.msm').read_text(encoding='utf-8-sig')
+                from weapon_assets import block
+                body=n.disk_path(n.canonical(n.prop(block(text,'ShapeData00'),'Model',n.prop(text,'BaseModelFileName')),base))
+                for clip in ('walk_bow','run_bow'):
+                    target=n.Path(temporary)/(clip+'.m2root');source=n.pc_asset(f'{base}/bow/{n.LOCOMOTION[clip]}.gr2')
+                    subprocess.run([exe,target,body,source],check=True,capture_output=True,timeout=30)
+                    self.assertEqual(target.read_bytes(),(n.ROOT/f'race{race}/{clip}.m2root').read_bytes())
+                    report=json.loads(n.Path(str(target)+'.json').read_bytes())
+                    self.assertEqual(report,data['root_motion'][str(race)][clip])
+                    self.assertEqual(report['sdk_checks'],80);self.assertEqual(len(report['probes']),36)
+                    self.assertAlmostEqual(report['duration'],data['locomotion'][str(race)][clip]['duration'],places=6)
+        self.assertGreater(-data['root_motion']['5']['walk_bow']['velocity'][1],data['locomotion']['5']['walk_bow']['speed']*1.5)
 
 
 if __name__=='__main__':unittest.main()
