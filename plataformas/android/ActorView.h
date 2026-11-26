@@ -39,13 +39,13 @@ public:
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     bool Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
               const std::array<float,3>& position,float headingDegrees,double clipSeconds,int width,int height,bool loop=true,
-              const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr);
+              const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
     bool DrawAttached(const std::string& key,const std::array<float,16>& camera,const std::array<float,3>& position,
                       float heading,const std::array<float,16>& local,int width,int height,const std::array<float,3>& tint);
     bool DrawShadowAttached(const std::string& key,const DynamicShadowPass&,const std::array<float,3>& position,
                             float heading,const std::array<float,16>& local);
     const ActorViewStats& Stats()const;
-    bool DrawShadow(const std::string& key,const std::string& clip,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr);
+    bool DrawShadow(const std::string& key,const std::string& clip,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
     void Destroy();

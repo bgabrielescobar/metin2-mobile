@@ -1,5 +1,6 @@
 #pragma once
 #include <m2/model/ModelData.h>
+#include <m2/model/ActorPoseBlend.h>
 #include <array>
 #include <m2/world/FogEnvironment.h>
 #include <m2/world/TerrainShadow.h>
@@ -48,11 +49,11 @@ public:
     bool DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,
                        const std::array<float,3>& position,float headingDegrees,
                        double clipSeconds,int width,int height,bool loop=true,
-                       const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr);
+                       const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
     bool HasAnimation(const std::string& name)const;
     bool DrawShadow(const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,
                     const std::array<float,16>* local=nullptr);
-    bool DrawShadowAnimation(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr);
+    bool DrawShadowAnimation(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
     bool DrawShadowAttached(const DynamicShadowPass&,const std::array<float,3>&,float heading,const std::array<float,16>&);
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);

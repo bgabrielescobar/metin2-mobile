@@ -1,3 +1,17 @@
+# Android 1.0.127 · Pasos y transiciones del Ninja con arco
+
+La carrera con arco reproduce la muestra WAV original de `bow/run.mss` en ambos Ninjas, propios y cercanos. Los eventos se cuantizan a 60 FPS como `AudioLib/Type.cpp`: fotogramas 1 y 19 para el femenino, 3 y 21 para el masculino. Cada ciclo usa la duración GR2 de su modelo. No se crean pasos para caminar o esperar: esos guiones MSS no están en los recursos de PC disponibles.
+
+El cursor de audio conserva el final del ciclo anterior al cruzar un bucle, no repite un paso cuando se dibujan cuerpo y sombra, y descarta eventos con más de 0,15 s de retraso tras una pausa. Detenerse, cambiar de gesto o reutilizar el identificador del actor reinicia el cursor. Los pasos remotos usan la atenuación por distancia del port y un presupuesto de cuatro solicitudes por fotograma.
+
+Los arqueros remotos mezclan sus poses al cambiar de gesto y al renovar la espera, con los tiempos de 0,1/0,5 s usados por PC. El estado pertenece a cada actor, aunque varios compartan una malla. Cuerpo, ambas manos, aura del arma y sombras consumen la misma pose anterior y el mismo peso. Cambiar de generación o modelo, morir, montar o reiniciar el reloj descarta la transición anterior. Se reutiliza la interpolación del render existente; aún falta comparar su resultado con la mezcla Granny en el teléfono.
+
+Validación: guiones MSS y bytes WAV originales; pasos en ambos modelos a 26 FPS y velocidades 50/100/200; cruces de ciclo, suspensión, duplicados y eventos en tiempo cero. Se comprueban transiciones independientes sobre una misma malla, interrupciones, repetición de la misma espera y reinicios por generación/modelo/reloj. Se mantienen las pruebas del catálogo completo del Ninja y de las pistas de manos. Once pruebas nativas y 435 pruebas de Python, con 9 omitidas. Pendiente la comprobación audiovisual en el Samsung.
+
+Pendientes: acumulación GR2 completa del desplazamiento, combate montado, secuencias avanzadas del control local, barridos `HitPosition` de PC y las habilidades/clases aún sin migrar. La mezcla remota de este hito está habilitada para Ninjas con arco.
+
+[APK firmado 1.0.127](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.126 · Espera y movimiento del Ninja con arco
 
 El Ninja propio y los arqueros cercanos seleccionan los clips GR2 de `bow/wait`, `wait_1`, `walk` y `run` de PC, con las pistas de ambas manos. Las dos esperas usan los pesos originales 70/30 y renuevan su selección al terminar; el personaje propio mezcla esa renovación durante 0,5 s. Se respetan las duraciones distintas de los clips masculinos de caminar y correr. Las armas y sus sombras usan la misma pista que el cuerpo.

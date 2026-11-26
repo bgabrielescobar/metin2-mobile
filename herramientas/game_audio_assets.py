@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 import wave
 from zipfile import ZIP_STORED
 
@@ -71,6 +72,12 @@ def sound_cues(script):
     return sorted((float(time), name.lower().replace('\\', '/')) for time, name in rows)
 
 
+def pc_sound_time(time):
+    # AudioLib/Type.cpp quantizes MSS times to float32 frame indices at 60 FPS.
+    f32=lambda value:struct.unpack('<f',struct.pack('<f',value))[0]
+    return int(f32(f32(time)/f32(1/60)))/60
+
+
 def package_game_audio(archive):
     samples = {}
     files = {}
@@ -136,6 +143,10 @@ def package_game_audio(archive):
                 missing_samples.append(dict(animation=f'{race}/attack_bow', time=time, file=name))
                 continue
             cue.append((time, sample))
+
+    for race,pack,pc in ((1,'sound_m','pc'),(5,'sound2','pc2')):
+        script=CLIENT/'assets'/pack/'sound'/pc/'assassin/bow/run.mss'
+        cues[f'{race}/run_bow']=[(pc_sound_time(time),add_sample(name)) for time,name in sound_cues(script)]
 
     for offset, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
         for job, family, scripts in BUFF_SCRIPTS:

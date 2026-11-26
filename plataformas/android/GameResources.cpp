@@ -1,5 +1,6 @@
 #include <m2/model/RemoteBowAttack.h>
 #include <m2/model/BowLocomotion.h>
+#include <m2/model/LoopSoundCursor.h>
 #include <cstdlib>
 #include <m2/input/BowAttack.h>
 #include "GameResources.h"
@@ -1206,13 +1207,13 @@ struct GameResources::Impl {
             const auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,pose,
                 {{candidate.x,-candidate.y,candidate.z},pose.rotation},motion));
             if(visual.view->Draw(key,clip,terrainView.WorldToClip(),body.position,body.heading,elapsed,width,height,motion.loop,tint,
-                                 body.tilt?&*body.tilt:nullptr)){
+                                 body.tilt?&*body.tilt:nullptr,&motion.previous)){
                 CountActorTint(tint);
                 if(m2::net::IsPlayerActor(actor))
                     ForRemoteWeaponHand(actor,clip,elapsed,motion.loop,[&](const std::string& weapon,const m2::model::Matrix4& hand){
                         remoteGearView.DrawAttached(weapon,terrainView.WorldToClip(),body.position,body.heading,
                             body.tilt?m2::model::ComposeAttachment(*body.tilt,hand):hand,width,height,tint);
-                    });
+                    },&motion.previous);
                 if(clip=="maryeong"){
                     DrawRemoteDarkStrikePrep(actor,elapsed,body);
                     DrawRemoteSpiritStrikePrep(actor,elapsed,body);
@@ -2069,7 +2070,7 @@ struct GameResources::Impl {
         for(auto& offset:eye)offset*=cameraScale;
         cameraEffectiveDistance=std::sqrt(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]);
         terrainView.SetEyeOffset(eye);
-        frameActorTime=m2::net::GameClient::ActorTimeMs();frameActorSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();
+        frameActorTime=m2::net::GameClient::ActorTimeMs();frameActorSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();remoteBowStepBudget=4;
         auto renderFocus=ActorPosition();
         if(game.GetState()==m2::net::GameState::World&&terrainScene.Ready()){
             const auto wave=SampleFlameStrikeCamera(frameActorTime);

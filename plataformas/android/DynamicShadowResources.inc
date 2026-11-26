@@ -8,8 +8,10 @@
         double elapsed=0;
         bool loop=true,authoredBuff=false;
         std::optional<float> classSkillHeading{};
+        double blendSeconds=.1;
+        m2::model::ActorPoseBlend previous{};
     };
-    ActorFrameMotion SampleActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
+    ActorFrameMotion SampleUnblendedActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
         const auto interruptBow=[&](ActorFrameMotion frame){remoteBowLocomotion.erase(actor.vid);return frame;};
         if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))&&!pose.moving){
             if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
@@ -44,12 +46,22 @@
                 const auto frame=remoteBowLocomotion[actor.vid].Sample(gait,frameActorSeconds,
                     {tracks.at("idle_bow").bones.duration,tracks.at("idle_bow_alt").bones.duration},actor.generation,[]{return std::rand()%100;});
                 const double speed=gait==m2::model::BowGait::Idle?1.:std::clamp(actor.movingSpeed/100.,.1,3.);
-                return {frame.clip,frame.seconds*speed,true};
+                return {frame.clip,frame.seconds*speed,true,false,{},frame.blend};
             }
         }
         remoteBowLocomotion.erase(actor.vid);
         auto& clock=actorClocks[actor.vid];if(clock.clip!=clip||clock.generation!=actor.generation){clock.clip=clip;clock.started=frameActorSeconds;clock.generation=actor.generation;}const double speed=clip=="idle"?1.:std::clamp(actor.movingSpeed/100.,.1,3.);
         return {clip,motion.loop?(frameActorSeconds-clock.started)*speed:motion.seconds,motion.loop};
+    }
+    ActorFrameMotion SampleActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
+        auto frame=SampleUnblendedActorFrame(actor,pose,visual);
+        if(RemoteNinjaBow(actor)&&!actor.mountVnum&&!actor.dead&&!actor.stunned){
+            frame.previous=remoteBowPoseTransitions[actor.vid].Sample(frame.clip,frame.elapsed,frame.loop,frameActorSeconds,
+                actor.generation,visual.key,frame.blendSeconds);
+            if(!frame.previous.clip.empty()&&!visual.view->HasAnimation(visual.key,frame.previous.clip))frame.previous={};
+            UpdateRemoteBowSteps(actor,pose,frame);
+        }else{remoteBowPoseTransitions.erase(actor.vid);remoteBowSteps.erase(actor.vid);}
+        return frame;
     }
     void DrawActorShadows(){
         const auto& c=dynamicShadow.Pass().config;const auto& terrain=terrainScene.Center();
@@ -66,14 +78,14 @@
             const auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,caster.pose,
                 {caster.position,caster.pose.rotation},motion));
             if(caster.visual.view->DrawShadow(caster.visual.key,motion.clip,dynamicShadow.Pass(),body.position,body.heading,
-                                               motion.elapsed,motion.loop,body.tilt?&*body.tilt:nullptr)){
+                                               motion.elapsed,motion.loop,body.tilt?&*body.tilt:nullptr,&motion.previous)){
                 dynamicShadow.Count(m2::net::IsCombatTargetType(actor.type)?2:3);++rendered;
                 if(m2::net::IsPlayerActor(actor))
                     ForRemoteWeaponHand(actor,motion.clip,motion.elapsed,motion.loop,
                         [&](const std::string& weapon,const m2::model::Matrix4& hand){
                             remoteGearView.DrawShadowAttached(weapon,dynamicShadow.Pass(),body.position,body.heading,
                                 body.tilt?m2::model::ComposeAttachment(*body.tilt,hand):hand);
-                        });
+                        },&motion.previous);
             }}
     }
     void DrawWeaponShadow(const LocalRenderPose& pose){

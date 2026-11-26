@@ -392,7 +392,7 @@
                         if(attached)return;
                         DrawWeaponAura(dev,pose,pose.tilt?m2::model::ComposeAttachment(*pose.tilt,hand):hand,pulse,0xa0000000|color);
                         attached=true;
-                    });
+                    },&motion.previous);
                     if(!attached)continue;
                 }else{
                     const bool shield=id==19;

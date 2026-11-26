@@ -74,6 +74,7 @@ struct CharacterView::Impl {
     std::uint32_t previousFrame=std::numeric_limits<std::uint32_t>::max();
     struct Transition {GLuint buffer=0;m2::model::FrameSample frame{};float weight=0;};
     Transition GetTransition(double seconds)const;
+    Transition GetTransition(const m2::model::ActorPoseBlend* previous)const;
     void BindPose(GLuint buffer,const m2::model::FrameSample&,unsigned first,unsigned second,bool normals)const;
     void BindTransition(const Transition&,GLint alpha,GLint weight,bool normals)const;
     void UnbindTransition(const Transition&,bool normals)const;
@@ -230,6 +231,16 @@ CharacterView::Impl::Transition CharacterView::Impl::GetTransition(double second
         transition.buffer=poseBuffers.at(animations.Previous());
     return transition;
 }
+CharacterView::Impl::Transition CharacterView::Impl::GetTransition(const m2::model::ActorPoseBlend* previous)const{
+    Transition result;
+    if(!previous||!std::isfinite(previous->seconds)||previous->seconds<0||!std::isfinite(previous->weight)||previous->weight<=0||previous->weight>1)return result;
+    const auto clip=clipTimings.find(previous->clip);const auto buffer=poseBuffers.find(previous->clip);
+    if(clip==clipTimings.end()||buffer==poseBuffers.end())return result;
+    double seconds=previous->seconds;if(!previous->loop)seconds=std::min(seconds,std::max(0.,double(clip->second.duration)-.00001));
+    m2::model::ModelData timing;timing.frameCount=clip->second.frames;timing.fps=clip->second.fps;timing.duration=clip->second.duration;
+    if(m2::model::SampleFrames(timing,seconds,result.frame)){result.buffer=buffer->second;result.weight=previous->weight;}
+    return result;
+}
 void CharacterView::Impl::BindPose(GLuint buffer,const m2::model::FrameSample& sample,unsigned first,unsigned second,bool normals)const{
     const auto stride=sizeof(m2::model::PoseVertex);
     const auto a=std::size_t(sample.first)*stats.vertices*stride,b=std::size_t(sample.second)*stats.vertices*stride;
@@ -272,13 +283,13 @@ bool CharacterView::HasAnimation(const std::string& name)const{
 bool CharacterView::DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,
                                   const std::array<float,3>& position,float headingDegrees,
                                   double seconds,int width,int height,bool loop,const std::array<float,3>& tint,
-                                  const std::array<float,16>* local){
+                                  const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
     if(!HasAnimation(name)||!std::isfinite(seconds)||seconds<0)return false;
     const auto& clip=impl_->clipTimings.at(name);
     if(!loop)seconds=std::min(seconds,std::max(0.,double(clip.duration)-.00001));
     m2::model::ModelData timing;timing.frameCount=clip.frames;timing.fps=clip.fps;timing.duration=clip.duration;
     m2::model::FrameSample sample;if(!m2::model::SampleFrames(timing,seconds,sample))return false;
-    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,{});
+    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,impl_->GetTransition(previous));
 }
 bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                                     const std::array<float,3>& position,float headingDegrees,
@@ -327,9 +338,9 @@ bool CharacterView::DrawShadow(const DynamicShadowPass& pass,const std::array<fl
     m2::model::FrameSample sample;if(!SamplePose(seconds,sample))return false;return impl_->ShadowSample(CurrentAnimation(),pass,position,heading,sample,local,impl_->GetTransition(seconds));
 }
 bool CharacterView::DrawShadowAnimation(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,
-                                        const std::array<float,16>* local){
+                                        const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
     if(!HasAnimation(name)||!std::isfinite(seconds)||seconds<0)return false;const auto& clip=impl_->clipTimings.at(name);if(!loop)seconds=std::min(seconds,std::max(0.,double(clip.duration)-.00001));m2::model::ModelData timing;timing.frameCount=clip.frames;timing.fps=clip.fps;timing.duration=clip.duration;m2::model::FrameSample sample;
-    return m2::model::SampleFrames(timing,seconds,sample)&&impl_->ShadowSample(name,pass,position,heading,sample,local,{});
+    return m2::model::SampleFrames(timing,seconds,sample)&&impl_->ShadowSample(name,pass,position,heading,sample,local,impl_->GetTransition(previous));
 }
 bool CharacterView::DrawShadowAttached(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const std::array<float,16>& attachment){
     if(!Ready()||!std::all_of(attachment.begin(),attachment.end(),[](float f){return std::isfinite(f);}))return false;return impl_->ShadowSample("idle",pass,position,heading,{0,0,0},&attachment,{});

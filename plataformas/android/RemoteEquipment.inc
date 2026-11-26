@@ -210,7 +210,7 @@
         return m2::model::SampleFrames(timing,seconds,frame);
     }
     template<typename Draw>
-    void ForRemoteWeaponHand(const m2::net::GameActor& actor,const std::string& clip,double seconds,bool loop,Draw draw){
+    void ForRemoteWeaponHand(const m2::net::GameActor& actor,const std::string& clip,double seconds,bool loop,Draw draw,const m2::model::ActorPoseBlend* previous=nullptr){
         const auto entry=weaponCatalog.find(actor.parts[WeaponPart]);
         if(entry==weaponCatalog.end()||!playerAssets[actor.race])return;
         const auto key=RemoteWeaponKey(entry->second);
@@ -222,8 +222,20 @@
         const auto& track=skill!=skills.end()?skill->second.hands:remoteHands[actor.race][found-RemoteLocomotion.begin()];
         m2::model::FrameSample frame;
         if(!SampleRemoteHandFrame(track,seconds,loop,frame))return;
+        const m2::model::AttachmentPose* oldTrack=nullptr;m2::model::FrameSample oldFrame;
+        if(previous&&previous->weight>0){
+            const auto oldSkill=skills.find(previous->clip);
+            const auto oldMotion=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),previous->clip);
+            if(oldSkill!=skills.end())oldTrack=&oldSkill->second.hands;
+            else if(oldMotion!=RemoteLocomotion.end())oldTrack=&remoteHands[actor.race][oldMotion-RemoteLocomotion.begin()];
+            if(oldTrack&&!SampleRemoteHandFrame(*oldTrack,previous->seconds,previous->loop,oldFrame))oldTrack=nullptr;
+        }
         for(unsigned hand=0;hand<track.hands;++hand){
             m2::model::Matrix4 matrix;
-            if((entry->second.hands&(1u<<hand))&&m2::model::SampleAttachment(track,frame,hand,matrix))draw(key,matrix);
+            if((entry->second.hands&(1u<<hand))&&m2::model::SampleAttachment(track,frame,hand,matrix)){
+                m2::model::Matrix4 start;
+                if(oldTrack&&m2::model::SampleAttachment(*oldTrack,oldFrame,hand,start))matrix=m2::model::BlendAttachment(start,matrix,1.f-previous->weight);
+                draw(key,matrix);
+            }
         }
     }

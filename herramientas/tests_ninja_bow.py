@@ -84,5 +84,20 @@ class NinjaBowTests(unittest.TestCase):
                     self.assertEqual(time,original_time)
                     self.assertEqual(archive.read(f'assets/audio/sfx/{sample}.wav'),audio.soundpool_sample(name).read_bytes())
 
+    def test_original_running_footsteps(self):
+        output=BytesIO()
+        with ZipFile(output,'w') as archive:audio.package_game_audio(archive)
+        with ZipFile(output) as archive:
+            manifest=json.loads(archive.read('assets/audio/manifest.json'))
+            for race,pack,pc,frames in ((1,'sound_m','pc',(1,19)),(5,'sound2','pc2',(3,21))):
+                script=audio.CLIENT/'assets'/pack/'sound'/pc/'assassin/bow/run.mss'
+                original=audio.sound_cues(script);actual=manifest['animations'][f'{race}/run_bow']
+                self.assertEqual([time for time,_ in actual],[frame/60 for frame in frames])
+                self.assertEqual([audio.pc_sound_time(t) for t,_ in original],[time for time,_ in actual])
+                for (_,sample),(_,name) in zip(actual,original):
+                    self.assertEqual(archive.read(f'assets/audio/sfx/{sample}.wav'),audio.sound_file(name).read_bytes())
+                for clip in ('walk_bow','idle_bow','idle_bow_alt'):
+                    self.assertNotIn(f'{race}/{clip}',manifest['animations'])
+
 
 if __name__=='__main__':unittest.main()

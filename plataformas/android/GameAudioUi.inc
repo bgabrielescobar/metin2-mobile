@@ -286,6 +286,21 @@
         }
     }
 
+    void UpdateRemoteBowSteps(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorFrameMotion& frame){
+        if(game.GetState()!=m2::net::GameState::World||frame.clip!="run_bow"){remoteBowSteps.erase(actor.vid);return;}
+        const auto* cues=AnimationSoundCues(actor.race,"run_bow");
+        const auto track=remoteSkillClips[actor.race].find("run_bow");
+        if(!cues||track==remoteSkillClips[actor.race].end())return;
+        auto& cursor=remoteBowSteps[actor.vid];
+        if(cursor.generation!=actor.generation){cursor.generation=actor.generation;cursor.sound.Reset();}
+        cursor.sound.Consume(*cues,frame.elapsed,track->second.bones.duration,[&](unsigned sample){
+            const double distance=std::hypot(GlobalX()-pose.x,GlobalY()-pose.y);
+            if(!remoteBowStepBudget||distance>=1800.)return false;
+            const float gain=.65f*float(std::min((1800.-distance)/1500.,1.));
+            if(!PlayNearbyGameSound(sample,gain))return false;
+            --remoteBowStepBudget;return true;
+        });
+    }
     void UpdateGameAudio(){
         using m2::net::GameState;
         const bool inWorld=page==4&&game.GetState()==GameState::World;
