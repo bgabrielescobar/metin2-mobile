@@ -2,6 +2,7 @@
 #include <m2/model/BowLocomotion.h>
 #include <m2/input/SwordCombo.h>
 #include <m2/model/Skinning.h>
+#include <m2/model/LocalPose.h>
 #include <m2/model/AttachmentPose.h>
 #include <rapidjson/document.h>
 #include <filesystem>
@@ -35,6 +36,13 @@ int main(int argc,char** argv){try{
         Check(DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error));
         bytes=Read(base.string()+".m2attach");AttachmentPose hands;
         Check(DecodeAttachment(bytes.data(),bytes.size(),hands,error));
+        BoneAnimation legacyBones;
+        if(bow){
+            legacyBones=bones;
+            bytes=Read(base.string()+".m2local");LocalPoseAnimation local;
+            Check(DecodeLocalPose(bytes.data(),bytes.size(),local,error));
+            Check(RebuildLocalPose(local,bones,hands,error));
+        }
         const auto& timing=daggers?m2::input::NinjaDaggerMotionsForRace(race)[step]:
             step<4?m2::input::SwordComboForRace(race)[step]:m2::input::NinjaSwordMotions[step];
         const auto duration=bow?(step?manifest["locomotion"][std::to_string(race).c_str()][clip.c_str()]["duration"].GetDouble():m2::input::NinjaBowDuration):timing.duration;
@@ -71,6 +79,13 @@ int main(int argc,char** argv){try{
             bytes=Read(skins/model.value["file"].GetString());SkinMesh mesh;ModelData baked;
             Check(DecodeSkinMesh(bytes.data(),bytes.size(),mesh,error));
             Check(BakeSkinAnimation(mesh,bones,baked,error)&&baked.frameCount==bones.frames);
+            if(bow){
+                ModelData reference;Check(BakeSkinAnimation(mesh,legacyBones,reference,error));Check(reference.poses.size()==baked.poses.size());
+                for(unsigned i=0;i<baked.poses.size();++i){const auto& a=baked.poses[i];const auto& b=reference.poses[i];
+                    Check(std::abs(a.x-b.x)<.001f&&std::abs(a.y-b.y)<.001f&&std::abs(a.z-b.z)<.001f);
+                    Check(std::abs(a.nx-b.nx)<.00001f&&std::abs(a.ny-b.ny)<.00001f&&std::abs(a.nz-b.nz)<.00001f);
+                }
+            }
             ++armors;
         }
         ++clips;

@@ -51,8 +51,13 @@
                         m2::model::BoneAnimation& bones,m2::model::AttachmentPose& hands,std::string& error){
         const auto base=std::string(folder)+"/race"+std::to_string(race)+"/"+clip;
         std::vector<std::uint8_t> bytes;
-        if(!AssetBytes(base+".m2bones",bytes,error,8*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
-           !AssetBytes(base+".m2attach",bytes,error,128032)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
+        if(std::string(folder)=="ninja-bow"){
+            m2::model::LocalPoseAnimation local;
+            if(!AssetBytes(base+".m2local",bytes,error,8*1024*1024)||
+               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),local,error)||
+               !m2::model::RebuildLocalPose(local,bones,hands,error))return false;
+        }else if(!AssetBytes(base+".m2bones",bytes,error,8*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
+                 !AssetBytes(base+".m2attach",bytes,error,128032)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
         if(bones.frames!=hands.frames||std::abs(bones.duration-hands.duration)>.00001f||
            std::abs(bones.fps-hands.fps)>.00001f||(duration&&std::abs(bones.duration-duration)>.00001)){
             error="El arma no coincide con la animación de combate original";

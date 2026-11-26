@@ -1,3 +1,17 @@
+# Android 1.0.132 · Esqueleto local original del Ninja con arco
+
+Los diez clips de arco de ambos Ninjas exportan ahora las transformaciones locales de los GR2: posición, cuaternión, escala/cizalla, jerarquía, nombres de huesos y matrices de enlace inversas. Android reconstruye las matrices del cuerpo y de ambas manos desde esos datos, tanto para el personaje local como para los remotos. La salida del proyectil usa también la mano reconstruida. Se mantienen los fotogramas, tiempos y recursos originales.
+
+El exportador usa `GrannySampleModelAnimations` para obtener la pose local completa y contrasta la reconstrucción con `GrannySampleModelAnimationsAccelerated`, utilizada por los exportadores previos. La pose temporal de esta última API no se trata como una pose local completa. Se validan también las ocho combinaciones de indicadores, ambos signos del cuaternión y una escala/cizalla no diagonal contra `GrannyBuildCompositeTransform4x4`.
+
+Validación: diez clips, 79/90 huesos originales más el índice de identidad de las mallas rígidas; diferencia máxima de matrices inferior a 0,000172 unidades frente al SDK de PC. Se comparan posiciones y normales de las 75 reconstrucciones con armadura frente a las matrices de referencia. El lector rechaza truncamientos, jerarquías inválidas, números no finitos y manos ausentes/duplicadas. Dieciséis pruebas nativas y 439 pruebas de Python, con 9 omitidas. Python vuelve a exportar los diez clips y comprueba sus bytes y procedencia.
+
+Para regenerar, compilar `m2_local_pose_export` en `build/root-motion-export` y ejecutar `python -B herramientas/ninja_bow_assets.py`. El formato de recursos de arco pasa a `m2ninja-bow-v4`. Las veinte pistas antiguas de matrices/manos quedan como referencias de regresión fuera del APK; sus hashes están en `reference_files`. El APK usa los diez archivos `M2LOCAL` y conserva flecha/perfiles de desplazamiento originales.
+
+Esta entrega incorpora la información necesaria para mezclar huesos; el render todavía mezcla vértices de poses deformadas. Quedan la mezcla de cuaterniones y varios controles de Granny durante las transiciones, extenderla a otros modos/personajes y la comprobación visual en el Samsung. La exportación sigue muestreada a 15 FPS; no es aún un lector Android de curvas GR2.
+
+[APK firmado 1.0.132](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.131 · La pose saliente del arco sigue animándose
 
 La locomoción local del Ninja con arco mantiene la reproducción del clip saliente durante su transición, con la velocidad que tenía al comenzar la salida. La espera, su variante y los clips de caminar/correr ya no quedan congelados en una sola pose al cambiar de gesto. Se muestrean los mismos fotogramas GR2 exportados; cuerpo, pistas de ambas manos y sombra reciben la misma muestra anterior en cada fotograma.

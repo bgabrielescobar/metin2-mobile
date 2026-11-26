@@ -1,0 +1,23 @@
+#pragma once
+#include <m2/model/Skinning.h>
+#include <m2/model/AttachmentPose.h>
+namespace m2::model {
+struct LocalTransform {
+    unsigned flags=0;
+    std::array<float,3> position{};
+    std::array<float,4> orientation{0,0,0,1};
+    std::array<float,9> scaleShear{1,0,0,0,1,0,0,0,1};
+};
+struct SkeletonBone {int parent=-1;std::string name;Matrix4 inverseBind{};};
+struct LocalPoseAnimation {
+    unsigned frames=0;float fps=0,duration=0;
+    std::vector<SkeletonBone> skeleton;
+    std::vector<LocalTransform> transforms; // Frame-major, includes rigid identity bone.
+};
+// M2LOCAL v1: LE header (32 bytes), parent/name/inverse-bind per bone,
+// then flags + position + quaternion + scale/shear (68 bytes) per sample.
+// Hierarchy is parent-before-child. Decoding/reconstruction clear outputs on failure.
+bool DecodeLocalPose(const void*,std::size_t,LocalPoseAnimation&,std::string&);
+Matrix4 LocalTransformMatrix(const LocalTransform&);
+bool RebuildLocalPose(const LocalPoseAnimation&,BoneAnimation&,AttachmentPose&,std::string&);
+}

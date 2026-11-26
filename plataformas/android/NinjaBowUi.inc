@@ -36,7 +36,7 @@
         if(!AssetBytes("ninja-bow/manifest.json",bytes,ninjaBowError,64*1024))return false;
         rapidjson::Document catalog;catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
-           std::string(catalog["format"].GetString())!="m2ninja-bow-v3"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
+           std::string(catalog["format"].GetString())!="m2ninja-bow-v4"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
         for(unsigned race:{1u,5u}){
             const auto key=std::to_string(race);const auto& locomotion=catalog["locomotion"];
             if(!locomotion.HasMember(key.c_str())||!locomotion[key.c_str()].IsObject())return false;
@@ -55,9 +55,8 @@
            !m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,ninjaBowError))return false;
         for(unsigned race:{1u,5u}){
             auto& hands=ninjaBowHands[race/4];
-            if(!AssetBytes("ninja-bow/race"+std::to_string(race)+"/attack_bow.m2attach",bytes,ninjaBowError,128032)||
-               !m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,ninjaBowError)||hands.hands!=2||
-               std::abs(hands.duration-m2::input::NinjaBowDuration)>.00001)return false;
+            m2::model::BoneAnimation bones;
+            if(!ReadBattleClip(race,"attack_bow","ninja-bow",m2::input::NinjaBowDuration,bones,hands,ninjaBowError)||hands.hands!=2)return false;
         }
         return ninjaArrowView.Load({std::move(texture),m2::assets::DecodedTexture{1,1,{255,255,255,255}}},ninjaBowError)&&LoadArrowImpact();
     }

@@ -29,6 +29,7 @@
 #include "ActorView.h"
 #include <m2/model/ModelData.h>
 #include <m2/model/Skinning.h>
+#include <m2/model/LocalPose.h>
 #include <m2/model/ActorMotion.h>
 #include <m2/model/ActorResidency.h>
 #include <m2/world/MapTerrain.h>

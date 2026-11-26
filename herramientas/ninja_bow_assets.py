@@ -12,7 +12,8 @@ from weapon_assets import GAME, PROJECT, RACES, canonical, disk_path, prop, sha
 
 ROOT = PROJECT/'dependencias/ataque-arco-ninja'
 LOCOMOTION = {'idle_bow':'wait','idle_bow_alt':'wait_1','walk_bow':'walk','run_bow':'run'}
-FILES = {f'race{race}/{clip}.{ext}' for race in (1,5) for clip in ('attack_bow',*LOCOMOTION) for ext in ('m2bones','m2attach')}
+REFERENCE_FILES = {f'race{race}/{clip}.{ext}' for race in (1,5) for clip in ('attack_bow',*LOCOMOTION) for ext in ('m2bones','m2attach')}
+FILES = {f'race{race}/{clip}.m2local' for race in (1,5) for clip in ('attack_bow',*LOCOMOTION)}
 FILES |= {'arrow_01.msf','arrow_01.mse','arrow_01.mde','arrow_01.tga'}
 FILES |= {f'race{race}/{clip}.m2root' for race in (1,5) for clip in ('walk_bow','run_bow')}
 
@@ -24,6 +25,7 @@ def generate():
     skin = PROJECT/'build/skin-export17/Release/m2_skin_export.exe'
     weapon = PROJECT/'build/weapon-export15/Release/m2_weapon_export.exe'
     root_export = PROJECT/'build/root-motion-export/Release/m2_root_motion_export.exe'
+    local_export = PROJECT/'build/root-motion-export/Release/m2_local_pose_export.exe'
     sample = GAME/'client/assets/item/ymir work/item/weapon/00010.gr2'
     registration = GAME/'client/assets/root/playersettingmodule.py'
     section = registration.read_text(encoding='utf-8-sig').split('def __LoadGameAssassinEx(',1)[1]
@@ -33,7 +35,9 @@ def generate():
     for motion,script,weight in (('WAIT','wait',70),('WAIT','wait_1',30),('WALK','walk',None),('RUN','run',None)):
         pattern=rf'chr\.MOTION_{motion},\s*"{script}\.msa"'+(rf',\s*{weight}\)' if weight else r'\)')
         if not re.search(pattern,section):raise ValueError('PC bow locomotion registration changed')
-    sources = {sample,registration,PROJECT/'herramientas/root_motion_converter/root_motion_export.cpp'}
+    sources = {sample,registration,PROJECT/'herramientas/root_motion_converter/root_motion_export.cpp',
+               PROJECT/'herramientas/root_motion_converter/local_pose_export.cpp',
+               PROJECT/'compartido/src/LocalPose.cpp',PROJECT/'compartido/include/m2/model/LocalPose.h'}
     timings = {};locomotion = {};root_motion = {}
     for race in (1,5):
         script,pack,job = RACES[race]
@@ -56,6 +60,7 @@ def generate():
         subprocess.run([weapon,attach,body,motion,'--attach',sample,'equip_right','--attach',sample,'equip_left'],check=True,timeout=60)
         out = ROOT/f'race{race}'
         out.mkdir(exist_ok=True)
+        subprocess.run([local_export,out/'attack_bow.m2local',body,motion],check=True,timeout=60)
         for source,ext in ((dest,'m2bones'),(attach,'m2attach')):
             shutil.copyfile(source.with_suffix('.'+ext),out/f'attack_bow.{ext}')
         timings[str(race)] = dict(duration=struct.unpack_from('<f',dest.with_suffix('.m2bones').read_bytes(),24)[0],
@@ -64,6 +69,7 @@ def generate():
         for clip,script in LOCOMOTION.items():
             msa=pc_asset(f'{base}/bow/{script}.msa');text=msa.read_text(encoding='utf-8-sig')
             motion=pc_asset(canonical(prop(text,'MotionFileName'),base));sources.update((msa,motion))
+            subprocess.run([local_export,out/f'{clip}.m2local',body,motion],check=True,timeout=60)
             dest=work/f'race{race}-{clip}.m2model';attach=work/f'hand{race}-{clip}.m2model'
             subprocess.run([skin,dest,body,motion,hair],check=True,timeout=60)
             subprocess.run([weapon,attach,body,motion,'--attach',sample,'equip_right','--attach',sample,'equip_left'],check=True,timeout=60)
@@ -83,8 +89,9 @@ def generate():
         source = pc_asset('ymir work/pc/assassin/effect/'+name)
         sources.add(source)
         shutil.copyfile(source,ROOT/name)
-    data = dict(format='m2ninja-bow-v3',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
+    data = dict(format='m2ninja-bow-v4',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
                 sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
+                reference_files={n:sha(ROOT/n) for n in sorted(REFERENCE_FILES)},
                 files={n:sha(ROOT/n) for n in sorted(FILES)})
     (ROOT/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')
 
@@ -92,7 +99,7 @@ def generate():
 def package_ninja_bow(archive):
     manifest = ROOT/'manifest.json'
     data = json.loads(manifest.read_bytes())
-    if data['format']!='m2ninja-bow-v3' or set(data['files'])!=FILES:
+    if data['format']!='m2ninja-bow-v4' or set(data['files'])!=FILES:
         raise ValueError('Incomplete Ninja bow assets')
     for name,digest in data['files'].items():
         source = ROOT/name
