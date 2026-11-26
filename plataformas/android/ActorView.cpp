@@ -34,7 +34,7 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
     auto& a=*impl_;error.clear();
     try{
         Need(Key(key)&&a.models.find(key)==a.models.end()&&a.models.size()<256,"Nombre o cantidad de modelos de actor inválidos.");
-        Need(!clips.empty()&&clips.size()<=11,"Cantidad de animaciones de actor inválida.");
+        Need(!clips.empty()&&clips.size()<=m2::model::AnimationSet::MaxClips,"Cantidad de animaciones de actor inválida.");
         const m2::model::ModelData* idle=nullptr;std::set<std::string> names;
         for(const auto& clip:clips){Need(names.insert(clip.first).second,"Animación de actor duplicada.");if(clip.first=="idle")idle=&clip.second;}
         Need(idle,"El actor necesita su reposo original.");

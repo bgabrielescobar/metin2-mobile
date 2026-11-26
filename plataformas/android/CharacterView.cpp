@@ -211,8 +211,8 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     entry.first->second=poses;a.poseBuffers=std::move(buffers);a.clipTimings=std::move(timings);
     a.animations=std::move(next);a.UpdateStats();return true;
 }
-bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop){
-    auto& a=*impl_;if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop))return false;
+bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart){
+    auto& a=*impl_;if(!Ready() || !a.animations.Select(name,seconds,blendSeconds,loop,restart))return false;
     if(a.stats.motion!=name){
         a.previousFrame=std::numeric_limits<std::uint32_t>::max();a.stats.sampledFrame=0;a.stats.interpolation=0;
     }

@@ -35,16 +35,37 @@ class NinjaBowTests(unittest.TestCase):
         output=BytesIO()
         with ZipFile(output,'w') as archive:n.package_ninja_bow(archive)
         with ZipFile(output) as archive:
-            self.assertEqual(len(archive.namelist()),9)
+            self.assertEqual(len(archive.namelist()),25)
             data=json.loads(archive.read('assets/ninja-bow/manifest.json'))
             for name,digest in data['sources'].items():self.assertEqual(n.sha(n.GAME/name),digest)
             for name,digest in data['files'].items():self.assertEqual(hashlib.sha256(archive.read('assets/ninja-bow/'+name)).hexdigest(),digest)
             for race in (1,5):
-                base=f'assets/ninja-bow/race{race}/attack_bow'
-                bones=struct.unpack('<8sIIIffI',archive.read(base+'.m2bones')[:32])
-                hands=struct.unpack('<8sIIIffI',archive.read(base+'.m2attach')[:32])
-                self.assertEqual(hands[3],2)
-                self.assertEqual((bones[2],bones[4],bones[5]),(hands[2],hands[4],hands[5]))
+                for clip in ('attack_bow',*n.LOCOMOTION):
+                    base=f'assets/ninja-bow/race{race}/{clip}'
+                    bones=struct.unpack('<8sIIIffI',archive.read(base+'.m2bones')[:32])
+                    hands=struct.unpack('<8sIIIffI',archive.read(base+'.m2attach')[:32])
+                    self.assertEqual(hands[3],2)
+                    self.assertEqual((bones[2],bones[4],bones[5]),(hands[2],hands[4],hands[5]))
+
+    def test_original_locomotion_and_weights(self):
+        data=json.loads((n.ROOT/'manifest.json').read_bytes())
+        self.assertEqual(data['idle_weights'],[70,30])
+        registration=(n.GAME/'client/assets/root/playersettingmodule.py').read_text(encoding='utf-8-sig')
+        section=registration.split('## BOW BATTLE',1)[1].split('##',1)[0]
+        for script,weight in (('wait',70),('wait_1',30)):
+            self.assertRegex(section,rf'chr\.MOTION_WAIT,\s*"{script}\.msa",\s*{weight}\)')
+        for race,pack in ((1,'pc'),(5,'pc2')):
+            for clip,script in n.LOCOMOTION.items():
+                text=n.pc_asset(f'ymir work/{pack}/assassin/bow/{script}.msa').read_text(encoding='utf-8-sig')
+                timing=data['locomotion'][str(race)][clip]
+                self.assertEqual(timing['msa_duration'],n.scalar(text,'MotionDuration'))
+                accumulation=list(map(float,next(iter(re.findall(r'(?m)^Accumulation[ \t]+([^\r\n]+)',text)),'0 0 0').split()))
+                self.assertEqual(timing['accumulation'],accumulation)
+                self.assertAlmostEqual(timing['speed'],147.65 if script=='walk' else 450 if script=='run' else 0)
+                bones=(n.ROOT/f'race{race}/{clip}.m2bones').read_bytes()
+                self.assertEqual(timing['duration'],struct.unpack_from('<f',bones,24)[0])
+        self.assertNotEqual(data['locomotion']['1']['walk_bow']['duration'],data['locomotion']['5']['walk_bow']['duration'])
+        self.assertNotEqual(data['locomotion']['1']['run_bow']['duration'],data['locomotion']['5']['run_bow']['duration'])
 
     def test_bow_sound_cues_use_original_samples(self):
         output=BytesIO()

@@ -18,10 +18,28 @@
     double arrowImpactDuration=0;
     struct ArrowImpact {std::array<float,3> position;std::uint32_t started;};
     std::deque<ArrowImpact> arrowImpacts;
+    m2::model::BowLocomotion localBowLocomotion;
+    std::map<std::uint32_t,m2::model::BowLocomotion> remoteBowLocomotion;
+    std::array<std::array<float,2>,2> bowMovementSpeeds{};
     std::map<std::uint32_t,m2::model::RemoteBowAttack> remoteBowCursors;
     std::deque<BasicArrow> remoteBasicArrows;
     bool LoadNinjaBow(){
         std::vector<std::uint8_t> bytes;
+        if(!AssetBytes("ninja-bow/manifest.json",bytes,ninjaBowError,64*1024))return false;
+        rapidjson::Document catalog;catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string(catalog["format"].GetString())!="m2ninja-bow-v2"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
+        for(unsigned race:{1u,5u}){
+            const auto key=std::to_string(race);const auto& locomotion=catalog["locomotion"];
+            if(!locomotion.HasMember(key.c_str())||!locomotion[key.c_str()].IsObject())return false;
+            for(unsigned i=0;i<2;++i){
+                const auto* clip=i?"run_bow":"walk_bow";const auto& row=locomotion[key.c_str()];
+                if(!row.HasMember(clip)||!row[clip].IsObject()||!row[clip].HasMember("speed")||!row[clip]["speed"].IsNumber())return false;
+                const auto speed=row[clip]["speed"].GetDouble();
+                if(!std::isfinite(speed)||speed<50||speed>1200)return false;
+                bowMovementSpeeds[race/4][i]=float(speed);
+            }
+        }
         if(!AssetBytes("ninja-bow/arrow_01.mde",bytes,ninjaBowError,2*1024*1024)||
            !m2::effects::DecodeEffectMesh(bytes.data(),bytes.size(),ninjaArrowMesh,ninjaBowError))return false;
         m2::assets::DecodedTexture texture;
@@ -43,7 +61,28 @@
         game.CancelBowAttack();bowAttack.Cancel();
         if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();}
+    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();remoteBowLocomotion.clear();}
+    float LocalMovementSpeed()const{
+        return NinjaBowSelected()&&!game.World().mountVnum?bowMovementSpeeds[modelRace/4][runMode?1:0]:(runMode?runSpeed:walkSpeed);
+    }
+    void UpdateBowLocomotion(){
+        const auto& current=characterView.CurrentAnimation();
+        const bool bowClip=m2::model::IsBowLocomotion(current);
+        const bool eligible=NinjaBowSelected()&&!game.World().mountVnum&&!game.Combat().dead&&!game.Combat().stunned&&
+            !bowAttack.Active()&&!strike.Active()&&!skillAnimating&&!game.SkillCastMs()&&
+            (bowClip||current=="idle"||current=="walk"||current=="run");
+        if(!eligible){
+            localBowLocomotion.Reset();
+            if(bowClip)characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds,.1);
+            return;
+        }
+        for(const auto* clip:m2::model::BowLocomotionClips)if(!characterView.HasAnimation(clip)){localBowLocomotion.Reset();return;}
+        if(!bowClip)localBowLocomotion.Reset();
+        const auto gait=!moving?m2::model::BowGait::Idle:runMode?m2::model::BowGait::Run:m2::model::BowGait::Walk;
+        const auto frame=localBowLocomotion.Sample(gait,modelSeconds,
+            {battleBones.at("idle_bow").duration,battleBones.at("idle_bow_alt").duration},modelRace,[]{return std::rand()%100;});
+        if(frame.changed)characterView.SetAnimation(frame.clip,modelSeconds,frame.blend,true,true);
+    }
     bool BeginLocalBow(std::uint32_t vid,float direction){
         if(bowAttack.Active()||!NinjaBowReady()||moving)return false;
         if(!game.BeginBowAttack(vid,weaponVnum,direction))return false;
@@ -85,6 +124,9 @@
         }else if(event==m2::input::BowAttack::Event::Finished)CancelBowWindup();
     }
     void UpdateRemoteBowArrows(std::uint32_t now){
+        for(auto it=remoteBowLocomotion.begin();it!=remoteBowLocomotion.end();){
+            if(!game.Actors().count(it->first))it=remoteBowLocomotion.erase(it);else ++it;
+        }
         for(auto it=remoteBowCursors.begin();it!=remoteBowCursors.end();){
             if(!game.Actors().count(it->first))it=remoteBowCursors.erase(it);else ++it;
         }

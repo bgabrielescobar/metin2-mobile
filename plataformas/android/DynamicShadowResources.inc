@@ -10,29 +10,44 @@
         std::optional<float> classSkillHeading{};
     };
     ActorFrameMotion SampleActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
+        const auto interruptBow=[&](ActorFrameMotion frame){remoteBowLocomotion.erase(actor.vid);return frame;};
         if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))&&!pose.moving){
             if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
                 const auto clip=RemoteNinjaBow(actor)?std::string("attack_bow"):
                     AttackClip(RemoteNinjaDaggers(actor)?m2::input::SwordStyle::DualHand:m2::input::SwordStyle::OneHand,swing->step-1);
                 if(visual.view->HasAnimation(visual.key,clip))
-                    return {clip,swing->elapsed,false,false,actor.basicSwing.heading};
+                    return interruptBow({clip,swing->elapsed,false,false,actor.basicSwing.heading});
             }
         }
         if(const auto cast=ActiveRemoteWarriorCast(actor,frameActorTime);
            cast&&visual.view->HasAnimation(visual.key,cast->rule->clip))
-            return {cast->rule->clip,cast->elapsed,false};
+            return interruptBow({cast->rule->clip,cast->elapsed,false});
         if(const auto* buff=ActiveRemoteBuff(actor,frameActorTime);
            buff&&buff->clip&&!pose.moving&&visual.view->HasAnimation(visual.key,buff->clip))
-            return {buff->clip,std::uint32_t(frameActorTime-actor.buffCast.startedMs)/1000.,false,true};
+            return interruptBow({buff->clip,std::uint32_t(frameActorTime-actor.buffCast.startedMs)/1000.,false,true});
         if(const auto cast=m2::model::SampleRemoteClassSkill(actor,pose,frameActorTime)){
             if(const auto* name=OriginalClassSkillMotion(cast->skill)){
                 const auto& catalog=remoteSkillClips[actor.race];
                 const auto clip=catalog.find(name);
                 if(clip!=catalog.end()&&cast->seconds<clip->second.bones.duration&&visual.view->HasAnimation(visual.key,name))
-                    return {name,cast->seconds,false,false,cast->heading};
+                    return interruptBow({name,cast->seconds,false,false,cast->heading});
             }
         }
         const auto motion=m2::model::SampleActorMotion(actor,pose,frameActorTime,visual.asset->durations);std::string clip=m2::model::ActorMotionName(motion.motion);if(!visual.view->HasAnimation(visual.key,clip))clip="idle";
+        if(RemoteNinjaBow(actor)&&!actor.mountVnum&&!actor.dead&&!actor.stunned&&motion.loop&&
+           (clip=="idle"||clip=="walk"||clip=="run")){
+            const auto& tracks=remoteSkillClips[actor.race];
+            bool ready=true;
+            for(auto name:m2::model::BowLocomotionClips)ready=ready&&tracks.count(name)&&visual.view->HasAnimation(visual.key,name);
+            if(ready){
+                const auto gait=clip=="idle"?m2::model::BowGait::Idle:clip=="walk"?m2::model::BowGait::Walk:m2::model::BowGait::Run;
+                const auto frame=remoteBowLocomotion[actor.vid].Sample(gait,frameActorSeconds,
+                    {tracks.at("idle_bow").bones.duration,tracks.at("idle_bow_alt").bones.duration},actor.generation,[]{return std::rand()%100;});
+                const double speed=gait==m2::model::BowGait::Idle?1.:std::clamp(actor.movingSpeed/100.,.1,3.);
+                return {frame.clip,frame.seconds*speed,true};
+            }
+        }
+        remoteBowLocomotion.erase(actor.vid);
         auto& clock=actorClocks[actor.vid];if(clock.clip!=clip||clock.generation!=actor.generation){clock.clip=clip;clock.started=frameActorSeconds;clock.generation=actor.generation;}const double speed=clip=="idle"?1.:std::clamp(actor.movingSpeed/100.,.1,3.);
         return {clip,motion.loop?(frameActorSeconds-clock.started)*speed:motion.seconds,motion.loop};
     }

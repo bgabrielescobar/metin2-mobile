@@ -1,4 +1,6 @@
 #include <m2/model/RemoteBowAttack.h>
+#include <m2/model/BowLocomotion.h>
+#include <cstdlib>
 #include <m2/input/BowAttack.h>
 #include "GameResources.h"
 #include "PythonRuntime.h"
@@ -1331,7 +1333,7 @@ struct GameResources::Impl {
         else if(skillAnimating&&(classSkillMotionEnds||skillAnimation=="daejin"||skillAnimation=="geompung"))modelSeconds+=elapsed;
         else modelSeconds+=delta*(moving?speedFactor:1.f);
         if(!moving)return;
-        float remaining=delta*(runMode?runSpeed:walkSpeed)*speedFactor;
+        float remaining=delta*LocalMovementSpeed()*speedFactor;
         while(remaining>0 && routeIndex<route.size()){
             const auto destination=route[routeIndex];const float dx=destination.x-localPosition.x,dy=destination.y-localPosition.y;
             const float distance=std::hypot(dx,dy);
@@ -2076,7 +2078,7 @@ struct GameResources::Impl {
         terrainView.SetFocusPosition(renderFocus);
         const m2::world::CollisionVec cameraPosition{
             renderFocus[0]+eye[0],renderFocus[1]+eye[1],renderFocus[2]+80.f+eye[2]};
-        UpdateArmor();UpdateWeapon();
+        UpdateArmor();UpdateWeapon();UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
         terrainView.PrepareCamera(width,height);UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose);
         if(terrainView.Ready()){

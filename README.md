@@ -1,3 +1,17 @@
+# Android 1.0.126 · Espera y movimiento del Ninja con arco
+
+El Ninja propio y los arqueros cercanos seleccionan los clips GR2 de `bow/wait`, `wait_1`, `walk` y `run` de PC, con las pistas de ambas manos. Las dos esperas usan los pesos originales 70/30 y renuevan su selección al terminar; el personaje propio mezcla esa renovación durante 0,5 s. Se respetan las duraciones distintas de los clips masculinos de caminar y correr. Las armas y sus sombras usan la misma pista que el cuerpo.
+
+Caminar y correr con arco usan los valores de desplazamiento y duración MSA (147,65 y 450 unidades/s antes de aplicar velocidad de movimiento) en el control local. Quitar el arco o montar devuelve la locomoción común. Ataques y habilidades interrumpen la espera. Los relojes de otros jugadores se reinician al cambiar de gesto o generación del actor, y el pase de sombras no vuelve a sortear una espera en el mismo fotograma.
+
+Se corrige un bloqueo de carga: el personaje admitía 20 animaciones y el render de actores 11, mientras que el catálogo actual del Ninja contiene 27. Ambos usan ahora el mismo máximo de 32; se mantiene el presupuesto de poses de 64 MiB y el presupuesto de residencia de actores.
+
+Validación: diez clips de arco, 75 reconstrucciones con armaduras y ambos recorridos de manos. El catálogo completo de 27 clips se carga junto en las 15 mallas de armadura del Ninja. Se comprueban pesos 70/30, duración de espera, repetición del mismo clip, cambios de marcha, identidad, reinicios de reloj y muestreo doble para cuerpo/sombra. Diez pruebas nativas, incluidas regresiones de espada, dagas y protocolo del arco; Python: 434 pruebas, 9 omitidas. Pendiente la comparación visual en el Samsung.
+
+Pendientes: sonidos MSS de pasos con arco, mezcla entre poses de actores remotos, combate montado, secuencias avanzadas del control local y barridos geométricos `HitPosition` de PC. La traslación local sigue la integración compartida del port; todavía falta migrar la acumulación GR2 completa. El port de todas las clases continúa abierto.
+
+[APK firmado 1.0.126](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.125 · Impacto original de la flecha
 
 Las flechas básicas del Ninja propio y de arqueros remotos crean el efecto `blow_1_low_center.mse` indicado por el MSF de PC. Se convierten sus cuatro capas de partículas y se copian sus cuatro texturas originales, conservando curvas, límites de emisión, orientación y mezcla aditiva. No se añade un sonido de llegada: no existe un MSS correspondiente en los recursos locales.

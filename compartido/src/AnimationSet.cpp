@@ -69,7 +69,7 @@ bool AnimationSet::Reset(const ModelData& idle,std::string& error){
 }
 bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string& error){
     error.clear();
-    if(clips_.empty() || clips_.size()>=20 || !ClipName(name) || clips_.find(name)!=clips_.end()){
+    if(clips_.empty() || clips_.size()>=MaxClips || !ClipName(name) || clips_.find(name)!=clips_.end()){
         error="Nombre o cantidad de animaciones incompatible.";return false;
     }
     if(!Validate(data,error))return false;
@@ -86,10 +86,10 @@ bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string
     if(clip.poseBytes>budget_-poseBytes_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
     clips_.emplace(name,clip);poseBytes_+=clip.poseBytes;return true;
 }
-bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop){
+bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart){
     if(!std::isfinite(seconds)||seconds<0||!std::isfinite(blendSeconds)||blendSeconds<0||
        clips_.find(name)==clips_.end())return false;
-    if(name==current_)return true;
+    if(name==current_&&!restart)return true;
     previous_.clear();
     if(blendSeconds>0&&Sample(seconds,previousFrame_))previous_=current_;
     current_=name;started_=seconds;blendSeconds_=blendSeconds;loop_=loop;++changes_;return true;

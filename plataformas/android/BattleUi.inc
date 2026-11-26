@@ -85,6 +85,7 @@
         if(modelRace<8)switch(modelRace%4){
         case 1:{
             if(!LoadBattleClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
+            for(const auto* clip:m2::model::BowLocomotionClips)if(!LoadBattleClip(clip,"ninja-bow"))return false;
             const auto& daggers=m2::input::NinjaDaggerMotionsForRace(modelRace);
             for(unsigned step=0;step<daggers.size();++step)
                 if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::DualHand,step),"ninja-dagger-battle",daggers[step].duration))return false;

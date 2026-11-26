@@ -48,7 +48,7 @@
         if(!(game.Movement().hasWalkingRequest&&game.Movement().walkingRequested==!runMode)&&!game.SetWalking(!runMode))return true;
         const auto direction=m2::input::CameraRelativeAxis(axis,camera.ViewPose().yaw);
         const float speedFactor=std::clamp(game.World().points[19]/100.f,0.f,3.f);
-        const float travel=std::min(90.f,delta*(runMode?runSpeed:walkSpeed)*speedFactor);
+        const float travel=std::min(90.f,delta*LocalMovementSpeed()*speedFactor);
         float nx=localPosition.x+direction[0]*travel,ny=localPosition.y+direction[1]*travel,z=0;
         const auto& center=terrainScene.Center();
         const auto free=[&](float x,float y){return terrainScene.Walkable(x,y)&&CollisionStepFree(localPosition,{x,y});};

@@ -1,4 +1,4 @@
-"""Export the two PC Ninja bow attack clips, hand tracks and original arrow mesh."""
+"""Export PC Ninja bow attacks, locomotion, both hands and the original arrow mesh."""
 import json
 import re
 import shutil
@@ -10,7 +10,8 @@ from flat_effect_assets import block, scalar
 from weapon_assets import GAME, PROJECT, RACES, canonical, disk_path, prop, sha
 
 ROOT = PROJECT/'dependencias/ataque-arco-ninja'
-FILES = {f'race{race}/attack_bow.{ext}' for race in (1,5) for ext in ('m2bones','m2attach')}
+LOCOMOTION = {'idle_bow':'wait','idle_bow_alt':'wait_1','walk_bow':'walk','run_bow':'run'}
+FILES = {f'race{race}/{clip}.{ext}' for race in (1,5) for clip in ('attack_bow',*LOCOMOTION) for ext in ('m2bones','m2attach')}
 FILES |= {'arrow_01.msf','arrow_01.mse','arrow_01.mde','arrow_01.tga'}
 
 
@@ -26,8 +27,11 @@ def generate():
     section = section.split('## BOW BATTLE',1)[1].split('##',1)[0]
     if not re.search(r'chr\.MOTION_COMBO_ATTACK_1,\s*"attack.msa"',section):
         raise ValueError('PC bow combo registration changed')
+    for motion,script,weight in (('WAIT','wait',70),('WAIT','wait_1',30),('WALK','walk',None),('RUN','run',None)):
+        pattern=rf'chr\.MOTION_{motion},\s*"{script}\.msa"'+(rf',\s*{weight}\)' if weight else r'\)')
+        if not re.search(pattern,section):raise ValueError('PC bow locomotion registration changed')
     sources = {sample,registration}
-    timings = {}
+    timings = {};locomotion = {}
     for race in (1,5):
         script,pack,job = RACES[race]
         base = f'ymir work/{pack}/{job}'
@@ -53,11 +57,25 @@ def generate():
             shutil.copyfile(source.with_suffix('.'+ext),out/f'attack_bow.{ext}')
         timings[str(race)] = dict(duration=struct.unpack_from('<f',dest.with_suffix('.m2bones').read_bytes(),24)[0],
                                  msa_duration=scalar(text,'MotionDuration'),release=scalar(event,'StartingTime'))
+        locomotion[str(race)] = {}
+        for clip,script in LOCOMOTION.items():
+            msa=pc_asset(f'{base}/bow/{script}.msa');text=msa.read_text(encoding='utf-8-sig')
+            motion=pc_asset(canonical(prop(text,'MotionFileName'),base));sources.update((msa,motion))
+            dest=work/f'race{race}-{clip}.m2model';attach=work/f'hand{race}-{clip}.m2model'
+            subprocess.run([skin,dest,body,motion,hair],check=True,timeout=60)
+            subprocess.run([weapon,attach,body,motion,'--attach',sample,'equip_right','--attach',sample,'equip_left'],check=True,timeout=60)
+            for source,ext in ((dest,'m2bones'),(attach,'m2attach')):
+                shutil.copyfile(source.with_suffix('.'+ext),out/f'{clip}.{ext}')
+            accumulation=list(map(float,next(iter(re.findall(r'(?m)^Accumulation[ \t]+([^\r\n]+)',text)),'0 0 0').split()))
+            duration=scalar(text,'MotionDuration')
+            locomotion[str(race)][clip]=dict(duration=struct.unpack_from('<f',dest.with_suffix('.m2bones').read_bytes(),24)[0],
+                msa_duration=duration,accumulation=accumulation,
+                speed=(accumulation[0]**2+accumulation[1]**2)**.5/duration)
     for name in ('arrow_01.msf','arrow_01.mse','arrow_01.mde','arrow_01.tga'):
         source = pc_asset('ymir work/pc/assassin/effect/'+name)
         sources.add(source)
         shutil.copyfile(source,ROOT/name)
-    data = dict(format='m2ninja-bow-v1',timings=timings,
+    data = dict(format='m2ninja-bow-v2',timings=timings,locomotion=locomotion,idle_weights=[70,30],
                 sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
                 files={n:sha(ROOT/n) for n in sorted(FILES)})
     (ROOT/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')
@@ -66,7 +84,7 @@ def generate():
 def package_ninja_bow(archive):
     manifest = ROOT/'manifest.json'
     data = json.loads(manifest.read_bytes())
-    if data['format']!='m2ninja-bow-v1' or set(data['files'])!=FILES:
+    if data['format']!='m2ninja-bow-v2' or set(data['files'])!=FILES:
         raise ValueError('Incomplete Ninja bow assets')
     for name,digest in data['files'].items():
         source = ROOT/name

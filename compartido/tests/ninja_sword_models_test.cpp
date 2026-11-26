@@ -1,4 +1,5 @@
 #include <m2/input/BowAttack.h>
+#include <m2/model/BowLocomotion.h>
 #include <m2/input/SwordCombo.h>
 #include <m2/model/Skinning.h>
 #include <m2/model/AttachmentPose.h>
@@ -26,9 +27,9 @@ int main(int argc,char** argv){try{
     auto bytes=Read(skins/"manifest.json");rapidjson::Document catalog;
     catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());Check(!catalog.HasParseError());
     unsigned clips=0,armors=0;
-    for(unsigned race:{1u,5u})for(unsigned step=0;step<(bow?1u:daggers?8u:7u);++step){
+    for(unsigned race:{1u,5u})for(unsigned step=0;step<(bow?5u:daggers?8u:7u);++step){
         const std::string prefix=bow?"attack_bow":daggers?"attack_dagger":"attack";
-        const std::string clip=step?prefix+std::to_string(step+1):prefix;
+        const std::string clip=bow&&step?BowLocomotionClips[step-1]:step?prefix+std::to_string(step+1):prefix;
         const auto base=root/("race"+std::to_string(race))/clip;
         bytes=Read(base.string()+".m2bones");BoneAnimation bones;
         Check(DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error));
@@ -36,7 +37,8 @@ int main(int argc,char** argv){try{
         Check(DecodeAttachment(bytes.data(),bytes.size(),hands,error));
         const auto& timing=daggers?m2::input::NinjaDaggerMotionsForRace(race)[step]:
             step<4?m2::input::SwordComboForRace(race)[step]:m2::input::NinjaSwordMotions[step];
-        Check(std::abs(bones.duration-(bow?m2::input::NinjaBowDuration:timing.duration))<.00001&&bones.frames==hands.frames&&
+        const auto duration=bow?(step?manifest["locomotion"][std::to_string(race).c_str()][clip.c_str()]["duration"].GetDouble():m2::input::NinjaBowDuration):timing.duration;
+        Check(std::abs(bones.duration-duration)<.00001&&bones.frames==hands.frames&&
               bones.duration==hands.duration&&bones.fps==hands.fps);
         Check(hands.hands==((bow||daggers)?2u:1u));
         for(unsigned side=0;side<hands.hands;++side){
@@ -73,7 +75,7 @@ int main(int argc,char** argv){try{
         }
         ++clips;
     }
-    Check(clips==(bow?2u:daggers?16u:14u)&&armors>=clips);
+    Check(clips==(bow?10u:daggers?16u:14u)&&armors>=clips);
     std::cout<<"PASS original Ninja "<<(bow?"bow":daggers?"daggers":"sword")<<": "<<clips<<" clips, "<<armors<<" armor reconstructions and matching weapon tracks\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

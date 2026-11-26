@@ -15,12 +15,13 @@ struct AnimationClip {
 // and timing. Failed additions/selections preserve the current animation.
 class AnimationSet {
 public:
+    static constexpr std::size_t MaxClips=32;
     explicit AnimationSet(std::size_t poseBudget=DefaultModelByteLimit);
     bool Reset(const ModelData& idle,std::string& error);
     bool Add(const std::string& name,const ModelData&,std::string& error);
     // seconds is the same monotonic clock passed to Sample. Selecting the
-    // current clip is idempotent and does not restart its playback.
-    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true);
+    // current clip is idempotent unless restart is explicitly requested.
+    bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false);
     bool Sample(double seconds,FrameSample& output)const;
     const AnimationClip* CurrentClip()const;
     const std::string& Previous()const{return previous_;}

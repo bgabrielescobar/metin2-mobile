@@ -62,8 +62,11 @@ void Contracts(){
     Check(transition.Select("idle",17.5,.14)&&transition.SampleTransition(17.5,sample,weight)&&sample.second==2,
           "recovery starts from the last genuine sampled pose");
     AnimationSet capacity;Check(capacity.Reset(idle,error),"capacity idle");
-    for(unsigned i=0;i<19;++i)Check(capacity.Add("skill"+std::to_string(i),walk,error),"twenty bounded resident clips");
-    Check(!capacity.Add("overflow",walk,error)&&capacity.Count()==20,"twenty-first clip rejected without changing collection");
+    for(unsigned i=0;i<AnimationSet::MaxClips-1;++i)Check(capacity.Add("skill"+std::to_string(i),walk,error),"bounded resident clips");
+    Check(!capacity.Add("overflow",walk,error)&&capacity.Count()==AnimationSet::MaxClips,"clip limit rejects overflow without changing collection");
+    Check(capacity.Select("skill0",100)&&capacity.Select("skill0",101)&&capacity.Changes()==1,"selection remains idempotent");
+    Check(capacity.Select("skill0",102,.5,true,true)&&capacity.Changes()==2,"explicit loop restart reselects the same clip");
+    FrameSample restarted;Check(capacity.Sample(102,restarted)&&restarted.first==0,"restarted loop begins at frame zero");
     AnimationSet limited(idle.poses.size()*sizeof(PoseVertex)+walk.poses.size()*sizeof(PoseVertex));
     Check(limited.Reset(idle,error) && limited.Add("walk",walk,error) && !limited.Add("run",run,error),"aggregate GPU pose budget enforced");
     Check(limited.Count()==2 && limited.Current()=="idle","budget failure preserves resident clips");

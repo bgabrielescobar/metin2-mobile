@@ -60,6 +60,7 @@
         const auto* classFolder=OriginalClassSkillFolder(job);
         if(m2::input::IsNinjaSwordRace(race)){
             load("attack_bow","ninja-bow",m2::input::NinjaBowDuration,false);
+            for(const auto* clip:m2::model::BowLocomotionClips)load(clip,"ninja-bow",0,false);
             const auto& daggers=m2::input::NinjaDaggerMotionsForRace(race);
             for(unsigned step=0;step<daggers.size();++step){
                 const auto name=AttackClip(m2::input::SwordStyle::DualHand,step);
