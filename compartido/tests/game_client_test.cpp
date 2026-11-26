@@ -137,7 +137,7 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
     Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
-    NinjaBow,NinjaBowMale,NinjaBowFast,NinjaBowMaleFast,NinjaBowCancel,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
+    NinjaBow,NinjaBowMale,NinjaBowFast,NinjaBowMaleFast,NinjaBowCancel,RemoteBowPackets,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
     SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,NinjaSwordCombo,NinjaSwordComboMale,NinjaDaggerCombo,NinjaDaggerComboMale,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
@@ -910,6 +910,31 @@ void QuestPortalDestinationProtocol(Socket socket,ServerCipher& cipher){
     AwaitClose(socket);
 }
 
+void RemoteBowPacketsProtocol(Socket s,ServerCipher& c){
+    const auto archer=[&](unsigned vid,unsigned race,unsigned speed,unsigned weapon){
+        auto add=AddActorBytes(vid,race,6);Put32(add,12,470000);Put32(add,16,964200);add[28]=speed;
+        Put32(add,30,0);Put32(add,34,0);EncryptedSend(s,c,add);
+        auto extra=AdditionalBytes(vid,"RemoteArcher",50);Put16(extra,75,weapon);Put32(extra,93,0);EncryptedSend(s,c,extra);
+    };
+    const auto aim=[&](unsigned shooter,unsigned target,int x=471000,int y=964200){
+        auto p=Frame(0x0411,20);Put32(p,4,shooter);Put32(p,8,target);Put32(p,12,x);Put32(p,16,y);EncryptedSend(s,c,p);
+    };
+    const auto motion=[&](unsigned vid){auto p=ActorMoveBytes(vid,470000,964200,0,3);p[5]=14;EncryptedSend(s,c,p);};
+    archer(6001,1,100,2000);archer(6002,5,200,2000);EncryptedSend(s,c,AddActorBytes(5002,101,0));
+    aim(6001,5002);aim(6002,7777);aim(9999,5002);ActorBarrier(s,c,1);
+    motion(6001);motion(6002);ActorBarrier(s,c,2);
+    EncryptedSend(s,c,ActorIdBytes(0x0208,5002));EncryptedSend(s,c,AddActorBytes(5002,101,0));
+    EncryptedSend(s,c,AddActorBytes(7777,101,0));ActorBarrier(s,c,3);
+    EncryptedSend(s,c,ActorMoveBytes(6001,470100,964200,200,1));
+    auto extra=AdditionalBytes(6002,"RemoteArcher",50);Put16(extra,75,2001);Put32(extra,93,0);EncryptedSend(s,c,extra);
+    ActorBarrier(s,c,4);
+    motion(6001);aim(6001,0);aim(6002,9001,469300);ActorBarrier(s,c,5);
+    aim(6001,5002,-1);
+    auto gear=ActorIdBytes(0x0209,6001,38);for(unsigned i=0;i<4;++i)Put16(gear,8+2*i,200+i);
+    Put16(gear,10,2001);gear[16]=100;gear[17]=100;EncryptedSend(s,c,gear);ActorBarrier(s,c,6);
+    EncryptedSend(s,c,ActorIdBytes(0x0208,6001));archer(6001,1,100,2000);ActorBarrier(s,c,7);
+    AwaitClose(s);
+}
 void NinjaBowProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
     SkillPoint(socket,cipher,17,scenario==Scenario::NinjaBowFast||scenario==Scenario::NinjaBowMaleFast?200:100);
     auto mob=AddActorBytes(5002,101,0);
@@ -1750,6 +1775,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::AmbushContact||scenario==Scenario::AmbushContactDuel||scenario==Scenario::AmbushContactExpired){AmbushContactProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(scenario==Scenario::SkillRange||scenario==Scenario::SkillRangeHuge||scenario==Scenario::SkillRangeLost||scenario==Scenario::SkillRangeAlly){SkillRangeProtocol(socket,cipher,scenario,cooldownSkill);return;}
     if(ally){AllySupportProtocol(socket,cipher,scenario==Scenario::ShamanAllyHeal);return;}
+    if(scenario==Scenario::RemoteBowPackets){RemoteBowPacketsProtocol(socket,cipher);return;}
     if(scenario>=Scenario::NinjaBow&&scenario<=Scenario::NinjaBowCancel){NinjaBowProtocol(socket,cipher,scenario);return;}
     if(scenario>=Scenario::Combat && scenario<=Scenario::CombatTruncated){CombatProtocol(socket,cipher,scenario);return;}
     if(scenario==Scenario::Offensive||scenario==Scenario::TwoHandOffensive){OffensiveProtocol(socket,cipher,scenario==Scenario::TwoHandOffensive);return;}

@@ -1,3 +1,4 @@
+#include <m2/model/RemoteBowAttack.h>
 #include <m2/input/BowAttack.h>
 #include "GameResources.h"
 #include "PythonRuntime.h"

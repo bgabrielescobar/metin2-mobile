@@ -12,6 +12,8 @@
         std::uint32_t target=0,generation=0,launched=0;
         std::array<float,3> goal{};
     } basicArrow;
+    std::map<std::uint32_t,m2::model::RemoteBowAttack> remoteBowCursors;
+    std::deque<BasicArrow> remoteBasicArrows;
     bool LoadNinjaBow(){
         std::vector<std::uint8_t> bytes;
         if(!AssetBytes("ninja-bow/arrow_01.mde",bytes,ninjaBowError,2*1024*1024)||
@@ -35,7 +37,7 @@
         game.CancelBowAttack();bowAttack.Cancel();
         if(characterView.CurrentAnimation()=="attack_bow")characterView.SetAnimation("idle",modelSeconds,.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();basicArrow={};}
+    void ResetNinjaBow(){CancelBowWindup();basicArrow={};remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();}
     bool BeginLocalBow(std::uint32_t vid,float direction){
         if(bowAttack.Active()||!NinjaBowReady()||moving)return false;
         if(!game.BeginBowAttack(vid,weaponVnum,direction))return false;
@@ -74,25 +76,58 @@
             LaunchBasicArrow(target->second);WorldReport();
         }else if(event==m2::input::BowAttack::Event::Finished)CancelBowWindup();
     }
+    void UpdateRemoteBowArrows(std::uint32_t now){
+        for(auto it=remoteBowCursors.begin();it!=remoteBowCursors.end();){
+            if(!game.Actors().count(it->first))it=remoteBowCursors.erase(it);else ++it;
+        }
+        for(const auto& [vid,actor]:game.Actors()){
+            if(!RemoteNinjaBow(actor)&&!remoteBowCursors.count(vid))continue;
+            auto& cursor=remoteBowCursors[vid];
+            if(!cursor.Update(actor,now,RemoteNinjaBow(actor))||remoteBasicArrows.size()>=32)continue;
+            const auto& aim=actor.flyTarget;const auto& map=terrainScene.Center();
+            const auto pose=m2::net::GameClient::SampleActorAt(actor,now);
+            float ground=0,goalGround=0;
+            if(!WorldHeight(pose.x-map.baseX,pose.y-map.baseY,ground))continue;
+            WorldHeight(float(aim.x-map.baseX),float(aim.y-map.baseY),goalGround);
+            const auto& track=ninjaBowHands[actor.race/4];m2::model::FrameSample frame;m2::model::Matrix4 hand;
+            if(!SampleRemoteHandFrame(track,m2::input::NinjaBowRelease(actor.race),false,frame)||
+               !m2::model::SampleAttachment(track,frame,0,hand))continue;
+            auto from=WorldHandPosition(hand,{pose.x,-pose.y,ground},actor.basicSwing.heading);from[1]-=30.f;
+            BasicArrow arrow;arrow.target=aim.target;arrow.generation=aim.targetGeneration;arrow.launched=now;
+            arrow.goal={float(aim.x),-float(aim.y),goalGround+60.f}; // PC coordinate-target fallback.
+            FollowClassSkillTarget(arrow,now);
+            arrow.motion.Start(from,arrow.goal,m2::effects::NinjaArrowFlightProfile);
+            remoteBasicArrows.push_back(std::move(arrow));
+        }
+    }
     void DrawBasicBowFlight(d3dlite::Device&,const m2::world::CollisionVec& eye){
-        if(!basicArrow.launched||!ninjaArrowView.Ready()||!terrainScene.Ready())return;
+        if(!ninjaArrowView.Ready()||!terrainScene.Ready())return;
         const auto now=m2::net::GameClient::ActorTimeMs();
-        FollowClassSkillTarget(basicArrow,now);
-        basicArrow.motion.Advance(std::uint32_t(now-basicArrow.launched)/1000.,basicArrow.goal);
-        if(!basicArrow.motion.Flying()){basicArrow={};return;}
-        const auto& map=terrainScene.Center();auto world=basicArrow.motion.Transform();
+        UpdateRemoteBowArrows(now);
+        DrawBasicArrow(basicArrow,now,eye);
+        for(auto it=remoteBasicArrows.begin();it!=remoteBasicArrows.end();){
+            DrawBasicArrow(*it,now,eye);
+            if(!it->launched)it=remoteBasicArrows.erase(it);else ++it;
+        }
+    }
+    void DrawBasicArrow(BasicArrow& arrow,std::uint32_t now,const m2::world::CollisionVec& eye){
+        if(!arrow.launched)return;
+        FollowClassSkillTarget(arrow,now);
+        arrow.motion.Advance(std::uint32_t(now-arrow.launched)/1000.,arrow.goal);
+        if(!arrow.motion.Flying()){arrow={};return;}
+        const auto& map=terrainScene.Center();auto world=arrow.motion.Transform();
         world[12]-=map.baseX;world[13]+=map.baseY;
-        const auto index=std::size_t(basicArrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
+        const auto index=std::size_t(arrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
         ninjaArrowView.DrawMeshes({{&ninjaArrowMesh.frames[index],{0,0,0}}},0,terrainView.WorldToClip(),world,width,height,
                                  false,ParticleSourceBlend::Color,true);
-        DrawBasicArrowTail(eye);
+        DrawBasicArrowTail(arrow,eye);
     }
-    void DrawBasicArrowTail(const m2::world::CollisionVec& eye){
+    void DrawBasicArrowTail(const BasicArrow& arrow,const m2::world::CollisionVec& eye){
         using V=std::array<float,3>;
         const auto cross=[](V a,V b)->V{return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};};
         const auto unit=[](V a)->V{const auto length=std::hypot(a[0],a[1],a[2]);if(length>1e-6f)for(auto& v:a)v/=length;return a;};
         const auto& matrix=terrainView.WorldToClip();const auto forward=unit(V{matrix[3],matrix[7],matrix[11]});
-        const auto& points=basicArrow.motion.Trail();const auto& map=terrainScene.Center();
+        const auto& points=arrow.motion.Trail();const auto& map=terrainScene.Center();
         std::vector<EffectOverlayVertex> triangles;
         constexpr std::array<unsigned,12> order{{0,1,2,2,1,3,2,3,4,4,3,5}};
         constexpr std::array<float,4> color{{225.f/255,225.f/255,225.f/255,102.f/255}};

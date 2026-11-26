@@ -1,4 +1,9 @@
     std::map<std::string,SkillCues> animationSounds;
+    struct RemoteBowSoundCursor {
+        std::uint32_t generation=0,serial=0,started=0;
+        std::size_t next=0;
+    };
+    std::map<std::uint32_t,RemoteBowSoundCursor> remoteBowSounds;
     std::array<unsigned,255> skillReleaseSounds{},skillArrivalSounds{};
     const SkillCues* playingAnimationSounds=nullptr;
     std::string soundAnimation,musicTrack;
@@ -198,9 +203,13 @@
     void UpdateRemoteSkillSounds(bool inWorld){
         if(!inWorld||!terrainScene.Ready()){
             remoteSkillSounds.clear();
+            remoteBowSounds.clear();
             return;
         }
         const auto now=m2::net::GameClient::ActorTimeMs();
+        for(auto it=remoteBowSounds.begin();it!=remoteBowSounds.end();){
+            if(!game.Actors().count(it->first))it=remoteBowSounds.erase(it);else ++it;
+        }
         for(auto it=remoteSkillSounds.begin();it!=remoteSkillSounds.end();){
             const auto actor=game.Actors().find(it->first);
             const auto* buff=m2::net::SelfSkill(it->second.skill);
@@ -222,6 +231,20 @@
             return PlayNearbyGameSound(clip,gain);
         };
         for(const auto& [vid,actor]:game.Actors()){
+            const auto& swing=actor.basicSwing;
+            if(RemoteNinjaBow(actor)&&!actor.mountVnum&&swing.weapon==actor.parts[1]){
+                if(const auto frame=ActiveRemoteBasicSwing(actor,now)){
+                    auto& cursor=remoteBowSounds[vid];
+                    if(cursor.generation!=actor.generation||cursor.serial!=swing.serial||cursor.started!=swing.startedMs)
+                        cursor={actor.generation,swing.serial,swing.startedMs,0};
+                    if(const auto* cues=AnimationSoundCues(actor.race,"attack_bow")){
+                        const auto pose=game.SampleActor(actor);
+                        remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,frame->elapsed,[&](unsigned clip){
+                            return play(clip,pose.x,pose.y);
+                        });
+                    }
+                }
+            }
             UpdateRemoteClassArrivalSound(vid,actor,now,play);
             if(const auto cast=ActiveRemoteWarriorCast(actor,now)){
                 UpdateRemoteWarriorSound(vid,actor,*cast,play);

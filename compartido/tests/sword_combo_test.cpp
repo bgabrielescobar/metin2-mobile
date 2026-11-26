@@ -51,7 +51,10 @@ int main(){try{using C=m2::input::SwordCombo;C c;
                 Check(c.Tick(now+window.begin+.001,true,true)==C::Event::Impact);++impacts;
                 Check(c.Tick(now+window.begin+.002,true,true)==C::Event::None);
             }
-            if(step<3){now+=timing.directInput+.001;Check(c.Tick(now,true,true)==C::Event::Next);}
+            if(step<3){
+                Check(c.Tick(now+timing.directInput-.004,true,true)==C::Event::None);
+                now+=timing.directInput+.001;Check(c.Tick(now,true,true)==C::Event::Next);
+            }
             else Check(c.Tick(now+timing.duration+.001,true,true)==C::Event::Finished);
         }
         Check(impacts==6&&!c.Active());

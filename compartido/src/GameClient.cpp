@@ -961,7 +961,7 @@ struct GameClient::Impl {
                 }
                 if(canMove&&IsPlayerActor(*actor)&&x>=0&&y>=0){
                     const auto step=RemoteBasicSwingStep(packet[4],packet[5]);
-                    if(step)actor->basicSwing={step,now,actor->rotation};
+                    if(step)actor->basicSwing={step,now,actor->rotation,++actor->basicSwingSerial,actor->parts[1]};
                 }
                 if(packet[4]&0x80){
                     const auto motion=packet[4]&0x7f;
@@ -1023,10 +1023,12 @@ struct GameClient::Impl {
             std::string name;if(!Text(packet+8,65,name,false)){Fail("PROTOCOL_ERROR","Nombre adicional incompatible.");return false;}
             if(OwnActor(vid))world.mountVnum=Read32(packet+93);
             if(auto* actor=RemoteActor(vid)){
+                const auto oldWeapon=actor->parts[1];const auto oldMount=actor->mountVnum;
                 actor->name=std::move(name);actor->nameReceived=true;
                 for(unsigned i=0;i<4;++i)actor->parts[i]=Read16(packet+73+2*i);
                 actor->empire=packet[81];actor->guildId=Read32(packet+82);actor->level=Read32(packet+86);
                 actor->alignment=Signed16(packet+90);actor->pkMode=packet[92];actor->mountVnum=Read32(packet+93);++actorStats.updated;
+                if(oldWeapon!=actor->parts[1]||oldMount!=actor->mountVnum)actor->basicSwing={};
                 if(target.requestedVid==vid)++target.revision;
             }return true;
         }
@@ -1055,12 +1057,14 @@ struct GameClient::Impl {
                 const bool wasVisible=!actor->dead&&IsPlayerActor(*actor);
                 const bool hadDispel=ActorHasAffect(*actor,DispelAffectFlag);
                 const auto previousAuras=RemoteSkillAuraMask(*actor);
+                const auto oldWeapon=actor->parts[1];const auto oldMount=actor->mountVnum;
                 for(unsigned i=0;i<4;++i)actor->parts[i]=Read16(packet+8+2*i);
                 actor->movingSpeed=packet[16];actor->attackSpeed=packet[17];actor->stateFlags=packet[18];
                 actor->affects={Read32(packet+19),Read32(packet+23)};actor->guildId=Read32(packet+27);
                 if(!ActorHasAffect(*actor,DispelAffectFlag))actor->dispelStartedMs=0;
                 else if(!hadDispel)actor->dispelStartedMs=now;
                 actor->alignment=Signed16(packet+31);actor->pkMode=packet[33];actor->mountVnum=Read32(packet+34);
+                if(oldWeapon!=actor->parts[1]||oldMount!=actor->mountVnum)actor->basicSwing={};
                 if(actor->stateFlags&1u)ActorDead(*actor,now);else actor->dead=false;
                 const auto activeAuras=RemoteSkillAuraMask(*actor);
                 actor->auraPulseMask&=activeAuras;
@@ -1098,6 +1102,17 @@ struct GameClient::Impl {
     void ReceiveRemoteFlyTarget(const unsigned char* packet){
         const auto shooter=actors.find(Read32(packet+4));
         if(shooter==actors.end())return;
+        // PC SetFlyTarget also accepts a coordinate target (VID 0 or unknown).
+        // Retain the generation received now; never bind a later reused VID.
+        auto& aim=shooter->second.flyTarget;
+        aim={};
+        const auto targetVid=Read32(packet+8);
+        const auto aimX=Signed32(packet+12),aimY=Signed32(packet+16);
+        if(IsPlayerActor(shooter->second)&&!shooter->second.dead&&!shooter->second.stunned&&
+           targetVid!=shooter->first&&aimX>=0&&aimY>=0){
+            const auto recipient=actors.find(targetVid);
+            aim={targetVid,recipient==actors.end()?0:recipient->second.generation,aimX,aimY,true};
+        }
         ReceiveRemoteClassProjectile(shooter->second,packet);
         auto& cast=shooter->second.swordCast;
         if(!cast.active||std::uint32_t(MonotonicMs()-cast.startedMs)>1400)return;

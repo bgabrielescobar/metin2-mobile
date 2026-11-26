@@ -43,6 +43,6 @@ class ObjectOcclusionContracts(unittest.TestCase):
 
     def test_android_version_identifies_occlusion_build(self):
         manifest=(ANDROID/'AndroidManifest.xml').read_text(encoding='utf-8')
-        self.assertIn('android:versionCode="225" android:versionName="1.0.123"',manifest)
+        self.assertIn('android:versionCode="226" android:versionName="1.0.124"',manifest)
 
 if __name__=='__main__':unittest.main()

@@ -1,3 +1,15 @@
+# Android 1.0.124 · Flechas de arqueros remotos
+
+Los dos modelos de Ninja crean la flecha remota en el evento original de la animación, con sus tiempos de salida y velocidad de ataque. Se conserva el objetivo recibido por `GC_FLY_TARGETING`, incluso si llega antes del movimiento; apuntar por sí solo no crea una flecha. Cada movimiento tiene una identidad propia para emitir una sola vez.
+
+Los disparos remotos usan la misma malla, textura, estela y perfil MSF de PC que el arco propio, y reproducen sus pistas MSS disponibles. El apuntado captura la generación del objetivo: un identificador reutilizado no redirige el proyectil. Si el destino es un punto o un actor desconocido, se conserva la coordenada recibida con la altura de respaldo de PC. Moverse, cambiar de arma, morir o quedar aturdido cancela una preparación pendiente; las flechas ya emitidas continúan su vuelo.
+
+Validación: paquetes cifrados con apuntado antes/después del movimiento, destinos conocidos/desconocidos, aparición nueva del objetivo y del arquero, cancelación y ausencia de disparos locales o daño inventado. El controlador cubre ambos modelos a velocidades 50/100/200 y 26 FPS, además de reinicios del reloj y eventos atrasados. Se comprobaron también el arco propio y los combos anteriores. Python: 430 pruebas, 9 omitidas.
+
+Pendientes: efecto original de llegada, animaciones de espera y desplazamiento con arco, combate montado y comparación visual en el Samsung. El render conserva un presupuesto de 32 flechas remotas simultáneas.
+
+[APK firmado 1.0.124](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.123 · Disparo con arco del Ninja
 
 Los dos Ninjas usan el clip GR2 de ataque con arco y sus pistas de ambas manos. Se conservan los eventos MSA de salida: 0,85 s para el femenino y 0,559611 s para el masculino, escalados por velocidad de ataque. Se envían los paquetes en el orden de PC: objetivo, movimiento de ataque y disparo en el evento de salida. Cancelar la preparación impide enviar la flecha; el servidor sigue decidiendo el daño, la munición y el maná.

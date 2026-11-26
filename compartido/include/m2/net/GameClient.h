@@ -115,6 +115,12 @@ struct RemoteBasicSwing {
     unsigned step=0; // Zero is idle. The network's eight combo slots are 14 through 21.
     std::uint32_t startedMs=0;
     float heading=0;
+    std::uint32_t serial=0,weapon=0;
+};
+struct RemoteFlyTarget {
+    std::uint32_t target=0,targetGeneration=0;
+    std::int32_t x=0,y=0;
+    bool valid=false;
 };
 inline constexpr unsigned RemoteBasicSwingStep(unsigned function,unsigned argument){
     if(function==2||(function==3&&argument==13))return 1;
@@ -172,6 +178,8 @@ struct GameActor {
     RemoteClassProjectile classProjectile;
     RemoteSkillMotion meleeSkill,buffCast;
     RemoteBasicSwing basicSwing;
+    std::uint32_t basicSwingSerial=0;
+    RemoteFlyTarget flyTarget;
     std::uint32_t dispelStartedMs=0;
     std::array<std::uint32_t,RemoteSkillAuras.size()> auraPulseStartedMs{};
     std::uint32_t auraPulseMask=0;
