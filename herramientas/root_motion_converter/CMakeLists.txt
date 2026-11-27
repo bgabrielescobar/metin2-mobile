@@ -13,6 +13,13 @@ target_include_directories(m2_local_pose_export PRIVATE "${M2_GAME_ROOT}/client-
 target_compile_definitions(m2_local_pose_export PRIVATE BUILDING_GRANNY_STATIC GRANNY_THREADED NOMINMAX)
 target_compile_options(m2_local_pose_export PRIVATE /utf-8)
 target_link_libraries(m2_local_pose_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/library/Granny/granny2_static.lib" legacy_stdio_definitions winmm)
+add_executable(m2_local_blend_export local_blend_export.cpp
+    "${CMAKE_CURRENT_LIST_DIR}/../../compartido/src/LocalPose.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../../compartido/src/AttachmentPose.cpp")
+target_include_directories(m2_local_blend_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/include" "${CMAKE_CURRENT_LIST_DIR}/../../compartido/include")
+target_compile_definitions(m2_local_blend_export PRIVATE BUILDING_GRANNY_STATIC GRANNY_THREADED NOMINMAX)
+target_compile_options(m2_local_blend_export PRIVATE /utf-8)
+target_link_libraries(m2_local_blend_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/library/Granny/granny2_static.lib" legacy_stdio_definitions winmm)
 add_executable(m2_root_motion_export root_motion_export.cpp)
 target_include_directories(m2_root_motion_export PRIVATE "${M2_GAME_ROOT}/client-src/extern/include")
 target_compile_definitions(m2_root_motion_export PRIVATE BUILDING_GRANNY_STATIC GRANNY_THREADED NOMINMAX)

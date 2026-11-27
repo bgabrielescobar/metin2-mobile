@@ -76,6 +76,7 @@
             return AssetBytes("weapons/"+name,data,error,16*1024*1024);};
     }
     bool SampleWeaponAttachment(unsigned hand,const m2::model::FrameSample& frame,m2::model::Matrix4& local)const {
+        if(characterView.SampleSkeletalAttachment(modelSeconds,hand,local))return true;
         const auto clip=weaponTracks.find(characterView.CurrentAnimation());
         if(clip==weaponTracks.end()||!m2::model::SampleAttachment(clip->second,frame,hand,local))return false;
         m2::model::FrameSample previous;

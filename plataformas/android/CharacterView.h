@@ -1,6 +1,8 @@
 #pragma once
 #include <m2/model/ModelData.h>
 #include <m2/model/ActorPoseBlend.h>
+#include <m2/model/LocalPose.h>
+#include <map>
 #include <array>
 #include <m2/world/FogEnvironment.h>
 #include <m2/world/TerrainShadow.h>
@@ -18,6 +20,7 @@ struct CharacterViewStats {
     std::string motion;
     float interpolation=0,duration=0;
     std::uint64_t shadowDraws=0;std::uint32_t shadowFrame=0;
+    std::uint64_t skeletonDraws=0,skeletonShadowDraws=0;
 };
 class CharacterView {
 public:
@@ -30,6 +33,10 @@ public:
     // Additional clips share the original mesh/materials and keep resident
     // pose buffers. Switching does not decode or recreate any texture.
     bool AddAnimation(const std::string& name,const m2::model::ModelData&,std::string& error);
+    // Local protagonist only: the four SDK-validated Ninja bow locomotion clips.
+    bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
+                              const std::map<std::string,m2::model::LocalPoseAnimation>&,std::string&);
+    bool SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4&)const;
     bool SetAnimation(const std::string& name,double seconds=0,double blendSeconds=0,bool loop=true,bool restart=false,double playbackRate=-1);
     bool SetPlaybackRate(double rate);
     // Pin steady_clock seconds since epoch for the world's body, weapon and shadow passes.

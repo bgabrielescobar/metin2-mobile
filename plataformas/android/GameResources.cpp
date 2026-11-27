@@ -485,6 +485,7 @@ struct GameResources::Impl {
             <<",\"character_loaded\":"<<(characterView.Ready()?"true":"false")<<",\"model_race\":"<<modelRace
             <<",\"model_vertices\":"<<characterView.Stats().vertices<<",\"model_frames\":"<<characterView.Stats().frames
             <<",\"character_draws\":"<<characterView.Stats().draws<<",\"animation_changes\":"<<characterView.Stats().frameChanges
+            <<",\"local_skeleton_draws\":"<<characterView.Stats().skeletonDraws<<",\"local_skeleton_shadow_draws\":"<<characterView.Stats().skeletonShadowDraws
             <<",\"animation_frame\":"<<characterView.Stats().sampledFrame<<",\"model_sha256\":"<<Quote(modelSha)
             <<",\"model_error\":"<<Quote(modelError)
             <<",\"walking\":"<<(moving?"true":"false")<<",\"run_mode\":"<<(runMode?"true":"false")
@@ -675,6 +676,11 @@ struct GameResources::Impl {
         for(const auto& clip:motionModels)if(!characterView.AddAnimation(clip.first,clip.second,modelError))return false;
         characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds);
         if(!characterView.SetLighting(characterLight)){modelError="Luz Character original inválida";return false;}
+        if(modelRace%4==1&&characterView.HasAnimation("run_bow")){
+            const auto appearance=armorAppearances.find({modelRace,armorShape});m2::model::SkinMesh mesh;
+            if(appearance==armorAppearances.end()||!ReadArmorMesh(appearance->second,mesh,modelError)||
+               !ConfigureLocalBowSkeleton(characterView,mesh,modelError))return false;
+        }
         return true;
     }
     bool AssetBytes(const std::string& path,std::vector<std::uint8_t>& bytes,std::string& failure,std::size_t maximum=64*1024*1024) {

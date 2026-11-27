@@ -3,6 +3,7 @@
 #include <m2/assets/TextureDecoder.h>
 #include <m2/model/AnimationSet.h>
 #include <m2/model/AttachmentPose.h>
+#include <m2/model/BowLocomotion.h>
 #include "FogShader.h"
 #include "EnvironmentLightShader.h"
 #include <EGL/egl.h>
@@ -72,6 +73,17 @@ struct CharacterView::Impl {
     std::vector<GLuint> textures;std::vector<Material> materials;
     std::map<std::string,GLuint> poseBuffers;
     std::map<std::string,m2::model::AnimationClip> clipTimings;
+    m2::model::SkinMesh skin;
+    std::map<std::string,m2::model::LocalPoseAnimation> localClips;
+    std::vector<std::uint32_t> meshIndices;
+    GLuint localBuffer=0;
+    m2::model::LocalFramePose localFrame;
+    std::vector<m2::model::PoseVertex> localVertices;
+    std::string localCurrent,localPrevious;
+    m2::model::FrameSample localSample{},localBefore{};
+    float localWeight=-1;bool localDirty=false;
+    bool PrepareLocalFrame(double seconds);
+    void BindLocalFrame(bool normals);
     m2::model::AnimationSet animations;CharacterViewStats stats;
     m2::world::FogEnvironment fog; m2foggl::Uniforms fogUniforms;
     m2::world::TerrainShadowLight light;m2lightgl::Uniforms lighting;bool lightingReady=false;
@@ -85,8 +97,8 @@ struct CharacterView::Impl {
     bool DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                     const std::array<float,3>& position,float headingDegrees,
                     const m2::model::FrameSample&,int width,int height,const std::array<float,16>* attachment,
-                    const std::array<float,3>& tint,const Transition&);
-    bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&);
+                    const std::array<float,3>& tint,const Transition&,bool skeletal=false);
+    bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&,bool skeletal=false);
     void UpdateStats(){
         stats.motion=animations.Current();stats.motionChanges=animations.Changes();
         stats.animations=static_cast<std::uint32_t>(animations.Count());stats.poseBytes=animations.PoseBytes();
@@ -96,11 +108,13 @@ struct CharacterView::Impl {
         if(eglGetCurrentContext()!=EGL_NO_CONTEXT){
             if(!textures.empty())glDeleteTextures(static_cast<GLsizei>(textures.size()),textures.data());
             if(indices)glDeleteBuffers(1,&indices);if(uv)glDeleteBuffers(1,&uv);
+            if(localBuffer)glDeleteBuffers(1,&localBuffer);
             for(const auto& clip:poseBuffers)if(clip.second)glDeleteBuffers(1,&clip.second);
             if(vao)glDeleteVertexArrays(1,&vao);if(program)glDeleteProgram(program);
         }
         program=vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();clipTimings.clear();animations=m2::model::AnimationSet{};
         stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;transitionClock=-1;
+        skin={};localClips.clear();meshIndices.clear();localBuffer=0;localFrame={};localVertices.clear();localCurrent.clear();localPrevious.clear();localWeight=-1;localDirty=false;
     }
 };
 CharacterView::CharacterView():impl_(new Impl){}
@@ -197,6 +211,7 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
     a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
     a.clipTimings.emplace("idle",m2::model::AnimationClip{data.frameCount,data.fps,data.duration,data.poses.size()*sizeof(m2::model::PoseVertex)});
+    a.meshIndices=data.indices;
     a.UpdateStats();return true;
 }
 bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelData& data,std::string& error){
@@ -215,6 +230,47 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     }
     entry.first->second=poses;a.poseBuffers=std::move(buffers);a.clipTimings=std::move(timings);
     a.animations=std::move(next);a.UpdateStats();return true;
+}
+bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
+                                        const std::map<std::string,m2::model::LocalPoseAnimation>& clips,std::string& error){
+    auto& a=*impl_;error.clear();
+    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||mesh.vertices.size()!=a.stats.vertices||mesh.indices!=a.meshIndices||clips.size()!=4){error="Malla local de arco incompatible";return false;}
+    for(const auto* name:m2::model::BowLocomotionClips){
+        const auto local=clips.find(name);const auto timing=a.clipTimings.find(name);
+        if(local==clips.end()||timing==a.clipTimings.end()||local->second.skeleton.size()!=mesh.boneCount||
+           timing->second.frames!=local->second.frames||timing->second.duration!=local->second.duration||timing->second.fps!=local->second.fps){error="Clip local de arco incompatible";return false;}
+        m2::model::LocalFramePose pose;std::vector<m2::model::PoseVertex> vertices;
+        if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||!m2::model::DeformSkinPose(mesh,pose.composite,vertices,error))return false;
+    }
+    State state;GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(GL_ARRAY_BUFFER,buffer);
+    glBufferData(GL_ARRAY_BUFFER,mesh.vertices.size()*sizeof(m2::model::PoseVertex),nullptr,GL_DYNAMIC_DRAW);
+    if(!buffer||glGetError()!=GL_NO_ERROR){if(buffer)glDeleteBuffers(1,&buffer);error="No se pudo reservar la pose local";return false;}
+    if(a.localBuffer)glDeleteBuffers(1,&a.localBuffer);
+    a.localBuffer=buffer;a.skin=mesh;a.localClips=clips;a.localWeight=-1;a.localFrame={};a.localVertices.clear();return true;
+}
+bool CharacterView::Impl::PrepareLocalFrame(double seconds){
+    if(!localBuffer)return false;const auto current=localClips.find(animations.Current());
+    if(current==localClips.end())return false;m2::model::FrameSample sample,before{};float weight=0;
+    if(!animations.Sample(seconds,sample))return false;
+    const m2::model::LocalPoseAnimation* outgoing=nullptr;std::string prior;
+    if(animations.SampleTransition(seconds,before,weight,TransitionTime())){
+        const auto previous=localClips.find(animations.Previous());if(previous==localClips.end())return false;
+        outgoing=&previous->second;prior=previous->first;
+    }
+    const auto same=[](const auto& a,const auto& b){return a.first==b.first&&a.second==b.second&&a.alpha==b.alpha;};
+    if(localWeight==weight&&localCurrent==current->first&&localPrevious==prior&&same(localSample,sample)&&same(localBefore,before))return true;
+    m2::model::LocalFramePose pose;std::vector<m2::model::PoseVertex> vertices;std::string error;
+    if(!m2::model::SampleLocalBlend(current->second,sample,outgoing,before,weight,pose,error)||
+       !m2::model::DeformSkinPose(skin,pose.composite,vertices,error))return false;
+    localFrame=std::move(pose);localVertices=std::move(vertices);localCurrent=current->first;localPrevious=prior;
+    localSample=sample;localBefore=before;localWeight=weight;localDirty=true;return true;
+}
+void CharacterView::Impl::BindLocalFrame(bool normals){
+    if(localDirty){glBindBuffer(GL_ARRAY_BUFFER,localBuffer);glBufferSubData(GL_ARRAY_BUFFER,0,localVertices.size()*sizeof(localVertices[0]),localVertices.data());localDirty=false;}
+    BindPose(localBuffer,{0,0,0},0,3,normals);
+}
+bool CharacterView::SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4& out)const{
+    if(!Ready()||hand>1||!impl_->PrepareLocalFrame(seconds))return false;out=impl_->localFrame.hands[hand];return true;
 }
 bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double playbackRate){
     auto& a=*impl_;const auto now=Impl::RealTime();
@@ -285,7 +341,8 @@ void CharacterView::Draw(const std::array<float,16>& worldToClip,const std::arra
                          const std::array<float,16>* local){
     auto& a=*impl_;if(!Ready())return;
     m2::model::FrameSample sample;if(!a.animations.Sample(seconds,sample))return;
-    a.DrawSample(a.animations.Current(),worldToClip,position,headingDegrees,sample,width,height,local,tint,a.GetTransition(seconds));
+    const bool skeletal=a.PrepareLocalFrame(seconds);
+    a.DrawSample(a.animations.Current(),worldToClip,position,headingDegrees,sample,width,height,local,tint,a.GetTransition(seconds),skeletal);
 }
 bool CharacterView::HasAnimation(const std::string& name)const{
     const auto found=impl_->poseBuffers.find(name);return Ready()&&found!=impl_->poseBuffers.end()&&found->second&&impl_->clipTimings.find(name)!=impl_->clipTimings.end();
@@ -303,7 +360,7 @@ bool CharacterView::DrawAnimation(const std::string& name,const std::array<float
 }
 bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                                     const std::array<float,3>& position,float headingDegrees,
-                                    const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,const std::array<float,3>& tint,const Transition& transition){
+                                    const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,const std::array<float,3>& tint,const Transition& transition,bool skeletal){
     auto& a=*this;if(eglGetCurrentContext()==EGL_NO_CONTEXT || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
         !std::all_of(worldToClip.begin(),worldToClip.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(position.begin(),position.end(),[](float value){return std::isfinite(value);}) ||
@@ -316,11 +373,12 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
     glUseProgram(a.program);a.fogUniforms.Bind(a.fog);a.lighting.Bind(a.light);glUniformMatrix4fv(a.camera,1,GL_FALSE,worldToClip.data());auto model=ModelMatrix(position,headingDegrees);
     if(attachment)model=m2::model::ComposeAttachment(model,*attachment);glUniformMatrix4fv(a.model,1,GL_FALSE,model.data());
     glUniform1f(a.blend,sample.alpha);glUniform1i(a.diffuse,0);glUniform3fv(a.tint,1,tint.data());glBindVertexArray(a.vao);
-    a.BindPose(clip->second,sample,0,3,true);
-    a.BindTransition(transition,a.previousBlend,a.previousWeight,true);
+    const Transition active=skeletal?Transition{}:transition;
+    if(skeletal){a.BindLocalFrame(true);glUniform1f(a.blend,0);++a.stats.skeletonDraws;}else a.BindPose(clip->second,sample,0,3,true);
+    a.BindTransition(active,a.previousBlend,a.previousWeight,true);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
     for(const auto& material:a.materials){glUniform1i(a.alphaCutout,material.cutout?1:0);glBindTexture(GL_TEXTURE_2D,material.texture);glDrawElements(GL_TRIANGLES,material.count,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(material.first)*4));}
-    a.UnbindTransition(transition,true);
+    a.UnbindTransition(active,true);
     ++a.stats.draws;++a.stats.lightingDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;if(a.previousFrame!=sample.first){++a.stats.frameChanges;a.previousFrame=sample.first;}
     a.stats.sampledFrame=sample.first;a.stats.interpolation=sample.alpha;
     return true;
@@ -333,19 +391,20 @@ bool CharacterView::Ready()const{
     return a.program && a.vao && a.uv && a.indices && !a.materials.empty() && clip!=a.poseBuffers.end() && clip->second;
 }
 const CharacterViewStats& CharacterView::Stats()const{return impl_->stats;}
-bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const m2::model::FrameSample& sample,const std::array<float,16>* attachment,const Transition& transition){
+bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const m2::model::FrameSample& sample,const std::array<float,16>* attachment,const Transition& transition,bool skeletal){
     auto& a=*this;const auto buffer=a.poseBuffers.find(name);
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||!pass.program||buffer==a.poseBuffers.end()||!std::isfinite(heading)||!std::all_of(position.begin(),position.end(),[](float f){return std::isfinite(f);}))return false;
     State state;glUseProgram(pass.program);glUniformMatrix4fv(pass.camera,1,GL_FALSE,pass.projection.clip.data());auto matrix=ModelMatrix(position,heading);if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());glUniform1f(pass.blend,sample.alpha);glUniform3fv(pass.color,1,pass.config.color.data());
-    glBindVertexArray(a.vao);a.BindPose(buffer->second,sample,0,3,false);
-    a.BindTransition(transition,pass.previousBlend,pass.previousWeight,false);
+    glBindVertexArray(a.vao);const Transition active=skeletal?Transition{}:transition;
+    if(skeletal){a.BindLocalFrame(false);glUniform1f(pass.blend,0);++a.stats.skeletonShadowDraws;}else a.BindPose(buffer->second,sample,0,3,false);
+    a.BindTransition(active,pass.previousBlend,pass.previousWeight,false);
     glDrawElements(GL_TRIANGLES,a.stats.indices,GL_UNSIGNED_INT,nullptr);
-    a.UnbindTransition(transition,false);glUniform1f(pass.previousWeight,0.f);
+    a.UnbindTransition(active,false);glUniform1f(pass.previousWeight,0.f);
     if(glGetError()!=GL_NO_ERROR)return false;++a.stats.shadowDraws;a.stats.shadowFrame=sample.first;return true;
 }
 bool CharacterView::DrawShadow(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,
                                const std::array<float,16>* local){
-    m2::model::FrameSample sample;if(!SamplePose(seconds,sample))return false;return impl_->ShadowSample(CurrentAnimation(),pass,position,heading,sample,local,impl_->GetTransition(seconds));
+    m2::model::FrameSample sample;if(!SamplePose(seconds,sample))return false;const bool skeletal=impl_->PrepareLocalFrame(seconds);return impl_->ShadowSample(CurrentAnimation(),pass,position,heading,sample,local,impl_->GetTransition(seconds),skeletal);
 }
 bool CharacterView::DrawShadowAnimation(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,
                                         const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){

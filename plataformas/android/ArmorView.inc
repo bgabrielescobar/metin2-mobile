@@ -47,6 +47,14 @@
         }
         return true;
     }
+    bool ConfigureLocalBowSkeleton(CharacterView& view,const m2::model::SkinMesh& mesh,std::string& error){
+        std::map<std::string,m2::model::LocalPoseAnimation> localClips;
+        for(const auto* name:m2::model::BowLocomotionClips){std::vector<std::uint8_t> bytes;auto& pose=localClips[name];
+            if(!AssetBytes("ninja-bow/race"+std::to_string(modelRace)+"/"+name+".m2local",bytes,error,8*1024*1024)||
+               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),pose,error))return false;
+        }
+        return view.ConfigureBowSkeleton(mesh,localClips,error);
+    }
     void UpdateArmor(){
         if(game.GetState()!=m2::net::GameState::World||!characterView.Ready()||!game.Inventory().ready)return;
         const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,270});const auto vnum=item?item->vnum:0;
@@ -86,6 +94,7 @@
         CharacterView candidate;if(!candidate.Load(idle,textures,armorError,appearance.cutouts))return;
         if(!candidate.SetLighting(characterLight)){armorError="Luz Character original inválida";return;}
         for(const auto& clip:clips)if(!candidate.AddAnimation(clip.first,clip.second,armorError))return;
+        if(modelRace%4==1&&!ConfigureLocalBowSkeleton(candidate,mesh,armorError))return;
         candidate.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds);
         characterView.Swap(candidate);characterModel=std::move(idle);motionModels=std::move(clips);armorCutouts=appearance.cutouts;modelSha=digest;armorShape=shape;armorKey=appearance.key;++armorLoads;
         armorMeshBytes=meshBytes.size();armorRebuiltClips=3;armorRebuildUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();

@@ -88,4 +88,45 @@ bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,Attachme
     }
     out=std::move(bones);hands=std::move(tracks);return true;
 }
+LocalTransform BlendLocalTransform(const LocalTransform& a,const LocalTransform& b,float alpha){
+    if(alpha<=0)return a;if(alpha>=1)return b;LocalTransform out;out.flags=a.flags|b.flags;
+    LocalTransform identity;
+    const auto& ap=(a.flags&1)?a.position:identity.position;const auto& bp=(b.flags&1)?b.position:identity.position;
+    const auto& aq=(a.flags&2)?a.orientation:identity.orientation;const auto& bq=(b.flags&2)?b.orientation:identity.orientation;
+    const auto& as=(a.flags&4)?a.scaleShear:identity.scaleShear;const auto& bs=(b.flags&4)?b.scaleShear:identity.scaleShear;
+    for(unsigned i=0;i<3;++i)out.position[i]=ap[i]+(bp[i]-ap[i])*alpha;
+    for(unsigned i=0;i<9;++i)out.scaleShear[i]=as[i]+(bs[i]-as[i])*alpha;
+    float dot=0,norm=0;for(unsigned i=0;i<4;++i)dot+=aq[i]*bq[i];
+    const float sign=dot<0?-1.f:1.f;
+    for(unsigned i=0;i<4;++i){out.orientation[i]=aq[i]*(1-alpha)+bq[i]*(alpha*sign);norm+=out.orientation[i]*out.orientation[i];}
+    if(norm>0){const auto reciprocal=1.f/std::sqrt(norm);for(auto& v:out.orientation)v*=reciprocal;}
+    return out;
+}
+bool SampleLocalBlend(const LocalPoseAnimation& current,const FrameSample& sample,
+                      const LocalPoseAnimation* previous,const FrameSample& before,float weight,
+                      LocalFramePose& out,std::string& error){
+    out={};error.clear();const auto fail=[&](){error="Mezcla de huesos original incompatible";return false;};
+    const auto validSample=[](const LocalPoseAnimation& p,const FrameSample& f){return Valid(p)&&f.first<p.frames&&f.second<p.frames&&std::isfinite(f.alpha)&&f.alpha>=0&&f.alpha<=1;};
+    if(!validSample(current,sample)||!std::isfinite(weight)||weight<0||weight>1)return fail();
+    // Granny skips tracks below GrannyTrackWeightEpsilon before normalizing.
+    if(weight<=.001f)weight=0;else if(1.f-weight<=.001f)weight=1;
+    const auto count=current.skeleton.size();
+    if(weight>0){
+        if(!previous||!validSample(*previous,before)||previous->skeleton.size()!=count)return fail();
+        for(unsigned i=0;i<count;++i){const auto& a=current.skeleton[i];const auto& b=previous->skeleton[i];
+            if(a.parent!=b.parent||a.name!=b.name||a.inverseBind!=b.inverseBind)return fail();}
+    }
+    std::vector<Matrix4> world(count);LocalFramePose frame;frame.composite.reserve(count);std::array<unsigned,2> hands{};
+    for(unsigned i=0;i<count;++i){
+        auto transform=BlendLocalTransform(current.transforms[sample.first*count+i],current.transforms[sample.second*count+i],sample.alpha);
+        if(weight>0){const auto outgoing=BlendLocalTransform(previous->transforms[before.first*count+i],previous->transforms[before.second*count+i],before.alpha);
+            transform=BlendLocalTransform(transform,outgoing,weight);}
+        const auto& bone=current.skeleton[i];auto local=LocalTransformMatrix(transform);
+        world[i]=bone.parent<0?local:ComposeAttachment(world[bone.parent],local);
+        auto composite=ComposeAttachment(world[i],bone.inverseBind);
+        for(float v:composite)if(!std::isfinite(v)||std::abs(v)>1e6f)return fail();frame.composite.push_back(composite);
+        for(unsigned h=0;h<2;++h)if(bone.name==(h?"equip_left":"equip_right")){++hands[h];frame.hands[h]=world[i];}
+    }
+    if(hands[0]!=1||hands[1]!=1)return fail();out=std::move(frame);return true;
+}
 }

@@ -20,4 +20,14 @@ struct LocalPoseAnimation {
 bool DecodeLocalPose(const void*,std::size_t,LocalPoseAnimation&,std::string&);
 Matrix4 LocalTransformMatrix(const LocalTransform&);
 bool RebuildLocalPose(const LocalPoseAnimation&,BoneAnimation&,AttachmentPose&,std::string&);
+struct LocalFramePose {std::vector<Matrix4> composite;std::array<Matrix4,2> hands;};
+// Normalized quaternion interpolation, with equivalent signs in one hemisphere.
+LocalTransform BlendLocalTransform(const LocalTransform&,const LocalTransform&,float alpha);
+// Sample original local keys, blend controls before hierarchy/skin deformation.
+// Controls must have matching original track bindings (validated bow locomotion).
+// Missing animation tracks need per-bone accumulation and are not handled here.
+// previousWeight is zero for a single clip. Outputs are cleared on failure.
+bool SampleLocalBlend(const LocalPoseAnimation&,const FrameSample&,
+                      const LocalPoseAnimation* previous,const FrameSample&,float previousWeight,
+                      LocalFramePose&,std::string&);
 }

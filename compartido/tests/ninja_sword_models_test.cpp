@@ -81,6 +81,15 @@ int main(int argc,char** argv){try{
             Check(BakeSkinAnimation(mesh,bones,baked,error)&&baked.frameCount==bones.frames);
             if(bow){
                 ModelData reference;Check(BakeSkinAnimation(mesh,legacyBones,reference,error));Check(reference.poses.size()==baked.poses.size());
+                for(unsigned frame=0;frame<bones.frames;++frame){
+                    const auto start=bones.matrices.begin()+frame*bones.bones;std::vector<Matrix4> matrices(start,start+bones.bones);std::vector<PoseVertex> deformed;
+                    Check(DeformSkinPose(mesh,matrices,deformed,error)&&deformed.size()==baked.vertexCount);
+                    for(unsigned i=0;i<deformed.size();++i){const auto& a=deformed[i];const auto& b=baked.poses[frame*baked.vertexCount+i];
+                        Check(std::abs(a.x-b.x)<.00001f&&std::abs(a.y-b.y)<.00001f&&std::abs(a.z-b.z)<.00001f);
+                        Check(std::abs(a.nx-b.nx)<.00001f&&std::abs(a.ny-b.ny)<.00001f&&std::abs(a.nz-b.nz)<.00001f);
+                    }
+                    if(frame==0){matrices.pop_back();Check(!DeformSkinPose(mesh,matrices,deformed,error)&&deformed.empty());}
+                }
                 for(unsigned i=0;i<baked.poses.size();++i){const auto& a=baked.poses[i];const auto& b=reference.poses[i];
                     Check(std::abs(a.x-b.x)<.001f&&std::abs(a.y-b.y)<.001f&&std::abs(a.z-b.z)<.001f);
                     Check(std::abs(a.nx-b.nx)<.00001f&&std::abs(a.ny-b.ny)<.00001f&&std::abs(a.nz-b.nz)<.00001f);

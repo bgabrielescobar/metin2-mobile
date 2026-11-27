@@ -64,6 +64,29 @@ bool DecodeBoneAnimation(const void* bytes,std::size_t size,BoneAnimation& out,s
         b.matrices.resize(std::size_t(b.frames)*b.bones);for(auto& matrix:b.matrices)for(float& f:matrix)f=r.F();ValidateBones(b);out=std::move(b);return true;
     }catch(const std::exception& e){out={};error=e.what();return false;}
 }
+bool DeformSkinPose(const SkinMesh& mesh,const std::vector<std::array<float,16>>& matrices,std::vector<PoseVertex>& out,std::string& error){
+    out.clear();error.clear();try{
+        ValidateMesh(mesh);Need(matrices.size()==mesh.boneCount,"Malla y pose local no coinciden.");
+        for(const auto& matrix:matrices)for(float v:matrix)Need(std::isfinite(v)&&std::abs(v)<=1e6f,"Matriz local inválida.");
+        std::vector<bool> drawn(mesh.vertices.size(),false);for(auto i:mesh.indices)drawn[i]=true;
+        std::vector<PoseVertex> result;result.reserve(mesh.vertices.size());
+        for(const auto& v:mesh.vertices){PoseVertex p{};p.nz=0;
+            for(unsigned k=0;k<4;++k)if(v.weights[k]){const auto& a=matrices[v.bones[k]];const float w=v.weights[k]/255.f;
+                p.x+=w*(v.bind.x*a[0]+v.bind.y*a[4]+v.bind.z*a[8]+a[12]);
+                p.y+=w*(v.bind.x*a[1]+v.bind.y*a[5]+v.bind.z*a[9]+a[13]);
+                p.z+=w*(v.bind.x*a[2]+v.bind.y*a[6]+v.bind.z*a[10]+a[14]);
+                p.nx+=w*(v.bind.nx*a[0]+v.bind.ny*a[4]+v.bind.nz*a[8]);
+                p.ny+=w*(v.bind.nx*a[1]+v.bind.ny*a[5]+v.bind.nz*a[9]);
+                p.nz+=w*(v.bind.nx*a[2]+v.bind.ny*a[6]+v.bind.nz*a[10]);
+            }
+            for(float f:{p.x,p.y,p.z,p.nx,p.ny,p.nz})Need(std::isfinite(f),"Vértice local no finito.");
+            Need(std::abs(p.x)<=1e7f&&std::abs(p.y)<=1e7f&&std::abs(p.z)<=1e7f,"Vértice local fuera de límites.");
+            const double norm=double(p.nx)*p.nx+double(p.ny)*p.ny+double(p.nz)*p.nz;
+            Need(norm<=100&&(!drawn[result.size()]||norm>=1e-12),"Normal local inválida.");result.push_back(p);
+        }
+        out=std::move(result);return true;
+    }catch(const std::exception& e){error=e.what();return false;}
+}
 bool BakeSkinAnimation(const SkinMesh& mesh,const BoneAnimation& bones,ModelData& out,std::string& error){
     out={};error.clear();try{
         ValidateMesh(mesh);ValidateBones(bones);Need(mesh.boneCount==bones.bones,"Malla y esqueleto no coinciden.");

@@ -1,3 +1,15 @@
+# Android 1.0.133 · Mezcla de huesos en la locomoción local con arco
+
+La espera, su variante, caminar y correr del Ninja local con arco se muestrean ahora en espacio local. Las transiciones entre esos cuatro clips mezclan posición, cuaternión normalizado y escala/cizalla antes de reconstruir la jerarquía y deformar la malla. Cuerpo, ambas manos y sombra reutilizan la misma pose calculada por fotograma; ya no mezclan dos cuerpos previamente deformados en esos cambios. Se conservan los recursos, relojes y duraciones de transición de PC.
+
+Validación: 4.032 poses con dos controles reales de Granny, para ambos Ninjas y las 16 parejas de locomoción, incluidos reinicios del mismo clip, diferentes fases y pesos próximos al umbral de descarte de pistas (0,001). El exportador comprueba que las parejas tienen la misma presencia de pistas originales por hueso. Los signos de cuaternión de los bindings ya están aplicados por el SDK a las claves exportadas. La mayor diferencia de componentes de matrices frente a Granny es de 0,008339; el port usa normalización completa y la salida optimizada del SDK tiene pequeñas diferencias numéricas. Se comparan también posiciones/normales de los fotogramas de las 75 reconstrucciones con armadura, la rotación rígida de un hueso y los fallos de validación. Diecisiete pruebas nativas y 441 pruebas de Python, con 9 omitidas.
+
+La deformación se hace una vez por muestra y se envía a un buffer dinámico de un fotograma, reutilizado por cuerpo y sombra. Los diagnósticos incluyen `local_skeleton_draws` y `local_skeleton_shadow_draws`. Las referencias de `dependencias/mezcla-huesos-arco` no se empaquetan. Para regenerarlas, compilar `m2_local_blend_export` en `build/root-motion-export` y ejecutar `python -B herramientas/bow_local_blend_assets.py`.
+
+Alcance: personaje local y esos cuatro clips de arco. El ataque tiene otra presencia de pistas y conserva su mezcla anterior hasta portar la acumulación por hueso, incluido el relleno con la pose de reposo. También quedan varios controles superpuestos, personajes remotos, otros modos/clases y la comprobación visual y de rendimiento en el Samsung. Las animaciones siguen muestreadas a 15 FPS; todavía falta leer las curvas originales en Android.
+
+[APK firmado 1.0.133](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.132 · Esqueleto local original del Ninja con arco
 
 Los diez clips de arco de ambos Ninjas exportan ahora las transformaciones locales de los GR2: posición, cuaternión, escala/cizalla, jerarquía, nombres de huesos y matrices de enlace inversas. Android reconstruye las matrices del cuerpo y de ambas manos desde esos datos, tanto para el personaje local como para los remotos. La salida del proyectil usa también la mano reconstruida. Se mantienen los fotogramas, tiempos y recursos originales.
