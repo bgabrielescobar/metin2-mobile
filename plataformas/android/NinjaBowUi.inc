@@ -36,7 +36,7 @@
         if(!AssetBytes("ninja-bow/manifest.json",bytes,ninjaBowError,64*1024))return false;
         rapidjson::Document catalog;catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
-           std::string(catalog["format"].GetString())!="m2ninja-bow-v4"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
+           std::string(catalog["format"].GetString())!="m2ninja-bow-v5"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
         for(unsigned race:{1u,5u}){
             const auto key=std::to_string(race);const auto& locomotion=catalog["locomotion"];
             if(!locomotion.HasMember(key.c_str())||!locomotion[key.c_str()].IsObject())return false;
@@ -134,7 +134,8 @@
     }
     void LaunchBasicArrow(const m2::net::GameActor& victim){
         const auto& track=ninjaBowHands[modelRace/4];m2::model::FrameSample frame;m2::model::Matrix4 hand;
-        if(!SampleRemoteHandFrame(track,m2::input::NinjaBowRelease(modelRace),false,frame)||
+        if(!SampleRemoteHandFrame(track,m2::input::NinjaBowRelease(modelRace),false,frame))return;
+        if(!characterView.SampleSkeletalClipAttachment("attack_bow",frame,0,hand)&&
            !m2::model::SampleAttachment(track,frame,0,hand))return;
         auto from=WorldHandPosition(hand,{float(GlobalX()),-float(GlobalY()),localHeight},heading);
         from[1]-=30.f; // The PC adds FlyPosition in world coordinates, after the hand translation.

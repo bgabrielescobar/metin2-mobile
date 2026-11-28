@@ -1,3 +1,19 @@
+# Android 1.0.134 · Ataque con arco y acumulación por hueso de PC
+
+El ataque del Ninja local con arco se incorpora a la mezcla de huesos, junto con espera, su variante, caminar y correr. Las pistas ausentes ya no aportan un peso artificial: cada hueso acumula únicamente las pistas presentes y, por debajo del umbral original de 0,2, completa la contribución con la pose de reposo del GR2. Se conserva el descarte de pesos de Granny (0,001). El ataque de la Ninja femenina omite la pista de `Bip01 Footsteps`; el esqueleto masculino no contiene ese hueso auxiliar. Ambos perfiles se exportan del binding real del SDK.
+
+Los diez archivos pasan a `M2LOCAL v2`: añaden la pose de reposo y la presencia de pista por hueso, además de la jerarquía y las claves originales. El catálogo de arco es `m2ninja-bow-v5`. El lector rechaza la versión anterior para no deducir metadatos ausentes, valores de pista inválidos y transformaciones de reposo corruptas. Las transiciones verifican que ambos clips pertenecen al mismo esqueleto y reposo. La recuperación del contexto gráfico restaura los cinco clips.
+
+Cuerpo, manos y sombra comparten la pose mezclada. La posición de salida de la flecha se obtiene de la mano reconstruida para el mismo instante de liberación original; se mantienen los tiempos de disparo y el desplazamiento `FlyPosition`. Los personajes remotos conservan su ruta de representación anterior.
+
+Validación: 9.900 poses del SDK con dos controles reales, 50 parejas de ataque/locomoción entre ambos modelos y pesos que rodean los umbrales de descarte y relleno. La mayor diferencia de componentes de matrices frente a la salida optimizada de Granny es 0,011982. Reconstruyendo en el SDK su propia pose local con cuaterniones plenamente normalizados, la diferencia máxima baja a 0,00031662; esa segunda comprobación verifica la acumulación independientemente de la aproximación de normalización. Se contrastan todos los fotogramas individuales y las 75 reconstrucciones con armadura, además de casos de pistas ausentes, reposo incompatible y archivos truncados. Diecisiete pruebas nativas y 442 pruebas de Python, con 9 omitidas.
+
+Para regenerar, compilar `m2_local_pose_export` y `m2_local_blend_export` en `build/root-motion-export`, ejecutar primero `python -B herramientas/ninja_bow_assets.py` y después `python -B herramientas/bow_local_blend_assets.py`. Las 50 referencias de mezcla quedan fuera del APK.
+
+Pendientes: avance del clip saliente cuando no se repite, varios controles superpuestos, mezcla por huesos de personajes remotos y otros modos/clases, y comprobación visual/de rendimiento en el Samsung. Se conserva el muestreo a 15 FPS; la lectura de curvas GR2 en Android sigue pendiente.
+
+[APK firmado 1.0.134](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.133 · Mezcla de huesos en la locomoción local con arco
 
 La espera, su variante, caminar y correr del Ninja local con arco se muestrean ahora en espacio local. Las transiciones entre esos cuatro clips mezclan posición, cuaternión normalizado y escala/cizalla antes de reconstruir la jerarquía y deformar la malla. Cuerpo, ambas manos y sombra reutilizan la misma pose calculada por fotograma; ya no mezclan dos cuerpos previamente deformados en esos cambios. Se conservan los recursos, relojes y duraciones de transición de PC.

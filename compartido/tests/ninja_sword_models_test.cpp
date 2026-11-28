@@ -36,12 +36,14 @@ int main(int argc,char** argv){try{
         Check(DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error));
         bytes=Read(base.string()+".m2attach");AttachmentPose hands;
         Check(DecodeAttachment(bytes.data(),bytes.size(),hands,error));
-        BoneAnimation legacyBones;
+        BoneAnimation legacyBones;LocalPoseAnimation local,attackLocal;
         if(bow){
             legacyBones=bones;
-            bytes=Read(base.string()+".m2local");LocalPoseAnimation local;
+            bytes=Read(base.string()+".m2local");
             Check(DecodeLocalPose(bytes.data(),bytes.size(),local,error));
             Check(RebuildLocalPose(local,bones,hands,error));
+            bytes=Read(root/("race"+std::to_string(race))/"attack_bow.m2local");
+            Check(DecodeLocalPose(bytes.data(),bytes.size(),attackLocal,error));
         }
         const auto& timing=daggers?m2::input::NinjaDaggerMotionsForRace(race)[step]:
             step<4?m2::input::SwordComboForRace(race)[step]:m2::input::NinjaSwordMotions[step];
@@ -80,6 +82,11 @@ int main(int argc,char** argv){try{
             Check(DecodeSkinMesh(bytes.data(),bytes.size(),mesh,error));
             Check(BakeSkinAnimation(mesh,bones,baked,error)&&baked.frameCount==bones.frames);
             if(bow){
+                for(float weight:{0.f,.1f,.5f,.9f,1.f})for(bool middle:{false,true}){
+                    LocalFramePose mixed;std::vector<PoseVertex> vertices;const auto f=middle?local.frames/3:0u,old=middle?attackLocal.frames/3:0u;
+                    Check(SampleLocalBlend(local,{f,f,0},&attackLocal,{old,old,0},weight,mixed,error));
+                    Check(DeformSkinPose(mesh,mixed.composite,vertices,error)&&vertices.size()==baked.vertexCount);
+                }
                 ModelData reference;Check(BakeSkinAnimation(mesh,legacyBones,reference,error));Check(reference.poses.size()==baked.poses.size());
                 for(unsigned frame=0;frame<bones.frames;++frame){
                     const auto start=bones.matrices.begin()+frame*bones.bones;std::vector<Matrix4> matrices(start,start+bones.bones);std::vector<PoseVertex> deformed;

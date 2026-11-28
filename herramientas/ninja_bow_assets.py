@@ -89,7 +89,7 @@ def generate():
         source = pc_asset('ymir work/pc/assassin/effect/'+name)
         sources.add(source)
         shutil.copyfile(source,ROOT/name)
-    data = dict(format='m2ninja-bow-v4',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
+    data = dict(format='m2ninja-bow-v5',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
                 sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
                 reference_files={n:sha(ROOT/n) for n in sorted(REFERENCE_FILES)},
                 files={n:sha(ROOT/n) for n in sorted(FILES)})
@@ -99,7 +99,7 @@ def generate():
 def package_ninja_bow(archive):
     manifest = ROOT/'manifest.json'
     data = json.loads(manifest.read_bytes())
-    if data['format']!='m2ninja-bow-v4' or set(data['files'])!=FILES:
+    if data['format']!='m2ninja-bow-v5' or set(data['files'])!=FILES:
         raise ValueError('Incomplete Ninja bow assets')
     for name,digest in data['files'].items():
         source = ROOT/name

@@ -33,10 +33,11 @@ public:
     // Additional clips share the original mesh/materials and keep resident
     // pose buffers. Switching does not decode or recreate any texture.
     bool AddAnimation(const std::string& name,const m2::model::ModelData&,std::string& error);
-    // Local protagonist only: the four SDK-validated Ninja bow locomotion clips.
+    // Local protagonist only: original Ninja bow attack and locomotion clips.
     bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
                               const std::map<std::string,m2::model::LocalPoseAnimation>&,std::string&);
     bool SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4&)const;
+    bool SampleSkeletalClipAttachment(const std::string&,const m2::model::FrameSample&,unsigned hand,m2::model::Matrix4&)const;
     bool SetAnimation(const std::string& name,double seconds=0,double blendSeconds=0,bool loop=true,bool restart=false,double playbackRate=-1);
     bool SetPlaybackRate(double rate);
     // Pin steady_clock seconds since epoch for the world's body, weapon and shadow passes.

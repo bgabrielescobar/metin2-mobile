@@ -5,6 +5,15 @@ namespace m2::model {
 namespace {
 unsigned U32(const unsigned char* p){return unsigned(p[0])|(unsigned(p[1])<<8)|(unsigned(p[2])<<16)|(unsigned(p[3])<<24);}
 float F32(const unsigned char* p){auto bits=U32(p);float f;std::memcpy(&f,&bits,4);return f;}
+bool ValidTransform(const LocalTransform& t){
+    if(t.flags&~7u)return false;
+    for(float v:t.position)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
+    float norm=0;for(float v:t.orientation){if(!std::isfinite(v))return false;norm+=v*v;}
+    if((t.flags&2)&&std::abs(norm-1)>.01f)return false;
+    for(float v:t.scaleShear)if(!std::isfinite(v)||std::abs(v)>1e4f)return false;
+    return true;
+}
+bool SameTransform(const LocalTransform& a,const LocalTransform& b){return a.flags==b.flags&&a.position==b.position&&a.orientation==b.orientation&&a.scaleShear==b.scaleShear;}
 bool Valid(const LocalPoseAnimation& pose){
     if(pose.frames<2||pose.frames>1000||pose.skeleton.size()<2||pose.skeleton.size()>512||
        !std::isfinite(pose.fps)||pose.fps<=0||pose.fps>120||!std::isfinite(pose.duration)||pose.duration<=0||pose.duration>60||
@@ -14,14 +23,9 @@ bool Valid(const LocalPoseAnimation& pose){
         for(float v:bone.inverseBind)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
         if(std::abs(bone.inverseBind[3])>1e-5f||std::abs(bone.inverseBind[7])>1e-5f||
            std::abs(bone.inverseBind[11])>1e-5f||std::abs(bone.inverseBind[15]-1)>1e-5f)return false;
+        if(!ValidTransform(bone.rest))return false;
     }
-    for(const auto& t:pose.transforms){
-        if(t.flags&~7u)return false;
-        for(float v:t.position)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
-        float norm=0;for(float v:t.orientation){if(!std::isfinite(v))return false;norm+=v*v;}
-        if((t.flags&2)&&std::abs(norm-1)>.01f)return false;
-        for(float v:t.scaleShear)if(!std::isfinite(v)||std::abs(v)>1e4f)return false;
-    }
+    for(const auto& t:pose.transforms)if(!ValidTransform(t))return false;
     return true;
 }
 }
@@ -45,24 +49,27 @@ Matrix4 LocalTransformMatrix(const LocalTransform& t){
 bool DecodeLocalPose(const void* data,std::size_t size,LocalPoseAnimation& out,std::string& error){
     out={};error.clear();const auto fail=[&](){error="Pose local original incompatible";return false;};
     if(!data||size<32||size>32*1024*1024)return fail();const auto* p=static_cast<const unsigned char*>(data);
-    if(std::memcmp(p,"M2LOCAL\0",8)||U32(p+8)!=1||U32(p+28))return fail();
+    if(std::memcmp(p,"M2LOCAL\0",8)||U32(p+8)!=2||U32(p+28))return fail();
     LocalPoseAnimation pose;pose.frames=U32(p+12);const auto count=U32(p+16);pose.fps=F32(p+20);pose.duration=F32(p+24);
     if(pose.frames<2||pose.frames>1000||count<2||count>512||std::uint64_t(pose.frames)*count*68>size-32)return fail();
     std::size_t offset=32;pose.skeleton.reserve(count);
-    for(unsigned i=0;i<count;++i){
-        if(size-offset<72)return fail();SkeletonBone bone;auto parent=U32(p+offset);bone.parent=parent==0xffffffffu?-1:int(parent);offset+=4;
-        const auto length=U32(p+offset);offset+=4;if(length<1||length>128||size-offset<64+length)return fail();
-        for(unsigned k=0;k<16;++k){bone.inverseBind[k]=F32(p+offset);offset+=4;}
-        for(unsigned k=0;k<length;++k)if(p[offset+k]<32||p[offset+k]>126)return fail();
-        bone.name.assign(reinterpret_cast<const char*>(p+offset),length);offset+=length;pose.skeleton.push_back(std::move(bone));
-    }
-    if(std::uint64_t(pose.frames)*count*68!=size-offset)return fail();
-    pose.transforms.resize(pose.frames*count);
-    for(auto& t:pose.transforms){
+    const auto readTransform=[&](LocalTransform& t){
         t.flags=U32(p+offset);offset+=4;
         const auto read=[&](auto& values){for(auto& v:values){v=F32(p+offset);offset+=4;}};
         read(t.position);read(t.orientation);read(t.scaleShear);
+    };
+    for(unsigned i=0;i<count;++i){
+        if(size-offset<72)return fail();SkeletonBone bone;auto parent=U32(p+offset);bone.parent=parent==0xffffffffu?-1:int(parent);offset+=4;
+        const auto length=U32(p+offset);offset+=4;if(length<1||length>128||size-offset<136+length)return fail();
+        for(unsigned k=0;k<16;++k){bone.inverseBind[k]=F32(p+offset);offset+=4;}
+        for(unsigned k=0;k<length;++k)if(p[offset+k]<32||p[offset+k]>126)return fail();
+        bone.name.assign(reinterpret_cast<const char*>(p+offset),length);offset+=length;
+        const auto tracked=U32(p+offset);offset+=4;if(tracked>1)return fail();bone.tracked=tracked!=0;
+        readTransform(bone.rest);pose.skeleton.push_back(std::move(bone));
     }
+    if(std::uint64_t(pose.frames)*count*68!=size-offset)return fail();
+    pose.transforms.resize(pose.frames*count);
+    for(auto& t:pose.transforms)readTransform(t);
     if(!Valid(pose))return fail();out=std::move(pose);return true;
 }
 bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,AttachmentPose& hands,std::string& error){
@@ -108,20 +115,27 @@ bool SampleLocalBlend(const LocalPoseAnimation& current,const FrameSample& sampl
     out={};error.clear();const auto fail=[&](){error="Mezcla de huesos original incompatible";return false;};
     const auto validSample=[](const LocalPoseAnimation& p,const FrameSample& f){return Valid(p)&&f.first<p.frames&&f.second<p.frames&&std::isfinite(f.alpha)&&f.alpha>=0&&f.alpha<=1;};
     if(!validSample(current,sample)||!std::isfinite(weight)||weight<0||weight>1)return fail();
-    // Granny skips tracks below GrannyTrackWeightEpsilon before normalizing.
+    // Granny skips tracks at/below GrannyTrackWeightEpsilon before normalizing.
     if(weight<=.001f)weight=0;else if(1.f-weight<=.001f)weight=1;
     const auto count=current.skeleton.size();
     if(weight>0){
         if(!previous||!validSample(*previous,before)||previous->skeleton.size()!=count)return fail();
         for(unsigned i=0;i<count;++i){const auto& a=current.skeleton[i];const auto& b=previous->skeleton[i];
-            if(a.parent!=b.parent||a.name!=b.name||a.inverseBind!=b.inverseBind)return fail();}
+            if(a.parent!=b.parent||a.name!=b.name||a.inverseBind!=b.inverseBind||!SameTransform(a.rest,b.rest))return fail();}
     }
     std::vector<Matrix4> world(count);LocalFramePose frame;frame.composite.reserve(count);std::array<unsigned,2> hands{};
     for(unsigned i=0;i<count;++i){
-        auto transform=BlendLocalTransform(current.transforms[sample.first*count+i],current.transforms[sample.second*count+i],sample.alpha);
-        if(weight>0){const auto outgoing=BlendLocalTransform(previous->transforms[before.first*count+i],previous->transforms[before.second*count+i],before.alpha);
-            transform=BlendLocalTransform(transform,outgoing,weight);}
-        const auto& bone=current.skeleton[i];auto local=LocalTransformMatrix(transform);
+        const auto& bone=current.skeleton[i];auto transform=bone.rest;
+        const float incoming=bone.tracked?1.f-weight:0.f;
+        const float outgoing=weight>0&&previous->skeleton[i].tracked?weight:0.f;
+        const float total=incoming+outgoing;
+        if(total>0){
+            auto target=BlendLocalTransform(current.transforms[sample.first*count+i],current.transforms[sample.second*count+i],sample.alpha);
+            if(outgoing>0){const auto source=BlendLocalTransform(previous->transforms[before.first*count+i],previous->transforms[before.second*count+i],before.alpha);
+                target=BlendLocalTransform(target,source,outgoing/total);}
+            transform=total<.2f?BlendLocalTransform(bone.rest,target,total/.2f):target;
+        }
+        auto local=LocalTransformMatrix(transform);
         world[i]=bone.parent<0?local:ComposeAttachment(world[bone.parent],local);
         auto composite=ComposeAttachment(world[i],bone.inverseBind);
         for(float v:composite)if(!std::isfinite(v)||std::abs(v)>1e6f)return fail();frame.composite.push_back(composite);

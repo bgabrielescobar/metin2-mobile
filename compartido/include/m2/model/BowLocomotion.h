@@ -5,6 +5,7 @@
 #include <string_view>
 namespace m2::model {
 inline constexpr std::array<const char*,4> BowLocomotionClips{"idle_bow","idle_bow_alt","walk_bow","run_bow"};
+inline constexpr std::array<const char*,5> BowSkeletonClips{"attack_bow","idle_bow","idle_bow_alt","walk_bow","run_bow"};
 inline bool IsBowLocomotion(std::string_view clip){
     for(auto name:BowLocomotionClips)if(clip==name)return true;
     return false;

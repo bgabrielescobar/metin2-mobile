@@ -17,6 +17,9 @@ struct File {
 };
 void U32(std::ostream& out,std::uint32_t value){for(unsigned i=0;i<4;++i)out.put(char(value>>(i*8)));}
 void F32(std::ostream& out,float value){std::uint32_t bits;std::memcpy(&bits,&value,4);U32(out,bits);}
+LocalTransform Copy(const granny_transform& original){LocalTransform t;t.flags=original.Flags;
+    std::memcpy(t.position.data(),original.Position,12);std::memcpy(t.orientation.data(),original.Orientation,16);std::memcpy(t.scaleShear.data(),original.ScaleShear,36);return t;}
+void Transform(std::ostream& out,const LocalTransform& t){U32(out,t.flags);for(float v:t.position)F32(out,v);for(float v:t.orientation)F32(out,v);for(float v:t.scaleShear)F32(out,v);}
 void CheckTransformConventions(){
     for(unsigned flags=0;flags<8;++flags)for(float sign:{-1.f,1.f}){
         LocalTransform t;t.flags=flags;t.position={3,-7,11};t.orientation={.3f*sign,.4f*sign,0,.8660254038f*sign};
@@ -45,12 +48,15 @@ int main(int argc,char** argv){try{
     const auto count=unsigned(skeleton->BoneCount);
     for(unsigned i=0;i<count;++i){const auto& bone=skeleton->Bones[i];SkeletonBone entry;
         Check(bone.Name&&bone.ParentIndex>=-1&&bone.ParentIndex<int(i),"Invalid original hierarchy");
-        entry.parent=bone.ParentIndex;entry.name=bone.Name;std::memcpy(entry.inverseBind.data(),bone.InverseWorld4x4,64);pose.skeleton.push_back(entry);
+        entry.parent=bone.ParentIndex;entry.name=bone.Name;entry.rest=Copy(bone.LocalTransform);std::memcpy(entry.inverseBind.data(),bone.InverseWorld4x4,64);pose.skeleton.push_back(entry);
     }
     Matrix4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};pose.skeleton.push_back({-1,"__m2_identity",identity});
     auto* instance=GrannyInstantiateModel(model);Check(instance,"Cannot instantiate model");
     auto* local=GrannyNewLocalPose(count);auto* world=GrannyNewWorldPose(count);Check(local&&world,"Cannot allocate sample poses");
     auto* control=GrannyPlayControlledAnimation(0,animation,instance);Check(control,"Cannot bind original animation");
+    const auto* binding=GrannyGetAnimationBindingFromControlBinding(GrannyControlModelsBegin(control));
+    Check(binding&&binding->TrackBindingCount==int(count),"Missing original per-bone bindings");
+    for(unsigned i=0;i<count;++i)pose.skeleton[i].tracked=binding->TrackBindings[i].SourceTrack!=nullptr;
     GrannySetControlLoopCount(control,0);GrannySetControlEaseIn(control,false);GrannySetControlEaseOut(control,false);
     BoneAnimation reference;AttachmentPose hands;hands.hands=2;
     float maxLocalError=0;
@@ -82,9 +88,9 @@ int main(int argc,char** argv){try{
     std::cout<<"Composite/hand max SDK deltas: "<<maxComposite<<'/'<<maxHand<<'\n';
     Check(maxComposite<.002f&&maxHand<.002f,"Portable hierarchy differs from SDK world pose");
     std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);Check(bool(out),"Cannot write local pose");
-    out.write("M2LOCAL\0",8);U32(out,1);U32(out,pose.frames);U32(out,count+1);F32(out,pose.fps);F32(out,pose.duration);U32(out,0);
-    for(const auto& bone:pose.skeleton){U32(out,std::uint32_t(bone.parent));U32(out,unsigned(bone.name.size()));for(float v:bone.inverseBind)F32(out,v);out.write(bone.name.data(),bone.name.size());}
-    for(const auto& t:pose.transforms){U32(out,t.flags);for(float v:t.position)F32(out,v);for(float v:t.orientation)F32(out,v);for(float v:t.scaleShear)F32(out,v);}
+    out.write("M2LOCAL\0",8);U32(out,2);U32(out,pose.frames);U32(out,count+1);F32(out,pose.fps);F32(out,pose.duration);U32(out,0);
+    for(const auto& bone:pose.skeleton){U32(out,std::uint32_t(bone.parent));U32(out,unsigned(bone.name.size()));for(float v:bone.inverseBind)F32(out,v);out.write(bone.name.data(),bone.name.size());U32(out,bone.tracked?1:0);Transform(out,bone.rest);}
+    for(const auto& t:pose.transforms)Transform(out,t);
     Check(bool(out),"Cannot write local pose");
     GrannyFreeControl(control);GrannyFreeWorldPose(world);GrannyFreeLocalPose(local);GrannyFreeModelInstance(instance);
     std::cout<<"PASS original local pose: "<<pose.frames<<" frames, "<<count<<" original bones\n";return 0;

@@ -234,8 +234,8 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
 bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
                                         const std::map<std::string,m2::model::LocalPoseAnimation>& clips,std::string& error){
     auto& a=*impl_;error.clear();
-    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||mesh.vertices.size()!=a.stats.vertices||mesh.indices!=a.meshIndices||clips.size()!=4){error="Malla local de arco incompatible";return false;}
-    for(const auto* name:m2::model::BowLocomotionClips){
+    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||mesh.vertices.size()!=a.stats.vertices||mesh.indices!=a.meshIndices||clips.size()!=m2::model::BowSkeletonClips.size()){error="Malla local de arco incompatible";return false;}
+    for(const auto* name:m2::model::BowSkeletonClips){
         const auto local=clips.find(name);const auto timing=a.clipTimings.find(name);
         if(local==clips.end()||timing==a.clipTimings.end()||local->second.skeleton.size()!=mesh.boneCount||
            timing->second.frames!=local->second.frames||timing->second.duration!=local->second.duration||timing->second.fps!=local->second.fps){error="Clip local de arco incompatible";return false;}
@@ -271,6 +271,12 @@ void CharacterView::Impl::BindLocalFrame(bool normals){
 }
 bool CharacterView::SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4& out)const{
     if(!Ready()||hand>1||!impl_->PrepareLocalFrame(seconds))return false;out=impl_->localFrame.hands[hand];return true;
+}
+bool CharacterView::SampleSkeletalClipAttachment(const std::string& name,const m2::model::FrameSample& sample,unsigned hand,m2::model::Matrix4& out)const{
+    const auto clip=impl_->localClips.find(name);if(!Ready()||!impl_->localBuffer||hand>1||clip==impl_->localClips.end())return false;
+    m2::model::LocalFramePose pose;std::string error;
+    if(!m2::model::SampleLocalBlend(clip->second,sample,nullptr,{},0,pose,error))return false;
+    out=pose.hands[hand];return true;
 }
 bool CharacterView::SetAnimation(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double playbackRate){
     auto& a=*impl_;const auto now=Impl::RealTime();

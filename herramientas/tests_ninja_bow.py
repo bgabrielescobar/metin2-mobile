@@ -109,7 +109,7 @@ class NinjaBowTests(unittest.TestCase):
 
     def test_original_gr2_root_motion(self):
         data=json.loads((n.ROOT/'manifest.json').read_bytes())
-        self.assertEqual(data['format'],'m2ninja-bow-v4')
+        self.assertEqual(data['format'],'m2ninja-bow-v5')
         exe=n.PROJECT/'build/root-motion-export/Release/m2_root_motion_export.exe'
         if not exe.is_file():self.skipTest('Offline original Granny SDK exporter not built')
         with tempfile.TemporaryDirectory() as temporary:
@@ -128,6 +128,29 @@ class NinjaBowTests(unittest.TestCase):
                     self.assertAlmostEqual(report['duration'],data['locomotion'][str(race)][clip]['duration'],places=6)
         self.assertGreater(-data['root_motion']['5']['walk_bow']['velocity'][1],data['locomotion']['5']['walk_bow']['speed']*1.5)
 
+    def test_attack_track_presence_and_original_rest(self):
+        for race in (1,5):
+            sets={};reference=None
+            for clip in ('attack_bow',*n.LOCOMOTION):
+                raw=(n.ROOT/f'race{race}/{clip}.m2local').read_bytes();count=struct.unpack_from('<I',raw,16)[0]
+                offset=32;rest={};tracked=set()
+                for bone in range(count):
+                    parent,length=struct.unpack_from('<iI',raw,offset);offset+=8
+                    inverse=raw[offset:offset+64];offset+=64;name=raw[offset:offset+length].decode('ascii');offset+=length
+                    active=struct.unpack_from('<I',raw,offset)[0];offset+=4
+                    self.assertIn(active,(0,1));self.assertLess(parent,bone)
+                    rest[name]=(parent,inverse,raw[offset:offset+68]);offset+=68
+                    if active:tracked.add(name)
+                if reference is None:reference=rest
+                self.assertEqual(rest,reference);self.assertNotIn('__m2_identity',tracked);sets[clip]=tracked
+            if race==1:
+                self.assertEqual(sets['walk_bow']-sets['attack_bow'],{'Bip01 Footsteps'})
+                self.assertTrue(sets['attack_bow']<sets['walk_bow'])
+            else:
+                self.assertNotIn('Bip01 Footsteps',reference)
+                self.assertEqual(sets['attack_bow'],sets['walk_bow'])
+            for clip in n.LOCOMOTION:self.assertEqual(sets[clip],sets['walk_bow'])
+
     def test_original_local_pose_reproduction(self):
         exe=n.PROJECT/'build/root-motion-export/Release/m2_local_pose_export.exe'
         if not exe.is_file():self.skipTest('Offline original Granny SDK exporter not built')
@@ -144,7 +167,7 @@ class NinjaBowTests(unittest.TestCase):
                     actual=target.read_bytes();self.assertEqual(actual,(n.ROOT/f'race{race}/{clip}.m2local').read_bytes())
                     local=struct.unpack_from('<8sIIIffI',actual)
                     bones=struct.unpack_from('<8sIIIffI',(n.ROOT/f'race{race}/{clip}.m2bones').read_bytes())
-                    self.assertEqual(local[:2],(b'M2LOCAL\0',1));self.assertEqual(local[2:],bones[2:])
+                    self.assertEqual(local[:2],(b'M2LOCAL\0',2));self.assertEqual(local[2:],bones[2:])
 
 
 if __name__=='__main__':unittest.main()

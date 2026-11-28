@@ -49,7 +49,7 @@
     }
     bool ConfigureLocalBowSkeleton(CharacterView& view,const m2::model::SkinMesh& mesh,std::string& error){
         std::map<std::string,m2::model::LocalPoseAnimation> localClips;
-        for(const auto* name:m2::model::BowLocomotionClips){std::vector<std::uint8_t> bytes;auto& pose=localClips[name];
+        for(const auto* name:m2::model::BowSkeletonClips){std::vector<std::uint8_t> bytes;auto& pose=localClips[name];
             if(!AssetBytes("ninja-bow/race"+std::to_string(modelRace)+"/"+name+".m2local",bytes,error,8*1024*1024)||
                !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),pose,error))return false;
         }
