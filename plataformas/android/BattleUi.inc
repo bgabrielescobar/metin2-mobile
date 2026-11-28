@@ -54,8 +54,9 @@
         if(std::string(folder)=="ninja-bow"){
             m2::model::LocalPoseAnimation local;
             if(!AssetBytes(base+".m2local",bytes,error,8*1024*1024)||
-               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),local,error)||
-               !m2::model::RebuildLocalPose(local,bones,hands,error))return false;
+               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),local,error))return false;
+            if(local.oneShot!=(clip=="attack_bow")){error="Modo de reproducción original de arco incompatible";return false;}
+            if(!m2::model::RebuildLocalPose(local,bones,hands,error))return false;
         }else if(!AssetBytes(base+".m2bones",bytes,error,8*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
                  !AssetBytes(base+".m2attach",bytes,error,128032)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
         if(bones.frames!=hands.frames||std::abs(bones.duration-hands.duration)>.00001f||

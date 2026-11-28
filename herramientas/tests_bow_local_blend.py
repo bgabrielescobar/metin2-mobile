@@ -8,7 +8,7 @@ import ninja_bow_assets as n
 class BowLocalBlendTests(unittest.TestCase):
     def test_original_controlled_pose_provenance(self):
         data=json.loads((blend.ROOT/'manifest.json').read_bytes())
-        self.assertEqual(data['format'],'m2-bow-local-blend-v2');self.assertEqual(data['cases'],9900)
+        self.assertEqual(data['format'],'m2-bow-local-blend-v3');self.assertEqual(data['cases'],11264)
         self.assertEqual(len(data['files']),50)
         self.assertLess(data['max_matrix_delta'],.02);self.assertLess(data['max_normalized_sdk_delta'],.001)
         for name,digest in data['sources'].items():self.assertEqual(n.sha(n.GAME/name),digest)

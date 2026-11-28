@@ -3,6 +3,7 @@
 #include <m2/input/SwordCombo.h>
 #include <m2/model/Skinning.h>
 #include <m2/model/LocalPose.h>
+#include <m2/model/AnimationSet.h>
 #include <m2/model/AttachmentPose.h>
 #include <rapidjson/document.h>
 #include <filesystem>
@@ -82,6 +83,13 @@ int main(int argc,char** argv){try{
             Check(DecodeSkinMesh(bytes.data(),bytes.size(),mesh,error));
             Check(BakeSkinAnimation(mesh,bones,baked,error)&&baked.frameCount==bones.frames);
             if(bow){
+                Check(baked.completeEndpoint==local.oneShot);
+                if(local.oneShot){AnimationSet playback;Check(playback.Reset(baked,error)&&playback.Select("idle",0,0,false,true,0,1));FrameSample sample;
+                    Check(!playback.CurrentClip()->repeatsFirstFrame);
+                    Check(playback.Sample(baked.duration,sample)&&sample.second==baked.frameCount-1&&sample.alpha==1);
+                    const double tail=baked.duration*(baked.frameCount-1.5)/(baked.frameCount-1);
+                    Check(playback.Sample(tail,sample)&&sample.first==baked.frameCount-2&&std::abs(sample.alpha-.5f)<.00001f);
+                }
                 for(float weight:{0.f,.1f,.5f,.9f,1.f})for(bool middle:{false,true}){
                     LocalFramePose mixed;std::vector<PoseVertex> vertices;const auto f=middle?local.frames/3:0u,old=middle?attackLocal.frames/3:0u;
                     Check(SampleLocalBlend(local,{f,f,0},&attackLocal,{old,old,0},weight,mixed,error));

@@ -26,12 +26,16 @@ int main(int argc,char** argv){try{
         Check((bindingA->TrackBindings[i].SourceTrack!=nullptr)==previous.skeleton[i].tracked&&
               (bindingB->TrackBindings[i].SourceTrack!=nullptr)==current.skeleton[i].tracked,"Original track metadata differs");
     for(auto* c:{old,next}){GrannySetControlLoopCount(c,0);GrannySetControlEaseIn(c,false);GrannySetControlEaseOut(c,false);}
+    if(previous.oneShot){GrannySetControlLoopCount(old,1);GrannyCompleteControlAt(old,previous.duration+1);}
+    if(current.oneShot){GrannySetControlLoopCount(next,1);GrannyCompleteControlAt(next,current.duration+1);}
     auto* scratch=GrannyNewLocalPose(count);auto* world=GrannyNewWorldPose(count);auto* normalized=GrannyNewWorldPose(count);Check(scratch&&world&&normalized,"Cannot allocate original pose");
     Check(GrannyGetLocalPoseFillThreshold(scratch)==.2f,"Original default fill threshold changed");
     constexpr float weights[]={0,.00001f,.0005f,.001f,.01f,.05f,.1f,.1999f,.2f,.2001f,.25f,.5f,.75f,.7999f,.8f,.8001f,.9f,.95f,.99f,.999f,.9995f,1};
-    std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);Check(bool(out),"Cannot write references");out.write("M2MIXED\0",8);U32(out,1);U32(out,9*std::size(weights));U32(out,count+1);
+    std::vector<unsigned> fromFrames{0u,previous.frames/3,previous.frames-2},toFrames{0u,current.frames/3,current.frames-2};
+    if(previous.oneShot)fromFrames.push_back(previous.frames-1);if(current.oneShot)toFrames.push_back(current.frames-1);
+    std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);Check(bool(out),"Cannot write references");out.write("M2MIXED\0",8);U32(out,1);U32(out,unsigned(fromFrames.size()*toFrames.size()*std::size(weights)));U32(out,count+1);
     float maximum=0,normalizedMaximum=0;unsigned checks=0;
-    for(unsigned from:{0u,previous.frames/3,previous.frames-2})for(unsigned to:{0u,current.frames/3,current.frames-2})for(float weight:weights){
+    for(unsigned from:fromFrames)for(unsigned to:toFrames)for(float weight:weights){
         GrannySetControlRawLocalClock(old,previous.duration*float(from)/float(previous.frames-1));
         GrannySetControlRawLocalClock(next,current.duration*float(to)/float(current.frames-1));
         GrannySetControlWeight(old,weight);GrannySetControlWeight(next,1-weight);

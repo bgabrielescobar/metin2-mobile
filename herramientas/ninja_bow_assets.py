@@ -60,9 +60,9 @@ def generate():
         subprocess.run([weapon,attach,body,motion,'--attach',sample,'equip_right','--attach',sample,'equip_left'],check=True,timeout=60)
         out = ROOT/f'race{race}'
         out.mkdir(exist_ok=True)
-        subprocess.run([local_export,out/'attack_bow.m2local',body,motion],check=True,timeout=60)
         for source,ext in ((dest,'m2bones'),(attach,'m2attach')):
             shutil.copyfile(source.with_suffix('.'+ext),out/f'attack_bow.{ext}')
+        subprocess.run([local_export,out/'attack_bow.m2local',body,motion,'--once'],check=True,timeout=60)
         timings[str(race)] = dict(duration=struct.unpack_from('<f',dest.with_suffix('.m2bones').read_bytes(),24)[0],
                                  msa_duration=scalar(text,'MotionDuration'),release=scalar(event,'StartingTime'))
         locomotion[str(race)] = {};root_motion[str(race)] = {}
@@ -89,7 +89,7 @@ def generate():
         source = pc_asset('ymir work/pc/assassin/effect/'+name)
         sources.add(source)
         shutil.copyfile(source,ROOT/name)
-    data = dict(format='m2ninja-bow-v5',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
+    data = dict(format='m2ninja-bow-v6',timings=timings,locomotion=locomotion,root_motion=root_motion,idle_weights=[70,30],
                 sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
                 reference_files={n:sha(ROOT/n) for n in sorted(REFERENCE_FILES)},
                 files={n:sha(ROOT/n) for n in sorted(FILES)})
@@ -99,7 +99,7 @@ def generate():
 def package_ninja_bow(archive):
     manifest = ROOT/'manifest.json'
     data = json.loads(manifest.read_bytes())
-    if data['format']!='m2ninja-bow-v5' or set(data['files'])!=FILES:
+    if data['format']!='m2ninja-bow-v6' or set(data['files'])!=FILES:
         raise ValueError('Incomplete Ninja bow assets')
     for name,digest in data['files'].items():
         source = ROOT/name

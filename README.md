@@ -1,3 +1,17 @@
+# Android 1.0.136 · Final completo del ataque con arco
+
+El ataque con arco de ambos Ninjas incluye ahora el instante final muestreado con `LoopCount=1` en Granny. El exportador mantiene activo el control para leer su fase acotada final y la compara con el muestreo explícito de esa misma animación. Comprueba además que la pose se mantiene al consultar después de la duración. No se usa el retorno al inicio de un control en bucle como sustituto del final.
+
+`M2LOCAL v3` declara el modo usado al exportar cada clip; el catálogo de arco pasa a `m2ninja-bow-v6`. La marca de final completo se conserva al reconstruir huesos y al deformar la armadura. `AnimationSet` retiene ese último intervalo incluso si la pose final se parece a la primera. Los recursos antiguos conservan su regla de compatibilidad. El ataque local y su pose saliente alcanzan así el fotograma final real; cuerpo, manos y sombra siguen compartiendo las muestras. No cambian los tiempos de liberación, duración ni velocidad del disparo.
+
+Validación: 11.264 mezclas contra el SDK, con los extremos de una sola reproducción incluidos en las 50 parejas de ambos modelos. La diferencia máxima de componentes de matrices es 0,0113144 frente a la salida optimizada y 0,00031662 al normalizar también la pose de referencia en el SDK. Se comparan todos los fotogramas individuales y las 75 reconstrucciones con armadura, incluido el acceso al último intervalo y la retención del final. Las 1.120 referencias de relojes se prueban con recursos abiertos, cierres antiguos y finales completos declarados. Diecinueve pruebas nativas y 442 pruebas de Python, con 9 omitidas.
+
+Para regenerar, compilar `m2_local_pose_export` y `m2_local_blend_export` en `build/root-motion-export`, ejecutar `python -B herramientas/ninja_bow_assets.py` y después `python -B herramientas/bow_local_blend_assets.py`. El exportador de poses admite `--once`; en ese modo emite también las matrices de huesos/manos usadas como referencias fuera del APK. Las locomociones continúan exportándose en bucle.
+
+Pendientes: varias animaciones superpuestas durante cambios encadenados, mezcla por huesos de personajes remotos y otros modos/clases, y comprobación visual/de rendimiento en el Samsung. Se mantiene el muestreo a 15 FPS; la evaluación directa de curvas GR2 sigue pendiente.
+
+[APK firmado 1.0.136](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.135 · El ataque saliente mantiene su reloj original
 
 Un clip de una sola reproducción con velocidad registrada sigue avanzando mientras sale de la mezcla. Conserva la velocidad que tenía al ser reemplazado y mantiene su fase final, en lugar de volver al inicio como un bucle. El Ninja local con arco registra esa velocidad; cuerpo, manos y sombra reciben la misma muestra saliente. Cambiar o pausar el clip entrante no altera el reloj del anterior.

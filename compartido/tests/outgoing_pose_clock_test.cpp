@@ -45,10 +45,11 @@ void OneShots(const Path& root){
     for(unsigned race:{1u,5u}){
         std::ifstream f(root/("race"+std::to_string(race)+"-attack-once.json"));Check(bool(f));
         const std::string text((std::istreambuf_iterator<char>(f)),{});rapidjson::Document report;report.Parse(text.c_str());Check(!report.HasParseError()&&report["one_shot"].GetBool());
-        for(bool closingFrame:{false,true}){
+        for(unsigned endpointMode:{0u,1u,2u}){
             auto old=Fixture(report["old_duration"].GetFloat());const auto next=Fixture(report["next_duration"].GetFloat());
-            if(closingFrame)std::copy(old.poses.begin(),old.poses.begin()+old.vertexCount,old.poses.end()-old.vertexCount);
-            const double endpoint=closingFrame?double(old.duration)*(old.frameCount-2)/(old.frameCount-1):old.duration;
+            if(endpointMode)std::copy(old.poses.begin(),old.poses.begin()+old.vertexCount,old.poses.end()-old.vertexCount);
+            old.completeEndpoint=endpointMode==2;
+            const double endpoint=endpointMode==1?double(old.duration)*(old.frameCount-2)/(old.frameCount-1):old.duration;
             for(const auto& row:report["samples"].GetArray()){
                 const double oldRate=row[0].GetDouble(),nextRate=row[1].GetDouble(),phase=row[2].GetDouble(),age=row[3].GetDouble();
                 const double start=report["start"].GetDouble(),modelStart=phase*old.duration;auto set=Ready(old,next);
@@ -67,7 +68,7 @@ void OneShots(const Path& root){
             }
         }
     }
-    Check(checked==2240&&active>1500);std::cout<<"PASS 1120 SDK one-shot clocks with open/closing exported endpoints, stopped controls and repeated body/hand/shadow samples\n";
+    Check(checked==3360&&active>2300);std::cout<<"PASS 1120 SDK one-shot clocks with open/legacy-closing/complete endpoints, stopped controls and repeated body/hand/shadow samples\n";
 }
 int main(int argc,char** argv){try{
     Contracts();Check(argc==2);const Path root=argv[1];unsigned checked=0,active=0;

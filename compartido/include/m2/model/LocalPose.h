@@ -13,8 +13,9 @@ struct LocalPoseAnimation {
     unsigned frames=0;float fps=0,duration=0;
     std::vector<SkeletonBone> skeleton;
     std::vector<LocalTransform> transforms; // Frame-major, includes rigid identity bone.
+    bool oneShot=false;
 };
-// M2LOCAL v2: LE header (32 bytes), parent/name/inverse-bind per bone,
+// M2LOCAL v3: LE header (32 bytes, last word: one-shot flag), parent/name/inverse-bind per bone,
 // original rest transform and track-presence flag,
 // then flags + position + quaternion + scale/shear (68 bytes) per sample.
 // Hierarchy is parent-before-child. Decoding/reconstruction clear outputs on failure.

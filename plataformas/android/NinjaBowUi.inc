@@ -36,7 +36,7 @@
         if(!AssetBytes("ninja-bow/manifest.json",bytes,ninjaBowError,64*1024))return false;
         rapidjson::Document catalog;catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
-           std::string(catalog["format"].GetString())!="m2ninja-bow-v5"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
+           std::string(catalog["format"].GetString())!="m2ninja-bow-v6"||!catalog.HasMember("locomotion")||!catalog["locomotion"].IsObject())return false;
         for(unsigned race:{1u,5u}){
             const auto key=std::to_string(race);const auto& locomotion=catalog["locomotion"];
             if(!locomotion.HasMember(key.c_str())||!locomotion[key.c_str()].IsObject())return false;

@@ -21,7 +21,7 @@ int main(int argc,char** argv){try{
         auto b=Pose(clips/("race"+std::to_string(race))/(std::string(current)+".m2local"));
         std::ifstream in(references/("race"+std::to_string(race)+"-"+previous+"-"+current+".m2mix"),std::ios::binary);
         char magic[8];in.read(magic,8);Check(in&&std::memcmp(magic,"M2MIXED\0",8)==0&&U32(in)==1);const auto count=U32(in),bones=U32(in);
-        Check(count==198&&bones==a.skeleton.size());
+        Check(count==22*(a.oneShot?4u:3u)*(b.oneShot?4u:3u)&&bones==a.skeleton.size());
         for(unsigned i=0;i<count;++i){const auto to=U32(in),from=U32(in);const float weight=F32(in);LocalFramePose mixed;
             Check(SampleLocalBlend(b,{to,to,0},&a,{from,from,0},weight,mixed,error));
             for(const auto& matrix:mixed.composite)for(float v:matrix)maximum=std::max(maximum,std::abs(v-F32(in)));
@@ -56,5 +56,5 @@ int main(int argc,char** argv){try{
     }
     active.skeleton[1].tracked=false;LocalFramePose pose;Check(SampleLocalBlend(missing,{},&active,{},.5f,pose,error));
     Check(pose.hands[0][12]==1.f); // Two absent tracks keep the original rest transform.
-    Check(cases==9900);std::cout<<"PASS original Granny local bone blend: "<<cases<<" controlled poses; max matrix delta "<<maximum<<"; rigid rotation and invalid inputs checked\n";return 0;
+    Check(cases==11264);std::cout<<"PASS original Granny local bone blend: "<<cases<<" controlled poses; max matrix delta "<<maximum<<"; rigid rotation and invalid inputs checked\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

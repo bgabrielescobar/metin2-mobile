@@ -49,8 +49,8 @@ Matrix4 LocalTransformMatrix(const LocalTransform& t){
 bool DecodeLocalPose(const void* data,std::size_t size,LocalPoseAnimation& out,std::string& error){
     out={};error.clear();const auto fail=[&](){error="Pose local original incompatible";return false;};
     if(!data||size<32||size>32*1024*1024)return fail();const auto* p=static_cast<const unsigned char*>(data);
-    if(std::memcmp(p,"M2LOCAL\0",8)||U32(p+8)!=2||U32(p+28))return fail();
-    LocalPoseAnimation pose;pose.frames=U32(p+12);const auto count=U32(p+16);pose.fps=F32(p+20);pose.duration=F32(p+24);
+    if(std::memcmp(p,"M2LOCAL\0",8)||U32(p+8)!=3||U32(p+28)>1)return fail();
+    LocalPoseAnimation pose;pose.frames=U32(p+12);const auto count=U32(p+16);pose.fps=F32(p+20);pose.duration=F32(p+24);pose.oneShot=U32(p+28)!=0;
     if(pose.frames<2||pose.frames>1000||count<2||count>512||std::uint64_t(pose.frames)*count*68>size-32)return fail();
     std::size_t offset=32;pose.skeleton.reserve(count);
     const auto readTransform=[&](LocalTransform& t){
@@ -80,6 +80,7 @@ bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,Attachme
     }
     if(indices[0]==count||indices[1]==count)return fail();
     BoneAnimation bones{pose.frames,count,pose.fps,pose.duration,{}};
+    bones.completeEndpoint=pose.oneShot;
     AttachmentPose tracks{pose.frames,2,pose.fps,pose.duration,{}};
     bones.matrices.reserve(pose.frames*count);tracks.matrices.reserve(pose.frames*2);std::vector<Matrix4> world(count);
     for(unsigned frame=0;frame<pose.frames;++frame){

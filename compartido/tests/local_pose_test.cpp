@@ -22,8 +22,10 @@ int main(int argc,char** argv){try{
     for(unsigned race:{1u,5u})for(auto clip:{"attack_bow","idle_bow","idle_bow_alt","walk_bow","run_bow"}){
         const auto base=root/("race"+std::to_string(race))/clip;auto bytes=Read(base.string()+".m2local");LocalPoseAnimation pose;
         Check(DecodeLocalPose(bytes.data(),bytes.size(),pose,error));Check(pose.skeleton.size()==(race==1?80:91));
+        Check(pose.oneShot==(std::string(clip)=="attack_bow"));
         Check(pose.skeleton.back().name=="__m2_identity");BoneAnimation bones,original;AttachmentPose hands,originalHands;
         Check(RebuildLocalPose(pose,bones,hands,error));auto legacy=Read(base.string()+".m2bones");
+        Check(bones.completeEndpoint==pose.oneShot);
         Check(DecodeBoneAnimation(legacy.data(),legacy.size(),original,error));legacy=Read(base.string()+".m2attach");
         Check(DecodeAttachment(legacy.data(),legacy.size(),originalHands,error));
         Check(bones.frames==original.frames&&bones.bones==original.bones&&bones.fps==original.fps&&bones.duration==original.duration);

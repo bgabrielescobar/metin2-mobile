@@ -49,7 +49,7 @@ AnimationClip Timing(const ModelData& data){
     const auto first=data.poses.begin(),last=data.poses.end()-data.vertexCount;
     // The Granny loop endpoint can land back on frame zero. Retain it for
     // loops, but avoid tweening back to it at the end of a one-shot attack.
-    const bool repeats=data.frameCount>2&&std::equal(first,first+data.vertexCount,last,[](const PoseVertex& a,const PoseVertex& b){
+    const bool repeats=!data.completeEndpoint&&data.frameCount>2&&std::equal(first,first+data.vertexCount,last,[](const PoseVertex& a,const PoseVertex& b){
         return std::abs(a.x-b.x)<.025f&&std::abs(a.y-b.y)<.025f&&std::abs(a.z-b.z)<.025f&&
                std::abs(a.nx-b.nx)<.001f&&std::abs(a.ny-b.ny)<.001f&&std::abs(a.nz-b.nz)<.001f;
     });

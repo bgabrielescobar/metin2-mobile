@@ -31,7 +31,7 @@ def generate(destination=ROOT):
                 if not report:raise ValueError('Missing SDK normalization comparison')
                 maximum=max(maximum,float(report[1]));normalized_maximum=max(normalized_maximum,float(report[2]))
                 files[target.name]=n.sha(target)
-    data=dict(format='m2-bow-local-blend-v2',cases=9900,
+    data=dict(format='m2-bow-local-blend-v3',cases=11264,
               max_matrix_delta=maximum,max_normalized_sdk_delta=normalized_maximum,
               sources={p.relative_to(n.GAME).as_posix():n.sha(p) for p in sorted(sources)},files=files)
     (destination/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')

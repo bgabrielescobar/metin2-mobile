@@ -51,7 +51,7 @@ class NinjaBowTests(unittest.TestCase):
                     bones=struct.unpack('<8sIIIffI',base.with_suffix('.m2bones').read_bytes()[:32])
                     hands=struct.unpack('<8sIIIffI',base.with_suffix('.m2attach').read_bytes()[:32])
                     local=struct.unpack('<8sIIIffI',archive.read(f'assets/ninja-bow/race{race}/{clip}.m2local')[:32])
-                    self.assertEqual(local[2:],bones[2:])
+                    self.assertEqual(local[2:6],bones[2:6]);self.assertEqual(local[6],int(clip=='attack_bow'))
                     self.assertEqual(hands[3],2)
                     self.assertEqual((bones[2],bones[4],bones[5]),(hands[2],hands[4],hands[5]))
 
@@ -109,7 +109,7 @@ class NinjaBowTests(unittest.TestCase):
 
     def test_original_gr2_root_motion(self):
         data=json.loads((n.ROOT/'manifest.json').read_bytes())
-        self.assertEqual(data['format'],'m2ninja-bow-v5')
+        self.assertEqual(data['format'],'m2ninja-bow-v6')
         exe=n.PROJECT/'build/root-motion-export/Release/m2_root_motion_export.exe'
         if not exe.is_file():self.skipTest('Offline original Granny SDK exporter not built')
         with tempfile.TemporaryDirectory() as temporary:
@@ -162,12 +162,12 @@ class NinjaBowTests(unittest.TestCase):
                 body=n.disk_path(n.canonical(n.prop(block(text,'ShapeData00'),'Model',n.prop(text,'BaseModelFileName')),base))
                 for clip,source in {'attack_bow':'attack',**n.LOCOMOTION}.items():
                     target=n.Path(temporary)/(clip+'.m2local')
-                    result=subprocess.run([exe,target,body,n.pc_asset(f'{base}/bow/{source}.gr2')],check=True,capture_output=True,timeout=30)
+                    result=subprocess.run([exe,target,body,n.pc_asset(f'{base}/bow/{source}.gr2')]+(['--once'] if clip=='attack_bow' else []),check=True,capture_output=True,timeout=30)
                     self.assertIn(b'PASS original local pose',result.stdout)
                     actual=target.read_bytes();self.assertEqual(actual,(n.ROOT/f'race{race}/{clip}.m2local').read_bytes())
                     local=struct.unpack_from('<8sIIIffI',actual)
                     bones=struct.unpack_from('<8sIIIffI',(n.ROOT/f'race{race}/{clip}.m2bones').read_bytes())
-                    self.assertEqual(local[:2],(b'M2LOCAL\0',2));self.assertEqual(local[2:],bones[2:])
+                    self.assertEqual(local[:2],(b'M2LOCAL\0',3));self.assertEqual(local[2:6],bones[2:6]);self.assertEqual(local[6],int(clip=='attack_bow'))
 
 
 if __name__=='__main__':unittest.main()

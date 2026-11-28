@@ -23,6 +23,8 @@ struct ModelData {
     // Frame-major order, vertexCount records per sampled real source frame.
     std::vector<PoseVertex> poses;
     float minX=0,minY=0,minZ=0,maxX=0,maxY=0,maxZ=0;
+    // A genuine SDK one-shot endpoint, even when it resembles the first pose.
+    bool completeEndpoint=false;
 };
 struct FrameSample { std::uint32_t first=0,second=0;float alpha=0; };
 

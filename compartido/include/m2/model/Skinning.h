@@ -19,6 +19,7 @@ struct BoneAnimation {
     float fps=0,duration=0;
     // Frame-major column-major composite (inverse bind -> animated) matrices.
     std::vector<std::array<float,16>> matrices;
+    bool completeEndpoint=false;
 };
 // M2SKIN v1: 32-byte LE header, 44 bytes/weighted vertex, indices/materials.
 // M2BONES v1: 32-byte LE header, frames*bones*64 bytes. No SDK/platform code.

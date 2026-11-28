@@ -93,6 +93,7 @@ bool BakeSkinAnimation(const SkinMesh& mesh,const BoneAnimation& bones,ModelData
         const auto count=std::uint64_t(mesh.vertices.size())*bones.frames;std::uint64_t bytes=48+count*sizeof(PoseVertex)+mesh.vertices.size()*8+mesh.indices.size()*4;
         for(const auto& r:mesh.materials)bytes+=12+r.texture.size();Need(bytes<=DefaultModelByteLimit,"Reconstrucción esquelética supera el presupuesto.");
         ModelData m;m.vertexCount=std::uint32_t(mesh.vertices.size());m.frameCount=bones.frames;m.fps=bones.fps;m.duration=bones.duration;m.indices=mesh.indices;m.materials=mesh.materials;
+        m.completeEndpoint=bones.completeEndpoint;
         for(const auto& v:mesh.vertices)m.texCoords.push_back(v.uv);m.poses.reserve(std::size_t(count));
         std::vector<bool> drawn(mesh.vertices.size(),false);for(auto i:mesh.indices)drawn[i]=true;
         m.minX=m.minY=m.minZ=std::numeric_limits<float>::max();m.maxX=m.maxY=m.maxZ=std::numeric_limits<float>::lowest();

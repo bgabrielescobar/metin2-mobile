@@ -61,6 +61,10 @@ void Contracts(){
     Check(transition.Sample(17.49,sample)&&sample.second==2&&sample.alpha==1,"one shot excludes the repeated start pose");
     Check(transition.Select("idle",17.5,.14)&&transition.SampleTransition(17.5,sample,weight)&&sample.second==2,
           "recovery starts from the last genuine sampled pose");
+    wrapped.completeEndpoint=true;
+    Check(transition.Add("complete",wrapped,error)&&transition.Select("complete",20,0,false),"explicit SDK endpoint is retained");
+    Check(transition.Sample(21.49,sample)&&sample.second==3&&sample.alpha>.9f,"genuine last interval plays even when endpoint resembles the first");
+    Check(transition.Sample(22,sample)&&sample.second==3&&sample.alpha==1,"genuine SDK endpoint holds without a wrap");
     AnimationSet capacity;Check(capacity.Reset(idle,error),"capacity idle");
     for(unsigned i=0;i<AnimationSet::MaxClips-1;++i)Check(capacity.Add("skill"+std::to_string(i),walk,error),"bounded resident clips");
     Check(!capacity.Add("overflow",walk,error)&&capacity.Count()==AnimationSet::MaxClips,"clip limit rejects overflow without changing collection");
