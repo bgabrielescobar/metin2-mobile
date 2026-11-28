@@ -1,4 +1,4 @@
-"""Record independent PC clocks for outgoing looping bow poses."""
+"""Record independent PC clocks for outgoing looping and one-shot bow poses."""
 import json
 import subprocess
 from weapon_assets import GAME,PROJECT,RACES,block,prop,canonical,disk_path,sha
@@ -7,7 +7,8 @@ from class_skill_assets import pc_asset
 ROOT=PROJECT/'dependencias/relojes-poses-arco'
 CLIPS=('wait','wait_1','walk','run')
 FILES={f'race{race}-{clip}.json' for race in (1,5) for clip in CLIPS}
-FORMAT='m2bow-pose-clock-v1'
+FILES|={f'race{race}-attack-once.json' for race in (1,5)}
+FORMAT='m2bow-pose-clock-v2'
 
 def generate():
     ROOT.mkdir(parents=True,exist_ok=True)
@@ -21,7 +22,9 @@ def generate():
         for clip in CLIPS:
             motion=pc_asset(f'{base}/bow/{clip}.gr2');sources.add(motion)
             subprocess.run([exe,ROOT/f'race{race}-{clip}.json',body,motion,next_motion],check=True,timeout=30)
-    data=dict(format=FORMAT,clips=CLIPS,sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
+        attack=pc_asset(f'{base}/bow/attack.gr2');sources.add(attack)
+        subprocess.run([exe,ROOT/f'race{race}-attack-once.json',body,attack,next_motion,'--once'],check=True,timeout=30)
+    data=dict(format=FORMAT,clips=CLIPS,one_shot_clips=['attack'],sources={p.relative_to(GAME).as_posix():sha(p) for p in sorted(sources)},
               files={name:sha(ROOT/name) for name in sorted(FILES)})
     (ROOT/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')
 

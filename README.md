@@ -1,3 +1,17 @@
+# Android 1.0.135 · El ataque saliente mantiene su reloj original
+
+Un clip de una sola reproducción con velocidad registrada sigue avanzando mientras sale de la mezcla. Conserva la velocidad que tenía al ser reemplazado y mantiene su fase final, en lugar de volver al inicio como un bucle. El Ninja local con arco registra esa velocidad; cuerpo, manos y sombra reciben la misma muestra saliente. Cambiar o pausar el clip entrante no altera el reloj del anterior.
+
+La selección conserva por separado si el clip anterior se repetía. El muestreo actual y el saliente usan la misma regla para mantener el final de una sola reproducción. Cuando no hay una velocidad anterior registrada o no se proporciona un reloj real independiente, se conserva la compatibilidad anterior. Las duraciones y curvas de mezcla no cambian.
+
+Validación: 1.120 referencias nuevas de Granny con el ataque de ambos Ninjas, `LoopCount=1`, fases anteriores de 0,1/0,5/0,9/1/1,2 de la duración, velocidades salientes y entrantes 0/50/100/200 y siete instantes de transición. Se comparan fase absoluta, fase acotada y peso de salida; usar una comparación modular habría ocultado un retorno incorrecto al comienzo. Se prueban extremos exportados abiertos y con un fotograma de cierre repetido, además de las 672 referencias de bucles anteriores. Diecisiete pruebas nativas y 442 pruebas de Python, con 9 omitidas.
+
+Para regenerar los diez informes de `dependencias/relojes-poses-arco`, compilar `m2_pose_clock_export` en `build/root-motion-export` y ejecutar `python -B herramientas/bow_pose_clock_assets.py`. El catálogo pasa a `m2bow-pose-clock-v2`; estos informes no se incluyen en el APK.
+
+El límite visual sigue siendo la última pose útil del recurso exportado cuando su fotograma de cierre repite el primero. Falta exportar los finales completos de una sola reproducción y las curvas GR2; se mantiene el muestreo a 15 FPS. También quedan varios controles superpuestos, personajes remotos, otros modos/clases y la revisión visual/de rendimiento en el Samsung.
+
+[APK firmado 1.0.135](entregas/Metin2-Base-Android.apk)
+
 # Android 1.0.134 · Ataque con arco y acumulación por hueso de PC
 
 El ataque del Ninja local con arco se incorpora a la mezcla de huesos, junto con espera, su variante, caminar y correr. Las pistas ausentes ya no aportan un peso artificial: cada hueso acumula únicamente las pistas presentes y, por debajo del umbral original de 0,2, completa la contribución con la pose de reposo del GR2. Se conserva el descarte de pesos de Granny (0,001). El ataque de la Ninja femenina omite la pista de `Bip01 Footsteps`; el esqueleto masculino no contiene ese hueso auxiliar. Ambos perfiles se exportan del binding real del SDK.

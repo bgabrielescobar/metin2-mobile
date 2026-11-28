@@ -23,5 +23,9 @@ class BowPoseClockTests(unittest.TestCase):
                     subprocess.run([exe,target,body,a.pc_asset(f'{base}/bow/{clip}.gr2'),a.pc_asset(f'{base}/bow/run.gr2')],check=True,capture_output=True,timeout=30)
                     self.assertEqual(target.read_bytes(),(a.ROOT/f'race{race}-{clip}.json').read_bytes())
                     self.assertEqual(len(json.loads(target.read_bytes())['samples']),84)
+                target=Path(temporary)/'once.json'
+                subprocess.run([exe,target,body,a.pc_asset(f'{base}/bow/attack.gr2'),a.pc_asset(f'{base}/bow/run.gr2'),'--once'],check=True,capture_output=True,timeout=30)
+                self.assertEqual(target.read_bytes(),(a.ROOT/f'race{race}-attack-once.json').read_bytes())
+                report=json.loads(target.read_bytes());self.assertTrue(report['one_shot']);self.assertEqual(len(report['samples']),560)
 
 if __name__=='__main__':unittest.main()

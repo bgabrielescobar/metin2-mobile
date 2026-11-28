@@ -1,4 +1,5 @@
 #include <m2/model/AnimationSet.h>
+#include <algorithm>
 #include <rapidjson/document.h>
 #include <cmath>
 #include <filesystem>
@@ -35,7 +36,38 @@ void Contracts(){
     Check(old.first==again.first&&old.alpha==again.alpha); // Unknown outgoing rate retains the prior fallback.
     auto once=Ready(m,m);Check(once.Select("idle",0,0,false,true,0,1)&&once.Select("next",.5,.15,true,false,.5,1));
     Check(once.SampleTransition(.55,old,weight,.55)&&once.SampleTransition(.6,again,duplicate,.6));
-    Check(old.first==again.first&&old.alpha==again.alpha); // One-shot completion semantics are migrated separately.
+    Check(std::abs(Phase(old,m)-.55)<.000002&&std::abs(Phase(again,m)-.6)<.000002);
+    auto terminal=Ready(m,m);Check(terminal.Select("idle",0,0,false,true,0,2)&&terminal.Select("next",1.95,.15,true,false,5,0));
+    Check(terminal.SampleTransition(1.95,old,weight,5.1));Check(Phase(old,m)==2); // End never wraps to frame zero.
+}
+void OneShots(const Path& root){
+    unsigned checked=0,active=0;
+    for(unsigned race:{1u,5u}){
+        std::ifstream f(root/("race"+std::to_string(race)+"-attack-once.json"));Check(bool(f));
+        const std::string text((std::istreambuf_iterator<char>(f)),{});rapidjson::Document report;report.Parse(text.c_str());Check(!report.HasParseError()&&report["one_shot"].GetBool());
+        for(bool closingFrame:{false,true}){
+            auto old=Fixture(report["old_duration"].GetFloat());const auto next=Fixture(report["next_duration"].GetFloat());
+            if(closingFrame)std::copy(old.poses.begin(),old.poses.begin()+old.vertexCount,old.poses.end()-old.vertexCount);
+            const double endpoint=closingFrame?double(old.duration)*(old.frameCount-2)/(old.frameCount-1):old.duration;
+            for(const auto& row:report["samples"].GetArray()){
+                const double oldRate=row[0].GetDouble(),nextRate=row[1].GetDouble(),phase=row[2].GetDouble(),age=row[3].GetDouble();
+                const double start=report["start"].GetDouble(),modelStart=phase*old.duration;auto set=Ready(old,next);
+                Check(set.Select("idle",0,0,false,true,0,oldRate));Check(set.Select("next",modelStart,report["blend"].GetDouble(),true,false,start,nextRate));
+                FrameSample sample,copy;float weight=0,duplicate=0;
+                const bool blending=set.SampleTransition(modelStart+age*nextRate,sample,weight,start+age);
+                Check(blending==set.SampleTransition(modelStart+age*nextRate,copy,duplicate,start+age));
+                if(blending){
+                    Check(sample.first==copy.first&&sample.second==copy.second&&sample.alpha==copy.alpha&&weight==duplicate);
+                    // Compare absolute clamped phase: modulo comparison would hide a bad wrap.
+                    Check(std::abs(Phase(sample,old)-std::min(endpoint,row[5].GetDouble()))<.000002);
+                    Check(std::abs(weight-row[8].GetDouble())<.00001);++active;
+                }else Check(row[8].GetDouble()==0);
+                FrameSample current;Check(set.Sample(modelStart+age*nextRate,current));
+                SamePhase(Phase(current,next),row[6].GetDouble(),next.duration);++checked;
+            }
+        }
+    }
+    Check(checked==2240&&active>1500);std::cout<<"PASS 1120 SDK one-shot clocks with open/closing exported endpoints, stopped controls and repeated body/hand/shadow samples\n";
 }
 int main(int argc,char** argv){try{
     Contracts();Check(argc==2);const Path root=argv[1];unsigned checked=0,active=0;
@@ -60,6 +92,6 @@ int main(int argc,char** argv){try{
             SamePhase(Phase(current,next),row[4].GetDouble(),next.duration);++checked;
         }
     }
-    Check(checked==672&&active>400);
+    Check(checked==672&&active>400);OneShots(root);
     std::cout<<"PASS 672 original SDK outgoing/incoming clocks, loop wrap, retained old speed, stopped new clip and synchronized repeated samples\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
