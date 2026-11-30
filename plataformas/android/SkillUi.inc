@@ -42,7 +42,7 @@
         if(characterView.CurrentAnimation()==clip)characterView.SetAnimation("idle",modelSeconds);
         skillAnimation=clip;
         skillAnimating=characterView.SetAnimation(skillAnimation,modelSeconds,0,false);
-        classSkillMotionEnds=modelSeconds+battleBones.at(clip).duration;
+        classSkillMotionEnds=modelSeconds+battleBones.at(clip)->duration;
     }
     int skillPressed=0,skillFocus=0;unsigned skillDraws=0,skillRenderMask=0;
     std::string skillMessage,skillAnimation;

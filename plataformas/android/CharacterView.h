@@ -1,4 +1,5 @@
 #pragma once
+#include <m2/assets/TextureDecoder.h>
 #include <m2/model/AnimationSet.h>
 #include <m2/model/ModelData.h>
 #include <m2/model/ActorPoseBlend.h>
@@ -15,7 +16,6 @@
 #include <vector>
 struct DynamicShadowPass;
 class ActorView;
-namespace m2::assets { struct DecodedTexture; }
 
 struct CharacterViewStats {
     std::uint32_t vertices=0,indices=0,materials=0,frames=0;
@@ -67,17 +67,21 @@ public:
         float depthRange_[2]{};
     };
     using TextureReader=std::function<bool(const std::string&,std::vector<std::uint8_t>&,std::string&)>;
+    using ClipModels=std::vector<std::pair<std::string,m2::model::ModelData>>;
     CharacterView();
     ~CharacterView();
     CharacterView(const CharacterView&)=delete;
     CharacterView& operator=(const CharacterView&)=delete;
     bool Load(const m2::model::ModelData&,const TextureReader&,std::string& error,const std::vector<bool>& alphaCutouts={});
+    bool LoadPrepared(const m2::model::ModelData&,const ClipModels&,m2::model::AnimationSet,
+                      std::map<std::string,m2::assets::DecodedTexture>&,const std::vector<bool>& alphaCutouts,
+                      const CharacterView& previous,std::string& error);
     // Additional clips share the original mesh/materials and keep resident
     // pose buffers. Switching does not decode or recreate any texture.
     bool AddAnimation(const std::string& name,const m2::model::ModelData&,std::string& error);
     // Local protagonist only: original Ninja bow attack and locomotion clips.
     bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
-                              const std::map<std::string,m2::model::LocalPoseAnimation>&,std::string&);
+                              std::map<std::string,m2::model::LocalPoseAnimation>,std::string&);
     // Reuse the active clip sample obtained with SamplePose for these seconds.
     bool SampleSkeletalAttachment(double seconds,const m2::model::FrameSample& sample,
                                   unsigned hand,m2::model::Matrix4&)const;
@@ -126,7 +130,6 @@ private:
     friend class ActorView;
     struct Program;
     using DecodedTextureReader=std::function<bool(const std::string&,m2::assets::DecodedTexture&,std::string&)>;
-    using ClipModels=std::vector<std::pair<std::string,m2::model::ModelData>>;
     // ActorView can supply a registry validated against this exact model and
     // clip list. Without one, the regular single-model path validates idle.
     bool LoadDecoded(const m2::model::ModelData&,const DecodedTextureReader&,std::string& error,

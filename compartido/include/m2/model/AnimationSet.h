@@ -28,6 +28,8 @@ public:
     bool Select(const std::string& name,double seconds,double blendSeconds=0,bool loop=true,bool restart=false,double blendClock=-1,double playbackRate=-1);
     // Metadata for an outgoing control. Current playback still uses seconds.
     bool SetPlaybackRate(double rate);
+    // Keep the playback clocks when replacing a mesh with the same motions.
+    bool InheritPlayback(const AnimationSet& source);
     bool Sample(double seconds,FrameSample& output)const;
     const AnimationClip* FindClip(const std::string& name)const;
     const AnimationClip* CurrentClip()const;

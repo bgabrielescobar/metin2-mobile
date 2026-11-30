@@ -31,11 +31,13 @@
         armorManifestSha=Hash(bytes.data(),bytes.size());return true;
     }
     static bool ReadArmorMesh(AAssetManager* manager,const ArmorAppearance& appearance,m2::model::SkinMesh& mesh,
-                              std::string& error,const std::atomic_bool* cancelled,std::string* digest=nullptr){
+                              std::string& error,const std::atomic_bool* cancelled,std::string* digest=nullptr,
+                              std::uint64_t* size=nullptr){
         std::vector<std::uint8_t> bytes;
         if(!ReadAssetBytes(manager,"armors/models/"+appearance.key+".m2skin",bytes,error,8*1024*1024,cancelled)||
            !m2::model::DecodeSkinMesh(bytes.data(),bytes.size(),mesh,error))return false;
         if(digest)*digest=Hash(bytes.data(),bytes.size());
+        if(size)*size=bytes.size();
         return true;
     }
     bool ReadArmorMesh(const ArmorAppearance& appearance,m2::model::SkinMesh& mesh,std::string& error,std::string* digest=nullptr){
@@ -52,60 +54,205 @@
         }
         return true;
     }
-    bool ConfigureLocalBowSkeleton(CharacterView& view,const m2::model::SkinMesh& mesh,std::string& error){
-        std::map<std::string,m2::model::LocalPoseAnimation> localClips;
-        for(const auto* name:m2::model::BowSkeletonClips){std::vector<std::uint8_t> bytes;auto& pose=localClips[name];
-            if(!AssetBytes("ninja-bow/race"+std::to_string(modelRace)+"/"+name+".m2local",bytes,error,8*1024*1024)||
-               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),pose,error))return false;
+    using BowLocalClips=std::map<std::string,m2::model::LocalPoseAnimation>;
+    static bool ReadLocalBowSkeleton(AAssetManager* manager,unsigned race,BowLocalClips& clips,
+                                     std::string& error,const std::atomic_bool* cancelled=nullptr){
+        for(const auto* name:m2::model::BowSkeletonClips){
+            std::vector<std::uint8_t> bytes;
+            if(!ReadAssetBytes(manager,"ninja-bow/race"+std::to_string(race)+"/"+name+".m2local",
+                               bytes,error,8*1024*1024,cancelled)||
+               !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),clips[name],error))return false;
         }
-        return view.ConfigureBowSkeleton(mesh,localClips,error);
+        return true;
     }
-    void UpdateArmor(){
+    bool ConfigureLocalBowSkeleton(CharacterView& view,const m2::model::SkinMesh& mesh,std::string& error){
+        BowLocalClips clips;
+        return ReadLocalBowSkeleton(activity?activity->assetManager:nullptr,modelRace,clips,error)&&
+            view.ConfigureBowSkeleton(mesh,std::move(clips),error);
+    }
+    struct LocalArmorResult {
+        m2::model::ModelData idle;
+        CharacterView::ClipModels clips;
+        m2::model::AnimationSet animations;
+        std::map<std::string,m2::assets::DecodedTexture> images;
+        m2::model::SkinMesh mesh;
+        BowLocalClips bowClips;
+        std::string digest,error;
+        std::uint64_t boneBytes=0,meshBytes=0,elapsedUs=0;
+        bool ready=false;
+    };
+    struct LocalArmorJob {
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<LocalArmorResult> result;
+    };
+    static constexpr std::array<const char*,3> ArmorLocomotion{"idle","walk","run"};
+    std::optional<unsigned> requestedArmorShape;
+    std::optional<LocalArmorJob> localArmorJob;
+
+    void ReapCancelledLocalArmor(){
+        if(localArmorJob&&localArmorJob->cancelled->load(std::memory_order_relaxed)&&
+           localArmorJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            localArmorJob.reset();
+    }
+    void CancelLocalArmorLoad(){
+        if(localArmorJob)CancelUnneededPreparation(ModelUpload::LocalArmor,*localArmorJob->cancelled);
+        ReapCancelledLocalArmor();
+    }
+    void JoinLocalArmorLoad(){
+        CancelLocalArmorLoad();
+        localArmorJob.reset();
+    }
+    void SyncLocalArmor(){
         if(game.GetState()!=m2::net::GameState::World||!characterView.Ready()||!game.Inventory().ready)return;
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,270});const auto vnum=item?item->vnum:0;
-        if(vnum==armorVnum)return;CancelCombat();armorVnum=vnum;++armorChanges;armorError.clear();
-        const auto itemShape=armorItems.find(vnum);const auto requested=itemShape==armorItems.end()?0:itemShape->second;
-        auto found=armorAppearances.find({modelRace,requested});armorSupported=!vnum||(itemShape!=armorItems.end()&&found!=armorAppearances.end());
+        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,270});
+        const auto vnum=item?item->vnum:0;
+        if(vnum==armorVnum)return;
+        CancelCombat();
+        armorVnum=vnum;
+        ++armorChanges;
+        const auto itemShape=armorItems.find(vnum);
+        const auto requested=itemShape==armorItems.end()?0:itemShape->second;
+        auto found=armorAppearances.find({modelRace,requested});
+        armorSupported=!vnum||(itemShape!=armorItems.end()&&found!=armorAppearances.end());
         if(found==armorAppearances.end())found=armorAppearances.find({modelRace,0});
-        if(found==armorAppearances.end()){armorError="Falta la apariencia base";return;}
-        const auto shape=found->first.second;const auto& appearance=found->second;
+        const auto shape=found==armorAppearances.end()?std::optional<unsigned>{}:std::optional<unsigned>{found->first.second};
+        if(shape!=requestedArmorShape)CancelLocalArmorLoad();
+        requestedArmorShape=shape;
+        armorError=shape?"":"Falta la apariencia base";
+    }
+    static bool PrepareLocalArmor(AAssetManager* manager,unsigned race,const ArmorAppearance& appearance,
+                                  const std::array<m2::model::AnimationClip,3>& timing,const BattleBones& battle,
+                                  LocalArmorResult& result,const std::atomic_bool& cancelled){
+        auto& error=result.error;
+        if(!ReadArmorMesh(manager,appearance,result.mesh,error,&cancelled,&result.digest,&result.meshBytes))return false;
+        for(std::size_t i=0;i<ArmorLocomotion.size();++i){
+            const std::string clip=ArmorLocomotion[i];
+            std::vector<std::uint8_t> bytes;
+            m2::model::BoneAnimation poses;
+            if(!ReadAssetBytes(manager,"armors/race"+std::to_string(race)+"/"+clip+".m2bones",
+                               bytes,error,32*1024*1024,&cancelled)||
+               !m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),poses,error,&cancelled))return false;
+            const auto& reference=timing[i];
+            if(poses.frames!=reference.frames||std::abs(poses.fps-reference.fps)>.00001f||
+               std::abs(poses.duration-reference.duration)>.00001f){
+                error="Esqueleto y animación original no coinciden";
+                return false;
+            }
+            result.boneBytes+=poses.matrices.size()*sizeof(poses.matrices[0]);
+            auto& data=i==0?result.idle:result.clips.emplace_back(clip,m2::model::ModelData{}).second;
+            if(!BakeArmorClip(appearance,result.mesh,poses,data,error,&cancelled))return false;
+            if(i==0){
+                if(!result.animations.Reset(data,error,&cancelled))return false;
+            }else if(!result.animations.Add(clip,data,error,&cancelled))return false;
+        }
+        for(const auto& [clip,poses]:battle){
+            auto& data=result.clips.emplace_back(clip,m2::model::ModelData{}).second;
+            if(!BakeArmorClip(appearance,result.mesh,*poses,data,error,&cancelled)||
+               !result.animations.Add(clip,data,error,&cancelled))return false;
+        }
+        if(appearance.cutouts.size()!=result.idle.materials.size()){
+            error="Opacidad de material incompatible.";
+            return false;
+        }
+        std::size_t remaining=m2::assets::kDefaultTextureByteLimit;
+        for(const auto& material:result.idle.materials){
+            if(result.images.count(material.texture))continue;
+            std::vector<std::uint8_t> bytes;
+            auto& image=result.images[material.texture];
+            if(!ReadAssetBytes(manager,"armors/"+material.texture,bytes,error,ActorView::MaxTextureBytes,&cancelled)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,
+                                         std::min(ActorView::MaxTextureBytes,remaining),&cancelled))return false;
+            remaining-=image.rgba.size();
+        }
+        if(race%4==1)return ReadLocalBowSkeleton(manager,race,result.bowClips,error,&cancelled);
+        result.mesh={};
+        return true;
+    }
+    void InstallLocalArmor(LocalArmorResult result,unsigned shape,const ArmorAppearance& appearance){
+        CharacterView candidate;
+        if(!candidate.LoadPrepared(result.idle,result.clips,std::move(result.animations),
+                                   result.images,appearance.cutouts,characterView,armorError))return;
+        if(!candidate.SetLighting(characterLight)){
+            armorError="Luz Character original inválida";
+            return;
+        }
+        if(!result.bowClips.empty()&&!candidate.ConfigureBowSkeleton(result.mesh,std::move(result.bowClips),armorError))return;
+        std::map<std::string,m2::model::ModelData> clips(
+            std::make_move_iterator(result.clips.begin()),std::make_move_iterator(result.clips.end()));
+        auto cutouts=appearance.cutouts;
+        auto key=appearance.key;
+        characterView.Swap(candidate);
+        characterModel=std::move(result.idle);
+        motionModels=std::move(clips);
+        armorCutouts=std::move(cutouts);
+        modelSha=std::move(result.digest);
+        armorShape=shape;
+        armorKey=std::move(key);
+        armorBoneBytes=result.boneBytes;
+        armorMeshBytes=result.meshBytes;
+        armorRebuiltClips=static_cast<unsigned>(ArmorLocomotion.size());
+        armorRebuildUs=result.elapsedUs;
+        ++armorLoads;
+    }
+    void UpdateLocalArmorModel(){
+        ReapCancelledLocalArmor();
+        if(!requestedArmorShape||!armorError.empty()||!characterView.Ready()||!game.Inventory().ready)return;
+        const auto shape=*requestedArmorShape;
+        const auto& appearance=armorAppearances.at({modelRace,shape});
         if(armorShape==shape&&armorKey==appearance.key)return;
-        const auto started=std::chrono::steady_clock::now();
-        if(armorBoneClips.empty()){
-            std::map<std::string,m2::model::BoneAnimation> prepared;std::uint64_t bytesLoaded=0;
-            for(const std::string clip:{"idle","walk","run"}){
-                std::vector<std::uint8_t> bytes;m2::model::BoneAnimation poses;
-                if(!AssetBytes("armors/race"+std::to_string(modelRace)+"/"+clip+".m2bones",bytes,armorError,32*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),poses,armorError))return;
-                const auto& reference=clip=="idle"?characterModel:motionModels.at(clip);
-                if(poses.frames!=reference.frameCount||std::abs(poses.fps-reference.fps)>.00001f||std::abs(poses.duration-reference.duration)>.00001f){armorError="Esqueleto y animación original no coinciden";return;}
-                bytesLoaded+=poses.matrices.size()*sizeof(poses.matrices[0]);prepared.emplace(clip,std::move(poses));
+        if(localArmorJob){
+            if(localArmorJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            if(localArmorJob->cancelled->load(std::memory_order_relaxed)){
+                localArmorJob.reset();
+                return;
             }
-            armorBoneClips=std::move(prepared);armorBoneBytes=bytesLoaded;
-        }
-        std::vector<std::uint8_t> meshBytes;m2::model::SkinMesh mesh;
-        if(!AssetBytes("armors/models/"+appearance.key+".m2skin",meshBytes,armorError,8*1024*1024)||!m2::model::DecodeSkinMesh(meshBytes.data(),meshBytes.size(),mesh,armorError))return;
-        m2::model::ModelData idle;std::map<std::string,m2::model::ModelData> clips;
-        const auto digest=Hash(meshBytes.data(),meshBytes.size());
-        std::vector<std::string> names{"idle","walk","run"};for(const auto& clip:battleBones)names.push_back(clip.first);
-        for(const std::string& clip:names){
-            auto& data=clip=="idle"?idle:clips[clip];
-            if(!BakeArmorClip(appearance,mesh,battleBones.count(clip)?battleBones.at(clip):armorBoneClips.at(clip),data,armorError))return;
-            if(!battleBones.count(clip)){
-                const auto& reference=clip=="idle"?characterModel:motionModels.at(clip);
-                if(data.frameCount!=reference.frameCount||std::abs(data.fps-reference.fps)>.00001f||std::abs(data.duration-reference.duration)>.00001f){armorError="La armadura no coincide con los clips originales";return;}
+            if(DeferModelUpload(ModelUpload::LocalArmor))return;
+            auto job=std::move(*localArmorJob);
+            localArmorJob.reset();
+            std::optional<std::chrono::steady_clock::time_point> uploadStarted;
+            try{
+                auto result=job.result.get();
+                if(!result.ready){
+                    armorError=result.error.empty()?"No se pudo preparar la armadura equipada.":std::move(result.error);
+                    return;
+                }
+                uploadStarted=BeginModelUpload(ModelUpload::LocalArmor);
+                InstallLocalArmor(std::move(result),shape,appearance);
+            }catch(const std::exception& cause){
+                armorError=cause.what();
             }
+            if(uploadStarted)FinishModelUpload(ModelUpload::LocalArmor,*uploadStarted);
+            return;
         }
-        const auto textures=[this](const std::string& name,std::vector<std::uint8_t>& data,std::string& failure){return AssetBytes("armors/"+name,data,failure,16*1024*1024);};
-        CharacterView candidate;if(!candidate.Load(idle,textures,armorError,appearance.cutouts))return;
-        if(!candidate.SetLighting(characterLight)){armorError="Luz Character original inválida";return;}
-        for(const auto& clip:clips)if(!candidate.AddAnimation(clip.first,clip.second,armorError))return;
-        if(modelRace%4==1&&!ConfigureLocalBowSkeleton(candidate,mesh,armorError))return;
-        candidate.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds);
-        characterView.Swap(candidate);characterModel=std::move(idle);motionModels=std::move(clips);armorCutouts=appearance.cutouts;modelSha=digest;armorShape=shape;armorKey=appearance.key;++armorLoads;
-        armorMeshBytes=meshBytes.size();armorRebuiltClips=3;armorRebuildUs=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-started).count();
+        std::array<m2::model::AnimationClip,3> timing{};
+        for(std::size_t i=0;i<ArmorLocomotion.size();++i){
+            const auto& data=i==0?characterModel:motionModels.at(ArmorLocomotion[i]);
+            timing[i]={data.frameCount,data.fps,data.duration};
+        }
+        RequestModelPreparation(ModelUpload::LocalArmor,[this,shape,timing]{
+            try{
+                LocalArmorJob job;
+                job.cancelled=std::make_shared<std::atomic_bool>(false);
+                job.result=std::async(std::launch::async,
+                    [manager=activity?activity->assetManager:nullptr,race=modelRace,
+                     appearance=armorAppearances.at({modelRace,shape}),timing,battle=battleBones,cancelled=job.cancelled]{
+                        const auto started=std::chrono::steady_clock::now();
+                        LocalArmorResult result;
+                        result.ready=PrepareLocalArmor(manager,race,appearance,timing,battle,result,*cancelled);
+                        result.elapsedUs=std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now()-started).count();
+                        return result;
+                    });
+                localArmorJob.emplace(std::move(job));
+            }catch(const std::exception& cause){
+                armorError=cause.what();
+            }
+        });
     }
     void ArmorDiagnostics(std::ostringstream& out)const{
-        out<<",\"armor_vnum\":"<<(armorVnum==~0u?0:armorVnum)<<",\"armor_shape\":"<<armorShape<<",\"armor_loaded\":"<<(!armorKey.empty()&&armorError.empty()?"true":"false")
+        const bool loaded=requestedArmorShape&&*requestedArmorShape==armorShape&&!armorKey.empty();
+        out<<",\"armor_vnum\":"<<(armorVnum==~0u?0:armorVnum)<<",\"armor_shape\":"<<armorShape<<",\"armor_loaded\":"<<(loaded?"true":"false")
+           <<",\"armor_pending\":"<<(requestedArmorShape&&!loaded&&armorError.empty()?"true":"false")
            <<",\"armor_supported\":"<<(armorSupported?"true":"false")<<",\"armor_changes\":"<<armorChanges<<",\"armor_loads\":"<<armorLoads
            <<",\"armor_model\":"<<Quote(armorKey)<<",\"armor_error\":"<<Quote(armorError)<<",\"armor_manifest_sha256\":"<<Quote(armorManifestSha)
            <<",\"armor_storage\":\"shared_skeleton_v1\",\"armor_bone_bytes\":"<<armorBoneBytes<<",\"armor_mesh_bytes\":"<<armorMeshBytes

@@ -75,7 +75,7 @@
         m2::model::BoneAnimation bones;
         m2::model::AttachmentPose hands;
         if(!ReadBattleClip(modelRace,clip,folder,duration,bones,hands,battleError))return false;
-        battleBones.emplace(clip,std::move(bones));
+        battleBones.emplace(clip,std::make_shared<const m2::model::BoneAnimation>(std::move(bones)));
         weaponTracks.emplace(clip,std::move(hands));
         return true;
     }
@@ -97,7 +97,7 @@
         case 1:{
             if(!LoadBattleClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
             for(const auto* clip:m2::model::BowLocomotionClips)if(!LoadBattleClip(clip,"ninja-bow"))return false;
-            for(unsigned i=0;i<2;++i)if(std::abs(bowRootMotion[modelRace/4][i].duration-battleBones.at(i?"run_bow":"walk_bow").duration)>.00001)return false;
+            for(unsigned i=0;i<2;++i)if(std::abs(bowRootMotion[modelRace/4][i].duration-battleBones.at(i?"run_bow":"walk_bow")->duration)>.00001)return false;
             const auto& daggers=m2::input::NinjaDaggerMotionsForRace(modelRace);
             for(unsigned step=0;step<daggers.size();++step)
                 if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::DualHand,step),"ninja-dagger-battle",daggers[step].duration))return false;
@@ -204,7 +204,7 @@
     }
     bool BasicAttackWeaponEquipped()const{return WarriorSwordEquipped()||TargetedBasicWeaponEquipped();}
     bool BattleReady()const {
-        if(!armorError.empty()||!battleError.empty())return false;
+        if(!battleError.empty())return false;
         if((IsSura()||IsNinja())?(!TargetedBasicWeaponEquipped()||(IsNinja()&&!NinjaMeleeEquipped())||game.World().mountVnum||game.World().appearanceRace!=modelRace):
                      (!WarriorSwordEquipped()||!characterView.HasAnimation("dead")))return false;
         const auto style=BattleStyle();
@@ -213,7 +213,7 @@
     }
     bool SwordSkillReady(const char* clip)const {
         return WarriorSwordEquipped()&&characterView.HasAnimation(clip)&&weaponTracks.count(clip)&&
-            armorError.empty()&&battleError.empty();
+            battleError.empty();
     }
     void CancelCombat(){
         CancelOffensiveApproach();
@@ -503,7 +503,7 @@
             CancelCombat();
             if(characterView.HasAnimation("dead")){
                 if(!deathPose){deathPose=true;deathStarted=modelSeconds;characterView.SetAnimation("dead",modelSeconds);}
-                modelSeconds=std::min(modelSeconds,deathStarted+double(battleBones.at("dead").duration)-.00001);
+                modelSeconds=std::min(modelSeconds,deathStarted+double(battleBones.at("dead")->duration)-.00001);
             }
             movementMessage="Has caído";return;
         }

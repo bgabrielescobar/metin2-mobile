@@ -282,7 +282,8 @@ struct GameResources::Impl {
     double strikeAdvanceFraction=0;
     bool strikeAdvancePending=false;
     unsigned comboInputsQueued=0,comboStageMask=0,comboRenderMask=0,comboSyncMask=0;
-    std::map<std::string,m2::model::BoneAnimation> battleBones;
+    using BattleBones=std::map<std::string,std::shared_ptr<const m2::model::BoneAnimation>>;
+    BattleBones battleBones;
     std::set<std::uint32_t> battleSwords,battleGreatswords;
     m2::input::SwordStyle strikeStyle=m2::input::SwordStyle::OneHand;
     std::string battleSha,battleError;
@@ -298,7 +299,6 @@ struct GameResources::Impl {
     std::string lootMessage;
     struct ArmorAppearance {std::string key;std::map<std::string,std::string> skins;std::vector<bool> cutouts;};
     std::vector<bool> armorCutouts;
-    std::map<std::string,m2::model::BoneAnimation> armorBoneClips;
     std::uint64_t armorBoneBytes=0,armorMeshBytes=0,armorRebuildUs=0;
     unsigned armorRebuiltClips=0;
     std::map<std::uint32_t,std::uint32_t> armorItems;
@@ -352,7 +352,7 @@ struct GameResources::Impl {
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
-    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,Count };
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalArmor,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
@@ -822,9 +822,10 @@ struct GameResources::Impl {
         enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
+        CancelLocalArmorLoad();requestedArmorShape.reset();
         strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();ResetNinjaBow();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
         armorKey.clear();armorError.clear();armorCutouts.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
-        armorBoneClips.clear();armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
+        armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
         ResetLocalWeaponModel();weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponHands=weaponChanges=weaponDraws=weaponFrame=0;
         inventoryOpen=inventoryMoveMode=inventoryAwaitQuote=inventoryComparing=false;inventoryDrag={};inventorySelected=-1;inventoryPressed=itemConfirm=0;inventoryPage=equipmentPage=0;confirmItem={};inventoryUiRevision=~0u;lastInventorySync={};inventoryMessage.clear();inventoryIconIds.clear();inventoryIcons.clear();
         StopInventorySearch();inventorySearch.clear();inventorySearchKey.clear();inventoryFilter=InventoryFilter::All;
@@ -2140,6 +2141,7 @@ struct GameResources::Impl {
         UpdateSwordShotEffects();
         UpdateRemoteSwordShots();
         SyncLocalWeapon();
+        SyncLocalArmor();
         UpdateCombat();
         UpdateBowLocomotion();
         UpdateFlameSpiritEffects();
@@ -2531,15 +2533,14 @@ struct GameResources::Impl {
         terrainView.SetFocusPosition(renderFocus);
         const m2::world::CollisionVec cameraPosition{
             renderFocus[0]+eye[0],renderFocus[1]+eye[1],renderFocus[2]+80.f+eye[2]};
-        UpdateArmor();
-        characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
-        UpdateBowLocomotion();
-        const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
-        const auto localAnimation=characterView.PreparePose(modelSeconds);
         terrainView.PrepareCamera(width,height);
         BeginActorFrame();
         const auto ground=CollectGroundItems();
         UpdateStreamedModels(ground);
+        characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
+        UpdateBowLocomotion();
+        const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
+        const auto localAnimation=characterView.PreparePose(modelSeconds);
         const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){
@@ -2805,6 +2806,7 @@ struct GameResources::Impl {
                 case ModelUpload::Ground: UpdateGroundLoads(ground); break;
                 case ModelUpload::Summon: UpdateDarkSummonModels(); break;
                 case ModelUpload::LocalWeapon: UpdateLocalWeaponModel(); break;
+                case ModelUpload::LocalArmor: UpdateLocalArmorModel(); break;
                 case ModelUpload::Count: break;
             }
         }
@@ -2821,6 +2823,7 @@ struct GameResources::Impl {
     void TrimModelCaches(){
         ++modelCacheTrims;
         CancelLocalWeaponLoad();
+        CancelLocalArmorLoad();
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
         if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
         if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
@@ -2843,7 +2846,8 @@ struct GameResources::Impl {
                unsigned(bool(remoteEquipmentJob||remoteEquipmentUpload))+
                unsigned(bool(groundLoadJob||groundUpload))+
                unsigned(bool(darkSummonModelJob||darkSummonModelUpload))+
-               unsigned(bool(localWeaponJob||localWeaponUpload));
+               unsigned(bool(localWeaponJob||localWeaponUpload))+
+               unsigned(bool(localArmorJob));
     }
     void StartRequestedModelPreparations(){
         const auto first=nextModelPreparation;
@@ -2864,9 +2868,9 @@ struct GameResources::Impl {
         }
     }
     std::string ModelUploadReport()const{
-        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons","local_weapon"};
+        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons","local_weapon","local_armor"};
         const std::array<const ActorView*,ModelUploadCount> views{
-            &actorView,&playerView,&remoteGearView,&groundView,&darkSummonView,&weaponView};
+            &actorView,&playerView,&remoteGearView,&groundView,&darkSummonView,&weaponView,nullptr};
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
            <<",\"streamed_model_cache_trims\":"<<modelCacheTrims
@@ -2877,15 +2881,18 @@ struct GameResources::Impl {
         for(std::size_t i=0;i<names.size();++i){
             if(i)out<<',';
             const auto& stats=modelUploadStats[i];
-            const auto memory=views[i]->Memory();
             out<<Quote(names[i])<<":{\"attempts\":"<<stats.attempts<<",\"total_us\":"<<stats.totalUs
                <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred
                <<",\"preparation_deferred_frames\":"<<stats.preparationDeferred
-               <<",\"preparation_cancelled\":"<<stats.preparationCancelled
-               <<",\"gpu_budget_bytes\":"<<memory.budgetBytes
-               <<",\"gpu_resident_bytes\":"<<memory.residentBytes
-               <<",\"gpu_reserved_bytes\":"<<memory.reservedBytes
-               <<",\"transfer_remaining_bytes\":"<<memory.transferRemainingBytes<<'}';
+               <<",\"preparation_cancelled\":"<<stats.preparationCancelled;
+            if(views[i]){
+                const auto memory=views[i]->Memory();
+                out<<",\"gpu_budget_bytes\":"<<memory.budgetBytes
+                   <<",\"gpu_resident_bytes\":"<<memory.residentBytes
+                   <<",\"gpu_reserved_bytes\":"<<memory.reservedBytes
+                   <<",\"transfer_remaining_bytes\":"<<memory.transferRemainingBytes;
+            }
+            out<<'}';
         }
         out<<'}';
         return out.str();
@@ -2926,6 +2933,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinLocalArmorLoad();
     impl_->JoinLocalWeaponLoad();
     impl_->JoinDarkSummonLoad();
     impl_->JoinGroundLoad();
@@ -2935,6 +2943,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinLocalArmorLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
@@ -3115,6 +3124,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinLocalArmorLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
@@ -3150,6 +3160,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.ReapCancelledGroundLoad();
     a.ReapCancelledDarkSummonLoad();
     a.ReapCancelledLocalWeapon();
+    a.ReapCancelledLocalArmor();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);

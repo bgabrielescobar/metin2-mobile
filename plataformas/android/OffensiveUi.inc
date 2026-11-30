@@ -616,7 +616,7 @@
             if(rule.job!=1)return true;
             return rule.arrows?NinjaBowSelected():(weaponHands==3||(rule.id==31&&NinjaSwordEquipped()));
         }
-        if(rule.delivery==m2::net::OffensiveDelivery::SelfArea)return characterView.HasAnimation(rule.clip)&&battleError.empty()&&armorError.empty();
+        if(rule.delivery==m2::net::OffensiveDelivery::SelfArea)return characterView.HasAnimation(rule.clip)&&battleError.empty();
         return SwordSkillReady(rule.clip);
     }
     void StartOffensiveAnimation(const m2::net::OffensiveRule& rule){

@@ -1,3 +1,7 @@
+# Hito 179 · Carga de la armadura equipada en Android
+
+La versión **1.0.139** reconstruye las poses y decodifica los materiales de la armadura local en segundo plano. El reemplazo conserva el reloj de la animación activa y usa un turno de subida gráfica del mundo. [Alcance y estado del hito](HITO-179.md).
+
 # Hito 178 · Carga del arma equipada en Android
 
 La versión **1.0.138** prepara la malla y las texturas del arma local en segundo plano y coordina su subida con el resto de los modelos. La comprobación en Samsung queda pendiente. [Alcance y estado del hito](HITO-178.md).

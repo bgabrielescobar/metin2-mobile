@@ -129,6 +129,30 @@ bool AnimationSet::SetPlaybackRate(double rate){
     if(!CurrentClip()||!std::isfinite(rate)||rate<0||rate>3)return false;
     playbackRate_=rate;return true;
 }
+bool AnimationSet::InheritPlayback(const AnimationSet& source){
+    const auto matches=[this,&source](const std::string& name){
+        const auto* next=FindClip(name);
+        const auto* prior=source.FindClip(name);
+        return next&&prior&&next->frames==prior->frames&&std::abs(next->fps-prior->fps)<=.00001f&&
+            std::abs(next->duration-prior->duration)<=.00001f;
+    };
+    if(!matches(source.current_))return false;
+    current_=source.current_;
+    started_=source.started_;
+    loop_=source.loop_;
+    playbackRate_=source.playbackRate_;
+    changes_=source.changes_;
+    previous_=matches(source.previous_)?source.previous_:std::string{};
+    previousFrame_=source.previousFrame_;
+    blendSeconds_=source.blendSeconds_;
+    blendStarted_=source.blendStarted_;
+    externalBlendClock_=source.externalBlendClock_;
+    previousRate_=source.previousRate_;
+    previousElapsed_=source.previousElapsed_;
+    advancePrevious_=source.advancePrevious_;
+    previousLoop_=source.previousLoop_;
+    return true;
+}
 bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& weight,double blendClock)const{
     if(!std::isfinite(seconds)||seconds<0)return false;
     if(externalBlendClock_&&(!std::isfinite(blendClock)||blendClock<0))return false;

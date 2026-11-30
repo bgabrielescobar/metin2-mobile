@@ -207,7 +207,7 @@
         const auto& clip=characterView.CurrentAnimation();
         const auto sample=[&](const std::string& name,const m2::model::FrameSample& frame,m2::model::Matrix4& head){
             const auto skill=battleBones.find(name);
-            return SampleDispelHead(modelRace,name,skill==battleBones.end()?nullptr:&skill->second,frame,head);
+            return SampleDispelHead(modelRace,name,skill==battleBones.end()?nullptr:skill->second.get(),frame,head);
         };
         m2::model::FrameSample frame;
         m2::model::Matrix4 matrix;

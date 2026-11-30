@@ -248,6 +248,29 @@ bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& r
     };
     return LoadDecoded(data,decode,error,alphaCutouts);
 }
+bool CharacterView::LoadPrepared(const m2::model::ModelData& idle,const ClipModels& clips,
+                                 m2::model::AnimationSet animations,
+                                 std::map<std::string,m2::assets::DecodedTexture>& images,
+                                 const std::vector<bool>& cutouts,const CharacterView& previous,std::string& error){
+    if(!animations.InheritPlayback(previous.impl_->animations)){
+        error="La armadura no contiene la animación activa compatible.";
+        return false;
+    }
+    auto program=previous.impl_->program;
+    const auto takeImage=[&images](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
+        const auto found=images.find(name);
+        if(found==images.end()){
+            failure="Falta una textura preparada de la armadura.";
+            return false;
+        }
+        image=std::move(found->second);
+        images.erase(found);
+        return true;
+    };
+    if(!LoadDecoded(idle,takeImage,error,cutouts,std::move(animations),clips,&program))return false;
+    impl_->transitionClock=previous.impl_->transitionClock;
+    return true;
+}
 std::shared_ptr<const CharacterView::Program> CharacterView::Program::Create(std::string& error){
     auto program=std::make_shared<Program>();
     const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+m2lightgl::Vertex+R"(
@@ -524,7 +547,7 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     a.animations=std::move(next);a.UpdateStats();return true;
 }
 bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
-                                        const std::map<std::string,m2::model::LocalPoseAnimation>& clips,std::string& error){
+                                        std::map<std::string,m2::model::LocalPoseAnimation> clips,std::string& error){
     auto& a=*impl_;error.clear();
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||
        !a.animations.MatchesTopology(mesh.vertices.size(),mesh.indices)||
@@ -549,7 +572,7 @@ bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
     if(!buffer||glGetError()!=GL_NO_ERROR){if(buffer)glDeleteBuffers(1,&buffer);error="No se pudo reservar la pose local";return false;}
     if(a.localBuffer)glDeleteBuffers(1,&a.localBuffer);
     a.localCurrent=a.localPrevious=nullptr;
-    a.localBuffer=buffer;a.skin=std::move(prepared);a.localClips=clips;a.localWeight=-1;a.localFrame={};
+    a.localBuffer=buffer;a.skin=std::move(prepared);a.localClips=std::move(clips);a.localWeight=-1;a.localFrame={};
     a.localVertices=std::move(vertices);a.localVertices.clear();a.localDirty=false;return true;
 }
 bool CharacterView::Impl::PrepareLocalFrame(double seconds,const m2::model::FrameSample& sample){
