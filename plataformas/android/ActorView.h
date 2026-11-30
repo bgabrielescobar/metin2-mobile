@@ -44,7 +44,7 @@ public:
         std::uint64_t geometry=0,textures=0;
         m2::model::AnimationSet animations;
         std::map<std::string,ActorClipDrawStats> counters;
-        std::map<std::string,m2::assets::DecodedTexture> images;
+        CharacterView::DecodedTextures images;
     public:
         PreparedModel()=default;
         PreparedModel(PreparedModel&&)=default;
@@ -58,15 +58,13 @@ public:
         PreparedModel model;
         std::unique_ptr<CharacterView> view;
         std::shared_ptr<Reservation> reservation;
-        std::size_t geometryOffset=0,poseBytes=0,clip=0,offset=0;
-        std::map<std::string,unsigned> textures;
+        std::size_t poseBytes=0;
+        CharacterView::UploadBatch batch;
         std::vector<bool> cutouts;
-        unsigned texture=0,textureRow=0;
-        bool materialsReady=false;
     public:
         const std::string& Key()const{return key;}
     };
-    enum class UploadProgress { Pending, Complete, Failed };
+    using UploadProgress=CharacterView::UploadProgress;
     explicit ActorView(std::size_t gpuBudget=DefaultGpuBudget);
     ~ActorView();
     ActorView(const ActorView&)=delete;

@@ -54,8 +54,7 @@
         }
         return true;
     }
-    using BowLocalClips=std::map<std::string,m2::model::LocalPoseAnimation>;
-    static bool ReadLocalBowSkeleton(AAssetManager* manager,unsigned race,BowLocalClips& clips,
+    static bool ReadLocalBowSkeleton(AAssetManager* manager,unsigned race,CharacterView::BowClips& clips,
                                      std::string& error,const std::atomic_bool* cancelled=nullptr){
         for(const auto* name:m2::model::BowSkeletonClips){
             std::vector<std::uint8_t> bytes;
@@ -66,28 +65,34 @@
         return true;
     }
     bool ConfigureLocalBowSkeleton(CharacterView& view,const m2::model::SkinMesh& mesh,std::string& error){
-        BowLocalClips clips;
+        CharacterView::BowClips clips;
         return ReadLocalBowSkeleton(activity?activity->assetManager:nullptr,modelRace,clips,error)&&
             view.ConfigureBowSkeleton(mesh,std::move(clips),error);
     }
     struct LocalArmorResult {
-        m2::model::ModelData idle;
+        // Idle is first. Retain the model data for EGL context recovery.
         CharacterView::ClipModels clips;
         m2::model::AnimationSet animations;
-        std::map<std::string,m2::assets::DecodedTexture> images;
-        m2::model::SkinMesh mesh;
-        BowLocalClips bowClips;
+        CharacterView::DecodedTextures images;
+        std::optional<CharacterView::PreparedBowSkeleton> bowSkeleton;
         std::string digest,error;
-        std::uint64_t boneBytes=0,meshBytes=0,elapsedUs=0;
+        std::uint64_t boneBytes=0,meshBytes=0,elapsedUs=0,transferBytes=0;
         bool ready=false;
     };
     struct LocalArmorJob {
         std::shared_ptr<std::atomic_bool> cancelled;
         std::future<LocalArmorResult> result;
     };
+    struct LocalArmorUpload {
+        explicit LocalArmorUpload(LocalArmorResult&& prepared):result(std::move(prepared)),batch(result.transferBytes){}
+        LocalArmorResult result;
+        CharacterView::UploadBatch batch;
+        CharacterView candidate;
+    };
     static constexpr std::array<const char*,3> ArmorLocomotion{"idle","walk","run"};
     std::optional<unsigned> requestedArmorShape;
     std::optional<LocalArmorJob> localArmorJob;
+    std::optional<LocalArmorUpload> localArmorUpload;
 
     void ReapCancelledLocalArmor(){
         if(localArmorJob&&localArmorJob->cancelled->load(std::memory_order_relaxed)&&
@@ -97,6 +102,7 @@
     void CancelLocalArmorLoad(){
         if(localArmorJob)CancelUnneededPreparation(ModelUpload::LocalArmor,*localArmorJob->cancelled);
         ReapCancelledLocalArmor();
+        localArmorUpload.reset();
     }
     void JoinLocalArmorLoad(){
         CancelLocalArmorLoad();
@@ -124,7 +130,8 @@
                                   const std::array<m2::model::AnimationClip,3>& timing,const BattleBones& battle,
                                   LocalArmorResult& result,const std::atomic_bool& cancelled){
         auto& error=result.error;
-        if(!ReadArmorMesh(manager,appearance,result.mesh,error,&cancelled,&result.digest,&result.meshBytes))return false;
+        m2::model::SkinMesh mesh;
+        if(!ReadArmorMesh(manager,appearance,mesh,error,&cancelled,&result.digest,&result.meshBytes))return false;
         for(std::size_t i=0;i<ArmorLocomotion.size();++i){
             const std::string clip=ArmorLocomotion[i];
             std::vector<std::uint8_t> bytes;
@@ -139,23 +146,24 @@
                 return false;
             }
             result.boneBytes+=poses.matrices.size()*sizeof(poses.matrices[0]);
-            auto& data=i==0?result.idle:result.clips.emplace_back(clip,m2::model::ModelData{}).second;
-            if(!BakeArmorClip(appearance,result.mesh,poses,data,error,&cancelled))return false;
+            auto& data=result.clips.emplace_back(clip,m2::model::ModelData{}).second;
+            if(!BakeArmorClip(appearance,mesh,poses,data,error,&cancelled))return false;
             if(i==0){
                 if(!result.animations.Reset(data,error,&cancelled))return false;
             }else if(!result.animations.Add(clip,data,error,&cancelled))return false;
         }
         for(const auto& [clip,poses]:battle){
             auto& data=result.clips.emplace_back(clip,m2::model::ModelData{}).second;
-            if(!BakeArmorClip(appearance,result.mesh,*poses,data,error,&cancelled)||
+            if(!BakeArmorClip(appearance,mesh,*poses,data,error,&cancelled)||
                !result.animations.Add(clip,data,error,&cancelled))return false;
         }
-        if(appearance.cutouts.size()!=result.idle.materials.size()){
+        const auto& idle=result.clips.front().second;
+        if(appearance.cutouts.size()!=idle.materials.size()){
             error="Opacidad de material incompatible.";
             return false;
         }
         std::size_t remaining=m2::assets::kDefaultTextureByteLimit;
-        for(const auto& material:result.idle.materials){
+        for(const auto& material:idle.materials){
             if(result.images.count(material.texture))continue;
             std::vector<std::uint8_t> bytes;
             auto& image=result.images[material.texture];
@@ -164,25 +172,31 @@
                                          std::min(ActorView::MaxTextureBytes,remaining),&cancelled))return false;
             remaining-=image.rgba.size();
         }
-        if(race%4==1)return ReadLocalBowSkeleton(manager,race,result.bowClips,error,&cancelled);
-        result.mesh={};
+        result.transferBytes=result.animations.PoseBytes()+idle.texCoords.size()*sizeof(m2::model::TexCoord)+
+            idle.indices.size()*sizeof(std::uint32_t)+(m2::assets::kDefaultTextureByteLimit-remaining);
+        if(race%4==1){
+            CharacterView::BowClips clips;
+            if(!ReadLocalBowSkeleton(manager,race,clips,error,&cancelled)||
+               !CharacterView::PrepareBowSkeleton(mesh,std::move(clips),result.animations,
+                                                  result.bowSkeleton.emplace(),error,&cancelled))return false;
+        }
         return true;
     }
-    void InstallLocalArmor(LocalArmorResult result,unsigned shape,const ArmorAppearance& appearance){
-        CharacterView candidate;
-        if(!candidate.LoadPrepared(result.idle,result.clips,std::move(result.animations),
-                                   result.images,appearance.cutouts,characterView,armorError))return;
+    void InstallLocalArmor(LocalArmorUpload& upload,unsigned shape,const ArmorAppearance& appearance){
+        auto& result=upload.result;
+        auto& candidate=upload.candidate;
+        if(!candidate.InheritPlayback(characterView,armorError))return;
         if(!candidate.SetLighting(characterLight)){
             armorError="Luz Character original inválida";
             return;
         }
-        if(!result.bowClips.empty()&&!candidate.ConfigureBowSkeleton(result.mesh,std::move(result.bowClips),armorError))return;
+        if(result.bowSkeleton&&!candidate.InstallBowSkeleton(std::move(*result.bowSkeleton),armorError))return;
         std::map<std::string,m2::model::ModelData> clips(
-            std::make_move_iterator(result.clips.begin()),std::make_move_iterator(result.clips.end()));
+            std::make_move_iterator(result.clips.begin()+1),std::make_move_iterator(result.clips.end()));
         auto cutouts=appearance.cutouts;
         auto key=appearance.key;
         characterView.Swap(candidate);
-        characterModel=std::move(result.idle);
+        characterModel=std::move(result.clips.front().second);
         motionModels=std::move(clips);
         armorCutouts=std::move(cutouts);
         modelSha=std::move(result.digest);
@@ -194,12 +208,32 @@
         armorRebuildUs=result.elapsedUs;
         ++armorLoads;
     }
+    void StepLocalArmorUpload(unsigned shape,const ArmorAppearance& appearance){
+        if(DeferModelUpload(ModelUpload::LocalArmor))return;
+        const auto started=BeginModelUpload(ModelUpload::LocalArmor);
+        auto& upload=*localArmorUpload;
+        auto progress=CharacterView::UploadProgress::Failed;
+        try{
+            auto& result=upload.result;
+            progress=upload.batch.Step(upload.candidate,result.clips,0,result.images,appearance.cutouts,
+                                       StreamedTransferBytesPerTurn,false,armorError);
+            if(progress==CharacterView::UploadProgress::Complete)InstallLocalArmor(upload,shape,appearance);
+        }catch(const std::exception& cause){
+            armorError=cause.what();
+        }
+        if(progress!=CharacterView::UploadProgress::Pending)localArmorUpload.reset();
+        FinishModelUpload(ModelUpload::LocalArmor,started);
+    }
     void UpdateLocalArmorModel(){
         ReapCancelledLocalArmor();
         if(!requestedArmorShape||!armorError.empty()||!characterView.Ready()||!game.Inventory().ready)return;
         const auto shape=*requestedArmorShape;
         const auto& appearance=armorAppearances.at({modelRace,shape});
         if(armorShape==shape&&armorKey==appearance.key)return;
+        if(localArmorUpload){
+            StepLocalArmorUpload(shape,appearance);
+            return;
+        }
         if(localArmorJob){
             if(localArmorJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
             if(localArmorJob->cancelled->load(std::memory_order_relaxed)){
@@ -217,9 +251,13 @@
                     return;
                 }
                 uploadStarted=BeginModelUpload(ModelUpload::LocalArmor);
-                InstallLocalArmor(std::move(result),shape,appearance);
+                auto& upload=localArmorUpload.emplace(std::move(result));
+                if(!upload.candidate.BeginPreparedUpload(upload.result.clips.front().second,
+                        std::move(upload.result.animations),appearance.cutouts,characterView,armorError))
+                    localArmorUpload.reset();
             }catch(const std::exception& cause){
                 armorError=cause.what();
+                localArmorUpload.reset();
             }
             if(uploadStarted)FinishModelUpload(ModelUpload::LocalArmor,*uploadStarted);
             return;
@@ -253,6 +291,8 @@
         const bool loaded=requestedArmorShape&&*requestedArmorShape==armorShape&&!armorKey.empty();
         out<<",\"armor_vnum\":"<<(armorVnum==~0u?0:armorVnum)<<",\"armor_shape\":"<<armorShape<<",\"armor_loaded\":"<<(loaded?"true":"false")
            <<",\"armor_pending\":"<<(requestedArmorShape&&!loaded&&armorError.empty()?"true":"false")
+           <<",\"armor_upload_active\":"<<(localArmorUpload?"true":"false")
+           <<",\"armor_upload_remaining_bytes\":"<<(localArmorUpload?localArmorUpload->batch.RemainingBytes():0)
            <<",\"armor_supported\":"<<(armorSupported?"true":"false")<<",\"armor_changes\":"<<armorChanges<<",\"armor_loads\":"<<armorLoads
            <<",\"armor_model\":"<<Quote(armorKey)<<",\"armor_error\":"<<Quote(armorError)<<",\"armor_manifest_sha256\":"<<Quote(armorManifestSha)
            <<",\"armor_storage\":\"shared_skeleton_v1\",\"armor_bone_bytes\":"<<armorBoneBytes<<",\"armor_mesh_bytes\":"<<armorMeshBytes

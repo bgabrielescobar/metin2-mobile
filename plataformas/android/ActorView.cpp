@@ -231,6 +231,7 @@ std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const s
         pending->key=key;
         const auto bytes=prepared.TransferBytes();
         pending->reservation=std::make_shared<Reservation>(Reservation{bytes,bytes});
+        pending->batch=CharacterView::UploadBatch(bytes);
         pending->poseBytes=prepared.PoseBytes();
         pending->cutouts=cutouts;
         pending->model=std::move(prepared);
@@ -248,71 +249,11 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
     try{
         Need(pending.view&&pending.reservation&&impl_->pendingReservation.lock()==pending.reservation,
              "La subida parcial ya no pertenece a esta caché.");
-        const auto consume=[&](std::size_t bytes){
-            Need(bytes<=pending.reservation->transferRemaining,"El bloque supera los bytes reservados del modelo.");
-            maxBytes-=bytes;
-            pending.reservation->transferRemaining-=bytes;
-        };
         auto& model=pending.model;
-        auto& clips=model.clips;
-        constexpr std::size_t MaxBlocks=8;
-        std::size_t blocks=0;
-        for(;pending.geometryOffset<model.geometry&&maxBytes&&blocks<MaxBlocks;++blocks){
-            auto& idle=clips[model.idleIndex].second;
-            const auto uvBytes=idle.texCoords.size()*sizeof(m2::model::TexCoord);
-            const bool indices=pending.geometryOffset>=uvBytes;
-            const auto end=indices?model.geometry:uvBytes;
-            const auto bytes=std::min<std::size_t>(maxBytes,end-pending.geometryOffset);
-            const auto offset=indices?pending.geometryOffset-uvBytes:pending.geometryOffset;
-            const auto kind=indices?CharacterView::GeometryBuffer::Indices:CharacterView::GeometryBuffer::TexCoords;
-            if(!pending.view->UploadGeometryChunk(kind,idle,offset,bytes,error))return UploadProgress::Failed;
-            pending.geometryOffset+=bytes;
-            consume(bytes);
-            if(pending.geometryOffset==model.geometry){
-                std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
-                std::vector<std::uint32_t>{}.swap(idle.indices);
-            }
-        }
-        if(pending.geometryOffset<model.geometry)return UploadProgress::Pending;
-        for(;!model.images.empty()&&blocks<MaxBlocks;++blocks){
-            const auto next=model.images.begin();
-            const auto& image=next->second;
-            const auto rowBytes=std::size_t(image.width)*4;
-            Need(rowBytes>0,"La textura del actor no tiene filas válidas.");
-            const auto rows=static_cast<unsigned>(std::min(maxBytes/rowBytes,std::size_t(image.height-pending.textureRow)));
-            if(!rows)return UploadProgress::Pending;
-            if(!pending.view->UploadTextureRows(image,pending.textureRow,rows,pending.texture,error))
-                return UploadProgress::Failed;
-            pending.textureRow+=rows;
-            consume(rows*rowBytes);
-            if(pending.textureRow==image.height){
-                pending.textures.emplace(next->first,pending.texture);
-                model.images.erase(next);
-                pending.texture=0;
-                pending.textureRow=0;
-            }
-        }
-        if(!model.images.empty())return UploadProgress::Pending;
-        if(!pending.materialsReady){
-            const auto& materials=clips[model.idleIndex].second.materials;
-            if(!pending.view->FinishPreparedMaterials(materials,pending.textures,pending.cutouts,error))return UploadProgress::Failed;
-            pending.materialsReady=true;
-        }
-        for(;maxBytes&&pending.clip<clips.size()&&blocks<MaxBlocks;++blocks){
-            auto& [name,data]=clips[pending.clip];
-            const auto size=data.poses.size()*sizeof(m2::model::PoseVertex);
-            const auto bytes=std::min(maxBytes,size-pending.offset);
-            if(!pending.view->UploadPoseChunk(name,data,pending.offset,bytes,error))return UploadProgress::Failed;
-            pending.offset+=bytes;
-            consume(bytes);
-            if(pending.offset==size){
-                std::vector<m2::model::PoseVertex>{}.swap(data.poses);
-                pending.offset=0;
-                ++pending.clip;
-            }
-        }
-        if(pending.clip<clips.size())return UploadProgress::Pending;
-        Need(pending.reservation->transferRemaining==0,"La subida parcial no cubrió todos los datos del modelo.");
+        const auto progress=pending.batch.Step(*pending.view,model.clips,model.idleIndex,model.images,
+                                               pending.cutouts,maxBytes,true,error);
+        pending.reservation->transferRemaining=pending.batch.RemainingBytes();
+        if(progress!=UploadProgress::Complete)return progress;
         PublishModel(pending.key,std::move(pending.view),pending.model,pending.poseBytes);
         pending.reservation.reset();
         return UploadProgress::Complete;

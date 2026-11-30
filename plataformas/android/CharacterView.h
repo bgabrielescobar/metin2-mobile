@@ -68,20 +68,47 @@ public:
     };
     using TextureReader=std::function<bool(const std::string&,std::vector<std::uint8_t>&,std::string&)>;
     using ClipModels=std::vector<std::pair<std::string,m2::model::ModelData>>;
+    using DecodedTextures=std::map<std::string,m2::assets::DecodedTexture>;
+    enum class UploadProgress { Pending, Complete, Failed };
+    class UploadBatch {
+    public:
+        explicit UploadBatch(std::uint64_t bytes=0):remaining_(bytes){}
+        std::uint64_t RemainingBytes()const{return remaining_;}
+        // Keep the same candidate and CPU sources throughout the upload.
+        // World actors can release CPU geometry and poses as they finish.
+        UploadProgress Step(CharacterView&,ClipModels&,std::size_t idleIndex,DecodedTextures&,
+                            const std::vector<bool>& cutouts,std::size_t maxBytes,bool releaseCpu,std::string& error);
+    private:
+        std::uint64_t remaining_;
+        std::size_t geometryOffset_=0,clip_=0,poseOffset_=0;
+        std::map<std::string,unsigned> textures_;
+        unsigned texture_=0,textureRow_=0;
+        bool geometryReady_=false,materialsReady_=false;
+    };
     CharacterView();
     ~CharacterView();
     CharacterView(const CharacterView&)=delete;
     CharacterView& operator=(const CharacterView&)=delete;
     bool Load(const m2::model::ModelData&,const TextureReader&,std::string& error,const std::vector<bool>& alphaCutouts={});
-    bool LoadPrepared(const m2::model::ModelData&,const ClipModels&,m2::model::AnimationSet,
-                      std::map<std::string,m2::assets::DecodedTexture>&,const std::vector<bool>& alphaCutouts,
-                      const CharacterView& previous,std::string& error);
+    bool BeginPreparedUpload(const m2::model::ModelData&,m2::model::AnimationSet,const std::vector<bool>& alphaCutouts,
+                             const CharacterView& previous,std::string& error);
+    bool InheritPlayback(const CharacterView& previous,std::string& error);
     // Additional clips share the original mesh/materials and keep resident
     // pose buffers. Switching does not decode or recreate any texture.
     bool AddAnimation(const std::string& name,const m2::model::ModelData&,std::string& error);
     // Local protagonist only: original Ninja bow attack and locomotion clips.
+    using BowClips=std::map<std::string,m2::model::LocalPoseAnimation>;
+    class PreparedBowSkeleton {
+        friend class CharacterView;
+        m2::model::PreparedSkinMesh skin_;
+        BowClips clips_;
+        std::vector<m2::model::PoseVertex> scratch_;
+    };
+    static bool PrepareBowSkeleton(const m2::model::SkinMesh&,BowClips,const m2::model::AnimationSet&,
+                                   PreparedBowSkeleton&,std::string&,const std::atomic_bool* cancelled=nullptr);
+    bool InstallBowSkeleton(PreparedBowSkeleton,std::string&);
     bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
-                              std::map<std::string,m2::model::LocalPoseAnimation>,std::string&);
+                              BowClips,std::string&);
     // Reuse the active clip sample obtained with SamplePose for these seconds.
     bool SampleSkeletalAttachment(double seconds,const m2::model::FrameSample& sample,
                                   unsigned hand,m2::model::Matrix4&)const;

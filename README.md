@@ -1,3 +1,7 @@
+# Hito 180 · Subida gráfica de armaduras por fotograma
+
+La versión **1.0.140** copia a la GPU hasta 2 MiB de geometría, texturas y poses de la armadura local por turno. Publica la apariencia completa con la animación que el personaje esté reproduciendo en ese momento. [Alcance y estado del hito](HITO-180.md).
+
 # Hito 179 · Carga de la armadura equipada en Android
 
 La versión **1.0.139** reconstruye las poses y decodifica los materiales de la armadura local en segundo plano. El reemplazo conserva el reloj de la animación activa y usa un turno de subida gráfica del mundo. [Alcance y estado del hito](HITO-179.md).

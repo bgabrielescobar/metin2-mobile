@@ -2847,7 +2847,7 @@ struct GameResources::Impl {
                unsigned(bool(groundLoadJob||groundUpload))+
                unsigned(bool(darkSummonModelJob||darkSummonModelUpload))+
                unsigned(bool(localWeaponJob||localWeaponUpload))+
-               unsigned(bool(localArmorJob));
+               unsigned(bool(localArmorJob||localArmorUpload));
     }
     void StartRequestedModelPreparations(){
         const auto first=nextModelPreparation;

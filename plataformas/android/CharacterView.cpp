@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 
 namespace {
@@ -223,7 +224,7 @@ struct CharacterView::Impl {
         if(const auto* clip=animations.CurrentClip()){stats.frames=clip->frames;stats.duration=clip->duration;}
     }
     void Destroy(){
-        if(eglGetCurrentContext()!=EGL_NO_CONTEXT){
+        if(program&&program->MatchesContext()){
             if(!textures.empty())glDeleteTextures(static_cast<GLsizei>(textures.size()),textures.data());
             if(indices)glDeleteBuffers(1,&indices);if(uv)glDeleteBuffers(1,&uv);
             if(localBuffer)glDeleteBuffers(1,&localBuffer);
@@ -248,27 +249,18 @@ bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& r
     };
     return LoadDecoded(data,decode,error,alphaCutouts);
 }
-bool CharacterView::LoadPrepared(const m2::model::ModelData& idle,const ClipModels& clips,
-                                 m2::model::AnimationSet animations,
-                                 std::map<std::string,m2::assets::DecodedTexture>& images,
-                                 const std::vector<bool>& cutouts,const CharacterView& previous,std::string& error){
-    if(!animations.InheritPlayback(previous.impl_->animations)){
+bool CharacterView::BeginPreparedUpload(const m2::model::ModelData& idle,m2::model::AnimationSet animations,
+                                        const std::vector<bool>& cutouts,const CharacterView& previous,std::string& error){
+    auto program=previous.impl_->program;
+    return LoadDecoded(idle,{},error,cutouts,std::move(animations),{},&program,true);
+}
+bool CharacterView::InheritPlayback(const CharacterView& previous,std::string& error){
+    if(!Ready()||!impl_->animations.InheritPlayback(previous.impl_->animations)){
         error="La armadura no contiene la animación activa compatible.";
         return false;
     }
-    auto program=previous.impl_->program;
-    const auto takeImage=[&images](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
-        const auto found=images.find(name);
-        if(found==images.end()){
-            failure="Falta una textura preparada de la armadura.";
-            return false;
-        }
-        image=std::move(found->second);
-        images.erase(found);
-        return true;
-    };
-    if(!LoadDecoded(idle,takeImage,error,cutouts,std::move(animations),clips,&program))return false;
     impl_->transitionClock=previous.impl_->transitionClock;
+    impl_->UpdateStats();
     return true;
 }
 std::shared_ptr<const CharacterView::Program> CharacterView::Program::Create(std::string& error){
@@ -436,6 +428,82 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
     return true;
 }
+CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& view,ClipModels& clips,
+    std::size_t idleIndex,DecodedTextures& images,const std::vector<bool>& cutouts,
+    std::size_t maxBytes,bool releaseCpu,std::string& error){
+    auto& idle=clips[idleIndex].second;
+    constexpr std::size_t MaxBlocks=8;
+    std::size_t blocks=0;
+    const auto consume=[&](std::size_t bytes){
+        if(bytes>remaining_)throw std::runtime_error("El bloque supera los bytes previstos del modelo.");
+        maxBytes-=bytes;
+        remaining_-=bytes;
+    };
+    if(!geometryReady_){
+        const auto uvBytes=idle.texCoords.size()*sizeof(m2::model::TexCoord);
+        const auto geometryBytes=uvBytes+idle.indices.size()*sizeof(std::uint32_t);
+        for(;geometryOffset_<geometryBytes&&maxBytes&&blocks<MaxBlocks;++blocks){
+            const bool indices=geometryOffset_>=uvBytes;
+            const auto end=indices?geometryBytes:uvBytes;
+            const auto bytes=std::min(maxBytes,end-geometryOffset_);
+            const auto offset=indices?geometryOffset_-uvBytes:geometryOffset_;
+            const auto kind=indices?GeometryBuffer::Indices:GeometryBuffer::TexCoords;
+            if(!view.UploadGeometryChunk(kind,idle,offset,bytes,error))return UploadProgress::Failed;
+            geometryOffset_+=bytes;
+            consume(bytes);
+        }
+        if(geometryOffset_<geometryBytes)return UploadProgress::Pending;
+        geometryReady_=true;
+        if(releaseCpu){
+            std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
+            std::vector<std::uint32_t>{}.swap(idle.indices);
+        }
+    }
+    for(;!images.empty()&&blocks<MaxBlocks;++blocks){
+        const auto next=images.begin();
+        const auto& image=next->second;
+        const auto rowBytes=std::size_t(image.width)*4;
+        if(!rowBytes){
+            error="La textura no tiene filas válidas para la subida.";
+            return UploadProgress::Failed;
+        }
+        const auto rows=static_cast<unsigned>(std::min(maxBytes/rowBytes,std::size_t(image.height-textureRow_)));
+        if(!rows)return UploadProgress::Pending;
+        if(!view.UploadTextureRows(image,textureRow_,rows,texture_,error))return UploadProgress::Failed;
+        textureRow_+=rows;
+        consume(rows*rowBytes);
+        if(textureRow_==image.height){
+            textures_.emplace(next->first,texture_);
+            images.erase(next);
+            texture_=0;
+            textureRow_=0;
+        }
+    }
+    if(!images.empty())return UploadProgress::Pending;
+    if(!materialsReady_){
+        if(!view.FinishPreparedMaterials(idle.materials,textures_,cutouts,error))return UploadProgress::Failed;
+        materialsReady_=true;
+    }
+    for(;maxBytes&&clip_<clips.size()&&blocks<MaxBlocks;++blocks){
+        auto& [name,data]=clips[clip_];
+        const auto size=data.poses.size()*sizeof(m2::model::PoseVertex);
+        const auto bytes=std::min(maxBytes,size-poseOffset_);
+        if(!view.UploadPoseChunk(name,data,poseOffset_,bytes,error))return UploadProgress::Failed;
+        poseOffset_+=bytes;
+        consume(bytes);
+        if(poseOffset_==size){
+            if(releaseCpu)std::vector<m2::model::PoseVertex>{}.swap(data.poses);
+            poseOffset_=0;
+            ++clip_;
+        }
+    }
+    if(clip_<clips.size())return UploadProgress::Pending;
+    if(remaining_||!view.Ready()){
+        error="La subida parcial no cubrió todos los datos del modelo.";
+        return UploadProgress::Failed;
+    }
+    return UploadProgress::Complete;
+}
 bool CharacterView::UploadGeometryChunk(GeometryBuffer kind,const m2::model::ModelData& data,std::size_t offset,
                                         std::size_t bytes,std::string& error){
     auto& a=*impl_;
@@ -546,34 +614,53 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     if(!a.UploadPoseBuffer(name,data,error))return false;
     a.animations=std::move(next);a.UpdateStats();return true;
 }
-bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
-                                        std::map<std::string,m2::model::LocalPoseAnimation> clips,std::string& error){
-    auto& a=*impl_;error.clear();
-    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||
-       !a.animations.MatchesTopology(mesh.vertices.size(),mesh.indices)||
-       clips.size()!=m2::model::BowSkeletonClips.size()){
+bool CharacterView::PrepareBowSkeleton(const m2::model::SkinMesh& mesh,BowClips clips,
+                                       const m2::model::AnimationSet& animations,PreparedBowSkeleton& output,
+                                       std::string& error,const std::atomic_bool* cancelled){
+    error.clear();
+    if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+    if(!animations.MatchesTopology(mesh.vertices.size(),mesh.indices)||clips.size()!=m2::model::BowSkeletonClips.size()){
         error="Malla local de arco incompatible";
         return false;
     }
-    m2::model::PreparedSkinMesh prepared;
-    if(!prepared.Prepare(mesh,error))return false;
-    std::vector<m2::model::PoseVertex> vertices;
+    PreparedBowSkeleton prepared;
+    if(!prepared.skin_.Prepare(mesh,error))return false;
     for(const auto* name:m2::model::BowSkeletonClips){
+        if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
         const auto local=clips.find(name);
-        const auto* timing=a.animations.FindClip(name);
+        const auto* timing=animations.FindClip(name);
         if(local==clips.end()||!timing||local->second.skeleton.size()!=mesh.boneCount||
            timing->frames!=local->second.frames||timing->duration!=local->second.duration||timing->fps!=local->second.fps){error="Clip local de arco incompatible";return false;}
         m2::model::LocalFramePose pose;
-        if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||!prepared.Deform(pose.composite,vertices,error))return false;
+        if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||
+           !prepared.skin_.Deform(pose.composite,prepared.scratch_,error))return false;
+    }
+    prepared.clips_=std::move(clips);
+    output=std::move(prepared);
+    return true;
+}
+bool CharacterView::InstallBowSkeleton(PreparedBowSkeleton prepared,std::string& error){
+    auto& a=*impl_;
+    if(!Ready()||!a.program->MatchesContext()||prepared.clips_.empty()||prepared.scratch_.size()!=a.stats.vertices){
+        error="Malla local de arco incompatible";
+        return false;
     }
     ArrayBufferBinding binding;
-    GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(GL_ARRAY_BUFFER,buffer);
-    glBufferData(GL_ARRAY_BUFFER,mesh.vertices.size()*sizeof(m2::model::PoseVertex),nullptr,GL_DYNAMIC_DRAW);
+    GLuint buffer=0;glGenBuffers(1,&buffer);
+    if(buffer){
+        glBindBuffer(GL_ARRAY_BUFFER,buffer);
+        glBufferData(GL_ARRAY_BUFFER,prepared.scratch_.size()*sizeof(m2::model::PoseVertex),nullptr,GL_DYNAMIC_DRAW);
+    }
     if(!buffer||glGetError()!=GL_NO_ERROR){if(buffer)glDeleteBuffers(1,&buffer);error="No se pudo reservar la pose local";return false;}
     if(a.localBuffer)glDeleteBuffers(1,&a.localBuffer);
     a.localCurrent=a.localPrevious=nullptr;
-    a.localBuffer=buffer;a.skin=std::move(prepared);a.localClips=std::move(clips);a.localWeight=-1;a.localFrame={};
-    a.localVertices=std::move(vertices);a.localVertices.clear();a.localDirty=false;return true;
+    a.localBuffer=buffer;a.skin=std::move(prepared.skin_);a.localClips=std::move(prepared.clips_);a.localWeight=-1;a.localFrame={};
+    a.localVertices=std::move(prepared.scratch_);a.localVertices.clear();a.localDirty=false;return true;
+}
+bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,BowClips clips,std::string& error){
+    PreparedBowSkeleton prepared;
+    return PrepareBowSkeleton(mesh,std::move(clips),impl_->animations,prepared,error)&&
+        InstallBowSkeleton(std::move(prepared),error);
 }
 bool CharacterView::Impl::PrepareLocalFrame(double seconds,const m2::model::FrameSample& sample){
     if(!localBuffer)return false;
