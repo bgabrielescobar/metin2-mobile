@@ -106,6 +106,7 @@
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         if(remotePlayerJob&&remotePlayerJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ReapCancelledPlayerModel();
+        if(remotePlayerJob&&DeferModelUpload(ModelUpload::Player))return;
         // A remote base model and remote equipment share the CPU preparation slot.
         if(!remotePlayerJob&&remoteEquipmentJob)return;
         unsigned candidate=playerAssets.size();
@@ -143,7 +144,8 @@
                 auto result=job.result.get();
                 for(auto& [key,record]:result.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
-                if(!result.ready||!playerView.AddPreparedModel(PlayerModelKey(job.race),std::move(result.model),result.error,keep,&retryable)){
+                if(!result.ready||!UploadStreamedModel(ModelUpload::Player,playerView,PlayerModelKey(job.race),
+                                                      std::move(result.model),result.error,keep,&retryable)){
                     FailRemotePlayer(job.race,result.error,retryable);
                     return;
                 }

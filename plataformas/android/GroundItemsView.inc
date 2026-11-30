@@ -100,6 +100,7 @@
     void UpdateGroundLoads(const std::vector<GroundCandidate>& candidates){
         if(groundLoadJob&&groundLoadJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ReapCancelledGroundLoad();
+        if(groundLoadJob&&DeferModelUpload(ModelUpload::Ground))return;
         std::set<std::string> keep;
         unsigned residentDraws=0;
         const auto now=std::chrono::steady_clock::now();
@@ -118,7 +119,8 @@
                 try{
                     auto result=job.result.get();
                     bool retryable=false;
-                    if(result.ready&&groundView.AddPreparedModel(viewKey,std::move(result.model),result.error,keep,&retryable)){
+                    if(result.ready&&UploadStreamedModel(ModelUpload::Ground,groundView,viewKey,
+                                                         std::move(result.model),result.error,keep,&retryable)){
                         ++groundLoads;
                         groundRetry.erase(key);
                     }else FailGroundLoad(key,result.error,retryable);
@@ -149,9 +151,11 @@
             ++groundLoadDiscarded;
         }
     }
-    void DrawGroundItems(){
-        groundVisible=groundCulled=groundUnsupported=groundBudgetCulls=0;const auto& terrain=terrainScene.Center();
+    std::vector<GroundCandidate> CollectGroundItems(){
+        groundVisible=groundCulled=groundUnsupported=groundBudgetCulls=0;
         std::vector<GroundCandidate> candidates;
+        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return candidates;
+        const auto& terrain=terrainScene.Center();
         for(const auto& row:game.GroundItems().items){
             const auto& item=row.second;const auto found=groundCatalog.find(item.vnum);
             const auto& key=found==groundCatalog.end()?groundFallback:found->second;
@@ -163,7 +167,9 @@
             candidates.push_back({&item,&key,x,y,z,distance});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.item->vid<b.item->vid:a.distance<b.distance;});
-        UpdateGroundLoads(candidates);
+        return candidates;
+    }
+    void DrawGroundItems(const std::vector<GroundCandidate>& candidates){
         struct DrawModel {
             std::string key;
             std::optional<CharacterView::PreparedPose> pose;

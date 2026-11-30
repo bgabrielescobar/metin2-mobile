@@ -246,6 +246,8 @@
         if(remotePlayerJob)return;
         if(remoteEquipmentJob&&remoteEquipmentJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
             return;
+        ReapCancelledEquipment();
+        if(remoteEquipmentJob&&DeferModelUpload(ModelUpload::Equipment))return;
         std::vector<std::pair<float,const m2::net::GameActor*>> candidates;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
@@ -297,7 +299,8 @@
             }
             try{
                 auto result=job.result.get();
-                if(result.ready&&remoteGearView.AddPreparedModel(job.key,std::move(result.model),result.error,keep,nullptr,result.cutouts)){
+                if(result.ready&&UploadStreamedModel(ModelUpload::Equipment,remoteGearView,job.key,
+                                                     std::move(result.model),result.error,keep,nullptr,result.cutouts)){
                     remoteEquipmentRetry.erase(job.key);
                     if(result.armor)remoteArmorAssets.insert_or_assign(job.key,std::move(*result.armor));
                     ++remoteEquipmentLoads;

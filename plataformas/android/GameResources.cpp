@@ -257,8 +257,15 @@ struct GameResources::Impl {
     std::optional<ActorDecodeJob> actorDecodeJob;
     std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
     std::uint64_t actorDecodePreemptions=0;
-    // Elapsed time on the render thread, including budget checks and GL submission.
-    std::uint64_t actorUploadAttempts=0,actorUploadTotalUs=0,actorUploadPeakUs=0;
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Count };
+    struct ModelUploadStats {
+        // Render thread time, including reservation and GL submission.
+        std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
+    };
+    static constexpr auto ModelUploadCount=static_cast<std::size_t>(ModelUpload::Count);
+    std::array<ModelUploadStats,ModelUploadCount> modelUploadStats{};
+    std::size_t nextModelUpload=0;
+    bool modelUploadUsed=false;
     struct ActorFrameMotion {
         std::string clip;
         double elapsed=0;
@@ -607,9 +614,10 @@ struct GameResources::Impl {
             <<",\"actor_decode_jobs\":"<<actorDecodeJobs<<",\"actor_decode_discarded\":"<<actorDecodeDiscarded
             <<",\"actor_decode_preemptions\":"<<actorDecodePreemptions
             <<",\"actor_decode_total_us\":"<<actorDecodeTotalUs
-            <<",\"actor_upload_attempts\":"<<actorUploadAttempts
-            <<",\"actor_upload_total_us\":"<<actorUploadTotalUs
-            <<",\"actor_upload_peak_us\":"<<actorUploadPeakUs
+            <<",\"actor_upload_attempts\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].attempts
+            <<",\"actor_upload_total_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].totalUs
+            <<",\"actor_upload_peak_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].peakUs
+            <<ModelUploadReport()
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"remote_player_pending\":"<<(remotePlayerJob&&!remotePlayerJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
@@ -883,7 +891,9 @@ struct GameResources::Impl {
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
         ReapCancelledActorDecode();
         actorDecodeJobs=actorDecodeDiscarded=actorDecodeTotalUs=actorDecodePreemptions=0;
-        actorUploadAttempts=actorUploadTotalUs=actorUploadPeakUs=0;
+        modelUploadStats={};
+        modelUploadUsed=false;
+        nextModelUpload=0;
     }
     void JoinActorDecoding(){
         if(actorDecodeJob){
@@ -1332,6 +1342,7 @@ struct GameResources::Impl {
                 return;
             }
             if(actorDecodeJob->cancelled->load(std::memory_order_relaxed))actorDecodeJob.reset();
+            else if(DeferModelUpload(ModelUpload::Actor))return;
         }
         std::vector<m2::model::ActorModelRequest> requests;
         std::map<std::string_view,std::size_t> requestIndices;
@@ -1377,16 +1388,8 @@ struct GameResources::Impl {
                 const std::set<std::string> keep(plan.begin(),plan.end());
                 for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
-                bool uploaded=false;
-                if(decoded.ready){
-                    const auto started=std::chrono::steady_clock::now();
-                    uploaded=actorView.AddPreparedModel(job.key,std::move(decoded.model),decoded.failure,keep,&retryable);
-                    const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                        std::chrono::steady_clock::now()-started).count());
-                    ++actorUploadAttempts;
-                    actorUploadTotalUs+=elapsed;
-                    actorUploadPeakUs=std::max(actorUploadPeakUs,elapsed);
-                }
+                const bool uploaded=decoded.ready&&UploadStreamedModel(ModelUpload::Actor,actorView,job.key,
+                    std::move(decoded.model),decoded.failure,keep,&retryable);
                 if(!uploaded){
                     actorError=job.key+": "+(decoded.failure.empty()?"No se pudo cargar el modelo.":decoded.failure);
                     if(retryable){
@@ -2358,7 +2361,8 @@ struct GameResources::Impl {
         const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         terrainView.PrepareCamera(width,height);
         BeginActorFrame();
-        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();
+        const auto ground=CollectGroundItems();
+        UpdateStreamedModels(ground);
         DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){
             terrainView.Draw(width,height);
@@ -2366,7 +2370,7 @@ struct GameResources::Impl {
             treeView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,cameraPosition,float(frameActorSeconds));
             skyView.Draw(terrainView.WorldToClip(),width,height,std::chrono::duration<double>(std::chrono::steady_clock::now()-skyStarted).count());
         }
-        if(game.GetState()==m2::net::GameState::World)DrawGroundItems();
+        DrawGroundItems(ground);
         if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors();else pickCandidates.clear();
         if(characterView.Ready()) {
             const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
@@ -2576,6 +2580,54 @@ struct GameResources::Impl {
 #include "WalkingMarkerUi.inc"
 #include "WeaponView.inc"
 #include "GroundItemsView.inc"
+    bool DeferModelUpload(ModelUpload kind){
+        if(!modelUploadUsed)return false;
+        ++modelUploadStats[static_cast<std::size_t>(kind)].deferred;
+        return true;
+    }
+    bool UploadStreamedModel(ModelUpload kind,ActorView& view,const std::string& key,ActorView::PreparedModel&& model,
+                             std::string& error,const std::set<std::string>& keep,bool* retryable,
+                             const std::vector<bool>& cutouts={}){
+        const auto index=static_cast<std::size_t>(kind);
+        modelUploadUsed=true;
+        nextModelUpload=(index+1)%ModelUploadCount;
+        const auto started=std::chrono::steady_clock::now();
+        const bool uploaded=view.AddPreparedModel(key,std::move(model),error,keep,retryable,cutouts);
+        const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count());
+        auto& stats=modelUploadStats[index];
+        ++stats.attempts;
+        stats.totalUs+=elapsed;
+        stats.peakUs=std::max(stats.peakUs,elapsed);
+        return uploaded;
+    }
+    void UpdateStreamedModels(const std::vector<GroundCandidate>& ground){
+        modelUploadUsed=false;
+        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        const auto first=nextModelUpload;
+        for(std::size_t offset=0;offset<ModelUploadCount;++offset){
+            switch(static_cast<ModelUpload>((first+offset)%ModelUploadCount)){
+                case ModelUpload::Actor: UpdateActorResidency(); break;
+                case ModelUpload::Player: LoadVisiblePlayerModel(); break;
+                case ModelUpload::Equipment: LoadVisiblePlayerEquipment(); break;
+                case ModelUpload::Ground: UpdateGroundLoads(ground); break;
+                case ModelUpload::Count: break;
+            }
+        }
+    }
+    std::string ModelUploadReport()const{
+        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground"};
+        std::ostringstream out;
+        out<<",\"streamed_model_uploads\":{";
+        for(std::size_t i=0;i<names.size();++i){
+            if(i)out<<',';
+            const auto& stats=modelUploadStats[i];
+            out<<Quote(names[i])<<":{\"attempts\":"<<stats.attempts<<",\"total_us\":"<<stats.totalUs
+               <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred<<'}';
+        }
+        out<<'}';
+        return out.str();
+    }
 #include "ArmorView.inc"
 #include "BattleUi.inc"
 #include "WorldActionsUi.inc"
