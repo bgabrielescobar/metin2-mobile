@@ -1,19 +1,108 @@
-    WaterView::CellReader WaterReader() {
-        return [this](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
-            char code[16];std::snprintf(code,sizeof(code),"%03u%03u",cell.cellX,cell.cellY);const auto prefix="world-water/cells/"+cell.mapName+"/"+code;
-            std::vector<std::uint8_t> water,height;m2::world::WaterMap data;
-            return AssetBytes(prefix+".wtr",water,error,17411)&&AssetBytes(prefix+".height",height,error,131*131*2)&&m2::world::DecodeWaterMap(water.data(),water.size(),data,error)&&m2::world::BuildWaterCell(data,height.data(),height.size(),cell.cellX,cell.cellY,cell.heightScale,out,error);
+    static WaterView::CellReader WaterReader(AAssetManager* manager,const std::atomic_bool* cancelled=nullptr){
+        return [manager,cancelled](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
+            char code[16];std::snprintf(code,sizeof(code),"%03u%03u",cell.cellX,cell.cellY);
+            const auto prefix="world-water/cells/"+cell.mapName+"/"+code;
+            std::vector<std::uint8_t> water,height;
+            m2::world::WaterMap data;
+            if(!ReadAssetBytes(manager,prefix+".wtr",water,error,17411,cancelled)||
+               !ReadAssetBytes(manager,prefix+".height",height,error,131*131*2,cancelled)||
+               !m2::world::DecodeWaterMap(water.data(),water.size(),data,error)||
+               !m2::world::BuildWaterCell(data,height.data(),height.size(),cell.cellX,cell.cellY,cell.heightScale,out,error))return false;
+            for(auto& vertex:out.vertices){
+                const auto color=vertex.color;
+                vertex.color=((color>>16)&255)|(color&0xff00)|((color&255)<<16)|(color&0xff000000);
+            }
+            return !cancelled||!cancelled->load(std::memory_order_relaxed);
         };
     }
-    bool PrepareWater() {
-        std::vector<std::uint8_t> bytes;if(!AssetBytes("world-water/manifest.json",bytes,terrainError,2*1024*1024))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());const auto& map=terrainScene.Center().mapName;
-        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2water-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())){terrainError="Catálogo de agua incompatible";return false;}
-        const auto& row=d["maps"][map.c_str()];if(!row.IsObject()||!row.HasMember("fog_split")||!row["fog_split"].IsNumber()){terrainError="Distancia de agua incompatible";return false;}
-        const float split=row["fog_split"].GetFloat();if(!std::isfinite(split)||split<=0||split>100000){terrainError="Distancia de agua inválida";return false;}
-        const auto read=[this](const std::string& n,std::vector<std::uint8_t>& out,std::string& error){return AssetBytes("world-water/"+n,out,error,1024*1024);};
-        if(!waterView.Begin(read,terrainError)||!waterView.Sync(terrainScene,WaterReader(),terrainError))return false;
-        waterSha=digest;waterMap=map;waterFogSplit=split;return true;
+    WaterView::CellReader WaterReader(){return WaterReader(activity?activity->assetManager:nullptr);}
+    struct PreparedWater {
+        WaterView::Frames frames;
+        std::map<m2::world::TerrainScene::CellKey,m2::world::WaterCell> cells;
+        std::string digest;
+        float fogSplit=0;
+        unsigned uploadedFrames=0;
+        bool started=false;
+    };
+    static bool ReadWater(AAssetManager* manager,const m2::world::TerrainScene& scene,PreparedWater& prepared,
+                          std::string& failure,const std::atomic_bool* cancelled=nullptr){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"world-water/manifest.json",bytes,failure,2*1024*1024,cancelled))return false;
+        prepared.digest=Hash(bytes.data(),bytes.size());
+        rapidjson::Document catalog;
+        catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        const auto& map=scene.Center().mapName;
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string_view(catalog["format"].GetString())!="m2water-v1"||
+           !catalog.HasMember("maps")||!catalog["maps"].IsObject()||!catalog["maps"].HasMember(map.c_str())){
+            failure="Catálogo de agua incompatible";
+            return false;
+        }
+        const auto& row=catalog["maps"][map.c_str()];
+        if(!row.IsObject()||!row.HasMember("fog_split")||!row["fog_split"].IsNumber()){
+            failure="Distancia de agua incompatible";
+            return false;
+        }
+        prepared.fogSplit=row["fog_split"].GetFloat();
+        if(!std::isfinite(prepared.fogSplit)||prepared.fogSplit<=0||prepared.fogSplit>100000){
+            failure="Distancia de agua inválida";
+            return false;
+        }
+        constexpr auto size=WaterView::FrameSize;
+        for(unsigned i=0;i<prepared.frames.size();++i){
+            char name[48];std::snprintf(name,sizeof(name),"world-water/frames/%02u.dds",i+1);
+            auto& frame=prepared.frames[i];
+            if(!ReadAssetBytes(manager,name,bytes,failure,1024*1024,cancelled)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),frame,failure,WaterView::FrameBytes,cancelled))return false;
+            if(frame.width!=size||frame.height!=size){
+                failure="Fotograma original de agua incompatible";
+                return false;
+            }
+        }
+        const auto read=WaterReader(manager,cancelled);
+        std::size_t bytesUsed=WaterView::TextureBytes;
+        for(const auto& [key,cell]:scene.Cells()){
+            auto& mesh=prepared.cells[key];
+            if(!read(cell,mesh,failure))return false;
+            bytesUsed+=mesh.vertices.size()*sizeof(m2::world::WaterVertex);
+            if(bytesUsed>WaterView::GpuBudget){
+                failure="Ventana de agua fuera del presupuesto GPU";
+                return false;
+            }
+        }
+        return true;
+    }
+    MapInstallProgress StepWater(PreparedWater& prepared){
+        if(!prepared.started){
+            if(!waterView.Begin(terrainError))return MapInstallProgress::Failed;
+            prepared.started=true;
+            return MapInstallProgress::Pending;
+        }
+        if(prepared.uploadedFrames<WaterView::FrameCount){
+            constexpr unsigned MaxFramesPerTurn=StreamedTransferBytesPerTurn/WaterView::FrameBytes;
+            const auto count=std::min(MaxFramesPerTurn,WaterView::FrameCount-prepared.uploadedFrames);
+            if(!waterView.UploadFrames(prepared.frames,count,terrainError))return MapInstallProgress::Failed;
+            prepared.uploadedFrames+=count;
+            return MapInstallProgress::Pending;
+        }
+        if(!prepared.cells.empty()){
+            const auto next=prepared.cells.begin();
+            if(!waterView.AddInitialCell(next->first,std::move(next->second),terrainError))return MapInstallProgress::Failed;
+            prepared.cells.erase(next);
+            return MapInstallProgress::Pending;
+        }
+        if(!waterView.PublishInitial(terrainScene,terrainError))return MapInstallProgress::Failed;
+        waterSha=std::move(prepared.digest);
+        waterMap=terrainScene.Center().mapName;
+        waterFogSplit=prepared.fogSplit;
+        return MapInstallProgress::Complete;
+    }
+    bool PrepareWater(){
+        PreparedWater prepared;
+        if(!ReadWater(activity?activity->assetManager:nullptr,terrainScene,prepared,terrainError))return false;
+        MapInstallProgress progress;
+        do{progress=StepWater(prepared);}while(progress==MapInstallProgress::Pending);
+        return progress==MapInstallProgress::Complete;
     }
     std::string WaterReport()const {
         std::ostringstream out;const auto& s=waterView.Stats();

@@ -621,6 +621,7 @@ struct GameResources::Impl {
                 (terrainScene.Ready()?terrainScene.Cells().size():terrainEntryUpload->prepared.scene.Cells().size()):0)
             <<",\"terrain_entry_stage\":"<<Quote(TerrainEntryStageName())
             <<",\"terrain_entry_tree_models_total\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.trees.meshes.size():0)
+            <<",\"terrain_entry_water_frames_uploaded\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.water.uploadedFrames:0)
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
@@ -1924,7 +1925,7 @@ struct GameResources::Impl {
         std::size_t uploaded=0;
         bool started=false;
     };
-    enum class MapMeshProgress { Pending, Complete, Failed };
+    enum class MapInstallProgress { Pending, Complete, Failed };
     static bool ReadBuildings(AAssetManager* manager,const std::string& map,PreparedBuildings& result,
                               std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
@@ -1991,28 +1992,28 @@ struct GameResources::Impl {
             m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
             result.collision.Build(result.objects,attributes,failure,cancelled);
     }
-    MapMeshProgress StepBuildings(PreparedBuildings& prepared){
+    MapInstallProgress StepBuildings(PreparedBuildings& prepared){
         if(!prepared.started){
-            if(!objectView.Begin(terrainError))return MapMeshProgress::Failed;
+            if(!objectView.Begin(terrainError))return MapInstallProgress::Failed;
             if(!objectView.SetLighting(backgroundLight)){
                 terrainError="Luz Background original inválida";
-                return MapMeshProgress::Failed;
+                return MapInstallProgress::Failed;
             }
             prepared.started=true;
-            return MapMeshProgress::Pending;
+            return MapInstallProgress::Pending;
         }
         if(prepared.uploaded==prepared.meshes.size()){
-            if(!objectView.SetObjects(prepared.objects,terrainError))return MapMeshProgress::Failed;
+            if(!objectView.SetObjects(prepared.objects,terrainError))return MapInstallProgress::Failed;
             worldCollision=std::move(prepared.collision);
             objectsSha=std::move(prepared.manifestSha);
             collisionSha=std::move(prepared.collisionSha);
             objectsMap=terrainScene.Center().mapName;
-            return MapMeshProgress::Complete;
+            return MapInstallProgress::Complete;
         }
         return UploadMapMeshes(objectView,prepared);
     }
     template<class View,class Prepared>
-    MapMeshProgress UploadMapMeshes(View& view,Prepared& prepared){
+    MapInstallProgress UploadMapMeshes(View& view,Prepared& prepared){
         constexpr unsigned MaxMeshesPerFrame=4;
         std::size_t bytes=0;
         for(unsigned count=0;count<MaxMeshesPerFrame&&prepared.uploaded<prepared.meshes.size();++count){
@@ -2020,19 +2021,19 @@ struct GameResources::Impl {
             const auto next=mesh.uploadBytes;
             // A complete mesh and its textures are one unit on this path.
             if(count&&(bytes>=StreamedTransferBytesPerTurn||next>StreamedTransferBytesPerTurn-bytes))break;
-            if(!view.AddPreparedMesh(mesh,prepared.images,terrainError))return MapMeshProgress::Failed;
+            if(!view.AddPreparedMesh(mesh,prepared.images,terrainError))return MapInstallProgress::Failed;
             mesh={};
             ++prepared.uploaded;
             bytes+=next;
         }
-        return MapMeshProgress::Pending;
+        return MapInstallProgress::Pending;
     }
     bool PrepareObjects(){
         PreparedBuildings prepared;
         if(!ReadBuildings(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,prepared,terrainError))return false;
-        MapMeshProgress status;
-        do{status=StepBuildings(prepared);}while(status==MapMeshProgress::Pending);
-        return status==MapMeshProgress::Complete;
+        MapInstallProgress status;
+        do{status=StepBuildings(prepared);}while(status==MapInstallProgress::Pending);
+        return status==MapInstallProgress::Complete;
     }
     struct PreparedTrees {
         std::vector<TreeView::PreparedMesh> meshes;
@@ -2086,25 +2087,25 @@ struct GameResources::Impl {
             m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
             result.collision.Build(result.objects,attributes,failure,cancelled);
     }
-    MapMeshProgress StepTrees(PreparedTrees& prepared){
+    MapInstallProgress StepTrees(PreparedTrees& prepared){
         if(!prepared.started){
-            if(!treeView.Begin(terrainError))return MapMeshProgress::Failed;
+            if(!treeView.Begin(terrainError))return MapInstallProgress::Failed;
             prepared.started=true;
-            return MapMeshProgress::Pending;
+            return MapInstallProgress::Pending;
         }
         if(prepared.uploaded<prepared.meshes.size())return UploadMapMeshes(treeView,prepared);
-        if(!treeView.SetObjects(prepared.objects,terrainError))return MapMeshProgress::Failed;
+        if(!treeView.SetObjects(prepared.objects,terrainError))return MapInstallProgress::Failed;
         treeCollision=std::move(prepared.collision);
         treesSha=std::move(prepared.manifestSha);
         treesMap=terrainScene.Center().mapName;
-        return MapMeshProgress::Complete;
+        return MapInstallProgress::Complete;
     }
     bool PrepareTrees(){
         PreparedTrees prepared;
         if(!ReadTrees(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,prepared,terrainError))return false;
-        MapMeshProgress progress;
-        do{progress=StepTrees(prepared);}while(progress==MapMeshProgress::Pending);
-        return progress==MapMeshProgress::Complete;
+        MapInstallProgress progress;
+        do{progress=StepTrees(prepared);}while(progress==MapInstallProgress::Pending);
+        return progress==MapInstallProgress::Complete;
     }
 #include "ActorCombatDiagnostics.inc"
 #include "WaterResources.inc"
@@ -2135,6 +2136,7 @@ struct GameResources::Impl {
         TerrainEnvironment environment;
         PreparedBuildings buildings;
         PreparedTrees trees;
+        PreparedWater water;
         std::map<std::string,std::string> resources;
         std::string failure;
         std::uint64_t cpuUs=0;
@@ -2193,6 +2195,7 @@ struct GameResources::Impl {
             ReadTerrainEnvironment(manager,result.scene.Center().mapName,result.environment,result.failure,&cancelled)&&
             ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
             ReadTrees(manager,result.scene.Center().mapName,result.trees,result.failure,&cancelled)&&
+            ReadWater(manager,result.scene,result.water,result.failure,&cancelled)&&
             !cancelled.load(std::memory_order_relaxed);
         result.cpuUs=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count();
@@ -2209,7 +2212,6 @@ struct GameResources::Impl {
             case TerrainEntryStage::TerrainShadows: return PrepareTerrainShadows();
             case TerrainEntryStage::ActorShadows: return PrepareActorShadows();
             case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
-            case TerrainEntryStage::Water: return PrepareWater();
             case TerrainEntryStage::Actors: return LoadActors();
             default: return false;
         }
@@ -2240,19 +2242,20 @@ struct GameResources::Impl {
         try{
             auto& upload=*terrainEntryUpload;
             const auto started=std::chrono::steady_clock::now();
-            auto progress=MapMeshProgress::Complete;
+            auto progress=MapInstallProgress::Complete;
             if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
             else if(upload.stage==TerrainEntryStage::Trees)progress=StepTrees(upload.prepared.trees);
-            else if(!InstallTerrainEntryStage(upload))progress=MapMeshProgress::Failed;
+            else if(upload.stage==TerrainEntryStage::Water)progress=StepWater(upload.prepared.water);
+            else if(!InstallTerrainEntryStage(upload))progress=MapInstallProgress::Failed;
             const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-started).count());
             terrainEntryPublishUs+=elapsed;
             terrainEntryInstallPeakUs=std::max(terrainEntryInstallPeakUs,elapsed);
-            if(progress==MapMeshProgress::Failed){
+            if(progress==MapInstallProgress::Failed){
                 FailTerrainEntry();
                 return;
             }
-            if(progress==MapMeshProgress::Pending)return;
+            if(progress==MapInstallProgress::Pending)return;
             if(upload.stage!=TerrainEntryStage::Actors){
                 upload.stage=static_cast<TerrainEntryStage>(static_cast<unsigned>(upload.stage)+1);
                 return;

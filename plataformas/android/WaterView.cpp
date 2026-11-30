@@ -6,7 +6,6 @@
 #include <EGL/egl.h>
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <stdexcept>
 namespace {
@@ -20,14 +19,44 @@ struct WaterView::Impl {
     struct Mesh {GLuint vao=0,buffer=0;unsigned vertices=0;std::vector<m2::world::WaterPatch> patches;};
     GLuint program=0,texture=0;GLint camera=-1,surface=-1,frame=-1,height=-1,textured=-1;m2foggl::Uniforms fog;
     std::map<Key,Mesh> meshes;std::string map;WaterViewStats stats;
+    EGLContext context=EGL_NO_CONTEXT;
+    EGLDisplay display=EGL_NO_DISPLAY;
+    unsigned uploadedFrames=0;
+    bool OwnsContext()const{
+        return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
+    }
+    void UploadMesh(m2::world::WaterCell&& data,Mesh& mesh){
+        mesh.vertices=unsigned(data.vertices.size());
+        mesh.patches=std::move(data.patches);
+        if(!mesh.vertices)return;
+        glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);
+        glGenBuffers(1,&mesh.buffer);glBindBuffer(GL_ARRAY_BUFFER,mesh.buffer);
+        glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(m2::world::WaterVertex),data.vertices.data(),GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);
+        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(m2::world::WaterVertex),nullptr);
+        glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(m2::world::WaterVertex),reinterpret_cast<void*>(12));
+        Need(glGetError()==GL_NO_ERROR&&mesh.vao&&mesh.buffer,"Falló la geometría de agua");
+    }
+    void Publish(const m2::world::TerrainScene& scene){
+        stats.cells=unsigned(meshes.size());
+        stats.vertices=stats.patches=0;
+        for(const auto& entry:meshes){
+            stats.vertices+=entry.second.vertices;
+            stats.patches+=unsigned(entry.second.patches.size());
+        }
+        stats.geometryBytes=std::size_t(stats.vertices)*sizeof(m2::world::WaterVertex);
+        stats.revision=scene.Revision();
+        map=scene.Center().mapName;
+    }
     void Release(Mesh& m){glDeleteVertexArrays(1,&m.vao);glDeleteBuffers(1,&m.buffer);m.vao=m.buffer=0;}
 };
 WaterView::WaterView():impl_(new Impl){}WaterView::~WaterView(){Destroy();}
-bool WaterView::Ready()const{return impl_->program&&!impl_->meshes.empty();}
+bool WaterView::Ready()const{return impl_->program&&!impl_->map.empty()&&!impl_->meshes.empty();}
 const WaterViewStats& WaterView::Stats()const{return impl_->stats;}
-void WaterView::Destroy(){auto& a=*impl_;if(eglGetCurrentContext()!=EGL_NO_CONTEXT){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);glDeleteProgram(a.program);}a=Impl{};}
-bool WaterView::Begin(const CharacterView::TextureReader& read,std::string& error){
+void WaterView::Destroy(){auto& a=*impl_;if(a.OwnsContext()){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);glDeleteProgram(a.program);}a=Impl{};}
+bool WaterView::Begin(std::string& error){
     Destroy();error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto para el agua";return false;}State state;auto& a=*impl_;
+    a.context=eglGetCurrentContext();a.display=eglGetCurrentDisplay();
     const std::string vertex=std::string(R"(#version 300 es
 precision highp float;layout(location=0) in vec3 position;layout(location=1) in vec4 diffuse;
 uniform mat4 camera;uniform float waterHeight;out vec2 uv;out vec4 color;
@@ -45,19 +74,75 @@ void main(){vec3 rgb=textured?texture(surface,vec3(uv,frame)).rgb:color.rgb;outp
     if(!ok){error="No se enlazó el agua";Destroy();return false;}
     a.camera=glGetUniformLocation(a.program,"camera");a.surface=glGetUniformLocation(a.program,"surface");a.frame=glGetUniformLocation(a.program,"frame");a.height=glGetUniformLocation(a.program,"waterHeight");a.textured=glGetUniformLocation(a.program,"textured");a.fog.Find(a.program);
     try{
-        GLint layers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);Need(layers>=30,"No hay capas de textura suficientes para el agua");
-        glGenTextures(1,&a.texture);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glTexStorage3D(GL_TEXTURE_2D_ARRAY,9,GL_RGBA8,256,256,30);
-        for(unsigned i=0;i<30;++i){char name[32];std::snprintf(name,sizeof(name),"frames/%02u.dds",i+1);std::vector<std::uint8_t> bytes;m2::assets::DecodedTexture image;
-            if(!read||!read(name,bytes,error)||!m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,256*256*4))throw std::runtime_error(error);
-            Need(image.width==256&&image.height==256,"Fotograma original de agua incompatible");glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,i,256,256,1,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
-        }
-        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
-        a.stats.anisotropy=Anisotropy();if(a.stats.anisotropy>1)glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,a.stats.anisotropy);a.stats.textureBytes=10485720;
-        Need(glGetError()==GL_NO_ERROR,"Falló la carga de texturas del agua");return true;
+        GLint layers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);Need(layers>=int(FrameCount),"No hay capas de textura suficientes para el agua");
+        glGenTextures(1,&a.texture);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
+        glTexStorage3D(GL_TEXTURE_2D_ARRAY,9,GL_RGBA8,FrameSize,FrameSize,FrameCount);
+        Need(a.texture&&glGetError()==GL_NO_ERROR,"No se pudo reservar la textura del agua");
+        a.stats.textureBytes=TextureBytes;
+        return true;
     }catch(const std::exception& e){error=e.what();Destroy();return false;}
 }
+bool WaterView::UploadFrames(Frames& frames,unsigned count,std::string& error){
+    auto& a=*impl_;
+    error.clear();
+    if(!a.OwnsContext()||!a.texture||!count||count>FrameCount-a.uploadedFrames){
+        error="Lote de fotogramas de agua incompatible";
+        return false;
+    }
+    State state;
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    const auto end=a.uploadedFrames+count;
+    for(;a.uploadedFrames<end;++a.uploadedFrames){
+        auto& image=frames[a.uploadedFrames];
+        if(image.width!=FrameSize||image.height!=FrameSize||image.rgba.size()!=FrameBytes){
+            error="Fotograma original de agua incompatible";
+            return false;
+        }
+        glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,a.uploadedFrames,FrameSize,FrameSize,1,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
+        if(glGetError()!=GL_NO_ERROR){error="Falló la subida de una capa del agua";return false;}
+        image={};
+    }
+    if(a.uploadedFrames==FrameCount){
+        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
+        a.stats.anisotropy=Anisotropy();
+        if(a.stats.anisotropy>1)glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,a.stats.anisotropy);
+        if(glGetError()!=GL_NO_ERROR){error="Falló la configuración de las texturas del agua";return false;}
+    }
+    return true;
+}
+bool WaterView::AddInitialCell(Key key,m2::world::WaterCell&& data,std::string& error){
+    auto& a=*impl_;
+    error.clear();
+    try{
+        Need(a.OwnsContext()&&a.program&&a.uploadedFrames==FrameCount&&a.map.empty()&&
+             a.meshes.size()<m2::world::TerrainScene::MaxCells&&!a.meshes.count(key),"Celda de agua incompatible");
+        const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
+        Need(a.stats.geometryBytes+a.stats.textureBytes+bytes<=GpuBudget,"Agua fuera del presupuesto GPU");
+        State state;
+        a.UploadMesh(std::move(data),a.meshes[key]);
+        a.stats.geometryBytes+=bytes;
+        ++a.stats.uploads;
+        return true;
+    }catch(const std::exception& cause){error=cause.what();Destroy();return false;}
+}
+bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string& error){
+    auto& a=*impl_;
+    if(!a.OwnsContext()||!scene.Ready()||!a.map.empty()||a.meshes.size()!=scene.Cells().size()||
+       !std::all_of(a.meshes.begin(),a.meshes.end(),[&](const auto& entry){return scene.Cells().count(entry.first)!=0;})){
+        error="Ventana inicial de agua incompleta";
+        return false;
+    }
+    a.Publish(scene);
+    return true;
+}
 bool WaterView::Sync(const m2::world::TerrainScene& scene,const CellReader& read,std::string& error){
-    auto& a=*impl_;error.clear();if(!a.program||!scene.Ready()||(!a.map.empty()&&a.map!=scene.Center().mapName)){error="Escena de agua incompatible";return false;}
+    auto& a=*impl_;error.clear();if(!a.OwnsContext()||!Ready()||!scene.Ready()||a.map!=scene.Center().mapName){error="Escena de agua incompatible";return false;}
     if(a.stats.revision==scene.Revision()&&!a.meshes.empty())return true;State state;std::map<Key,Impl::Mesh> staged;
     try{
         std::size_t wanted=0,staging=0;for(const auto& [key,cell]:scene.Cells()){
@@ -65,22 +150,16 @@ bool WaterView::Sync(const m2::world::TerrainScene& scene,const CellReader& read
             m2::world::WaterCell data;if(!read||!read(cell,data,error))throw std::runtime_error(error);
             const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);wanted+=bytes;staging+=bytes;
             Need(wanted+a.stats.textureBytes<=GpuBudget&&a.stats.geometryBytes+staging+a.stats.textureBytes<=StagingBudget,"Agua fuera del presupuesto GPU");
-            auto& mesh=staged[key];mesh.vertices=unsigned(data.vertices.size());mesh.patches=std::move(data.patches);
-            if(!mesh.vertices)continue;
-            for(auto& v:data.vertices){const auto c=v.color;v.color=((c>>16)&255)|(c&0xff00)|((c&255)<<16)|(c&0xff000000);}
-            glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);glGenBuffers(1,&mesh.buffer);glBindBuffer(GL_ARRAY_BUFFER,mesh.buffer);glBufferData(GL_ARRAY_BUFFER,bytes,data.vertices.data(),GL_STATIC_DRAW);
-            glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(m2::world::WaterVertex),nullptr);glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(m2::world::WaterVertex),reinterpret_cast<void*>(12));
-            Need(glGetError()==GL_NO_ERROR,"Falló la geometría de agua");
+            a.UploadMesh(std::move(data),staged[key]);
         }
         Need(wanted+a.stats.textureBytes<=GpuBudget,"Ventana de agua fuera del presupuesto GPU");
         for(auto it=a.meshes.begin();it!=a.meshes.end();)if(!scene.Cells().count(it->first)){a.Release(it->second);it=a.meshes.erase(it);++a.stats.evictions;}else ++it;
-        a.stats.uploads+=staged.size();a.meshes.merge(staged);a.stats.cells=unsigned(a.meshes.size());a.stats.geometryBytes=wanted;a.stats.vertices=a.stats.patches=0;
-        for(const auto& [key,m]:a.meshes){a.stats.vertices+=m.vertices;a.stats.patches+=unsigned(m.patches.size());}
-        a.stats.revision=scene.Revision();a.map=scene.Center().mapName;return true;
+        a.stats.uploads+=staged.size();a.meshes.merge(staged);
+        a.Publish(scene);return true;
     }catch(const std::exception& e){for(auto& [key,m]:staged)a.Release(m);error=e.what();return false;}
 }
 bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment& fog,float split,m2::world::WaterPose pose){
-    auto& a=*impl_;a.stats.visible=a.stats.culled=0;if(!Ready()||width<=0||height<=0||!m2::world::ValidFog(fog)||!std::isfinite(split)||split<=0||pose.frame>=30||!std::isfinite(pose.height)||pose.height< -15||pose.height>0)return false;
+    auto& a=*impl_;a.stats.visible=a.stats.culled=0;if(!Ready()||width<=0||height<=0||!m2::world::ValidFog(fog)||!std::isfinite(split)||split<=0||pose.frame>=FrameCount||!std::isfinite(pose.height)||pose.height< -15||pose.height>0)return false;
     for(float f:matrix)if(!std::isfinite(f))return false;for(float f:eye)if(!std::isfinite(f))return false;
     struct Draw {const Impl::Mesh* mesh;const m2::world::WaterPatch* patch;float distance;};std::vector<Draw> draws;
     for(const auto& [key,m]:a.meshes)for(const auto& p:m.patches){m2::world::ActorPickCandidate b;b.id=1;b.minimum=p.minimum;b.maximum=p.maximum;

@@ -1,3 +1,7 @@
+# Hito 188 · Carga de agua en Android
+
+La versión **1.0.148** prepara en segundo plano las texturas animadas y la geometría de agua. Sube las imágenes y las celdas en turnos separados antes de activar el agua del mapa. [Alcance y estado del hito](HITO-188.md).
+
 # Hito 187 · Carga de árboles y colisiones en Android
 
 La versión **1.0.147** prepara en segundo plano los árboles del mapa y sus colisiones. Comparte con los edificios la subida de modelos por lotes. [Alcance y estado del hito](HITO-187.md).

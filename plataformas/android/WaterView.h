@@ -1,5 +1,4 @@
 #pragma once
-#include "CharacterView.h"
 #include <m2/world/WaterGeometry.h>
 #include <m2/world/TerrainScene.h>
 #include <m2/world/FogEnvironment.h>
@@ -12,10 +11,18 @@ struct WaterViewStats {
 };
 class WaterView {
 public:
+    static constexpr unsigned FrameCount=30,FrameSize=256;
+    static constexpr std::size_t FrameBytes=FrameSize*FrameSize*4u;
+    static constexpr std::size_t TextureBytes=FrameCount*(4u*(FrameBytes-1u)/3u);
+    using Frames=std::array<m2::assets::DecodedTexture,FrameCount>;
+    // Supplies geometry with vertex colors already in GPU byte order.
     using CellReader=std::function<bool(const m2::world::TerrainData&,m2::world::WaterCell&,std::string&)>;
     static constexpr std::size_t GpuBudget=32u*1024u*1024u,StagingBudget=48u*1024u*1024u;
     WaterView();~WaterView();
-    bool Begin(const CharacterView::TextureReader&,std::string&);
+    bool Begin(std::string&);
+    bool UploadFrames(Frames&,unsigned count,std::string&);
+    bool AddInitialCell(m2::world::TerrainScene::CellKey,m2::world::WaterCell&&,std::string&);
+    bool PublishInitial(const m2::world::TerrainScene&,std::string&);
     bool Sync(const m2::world::TerrainScene&,const CellReader&,std::string&);
     bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose);
     bool Ready()const;void Destroy();const WaterViewStats& Stats()const;
