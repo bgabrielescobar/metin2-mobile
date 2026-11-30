@@ -43,7 +43,18 @@ public:
         PreparedModel()=default;
         PreparedModel(PreparedModel&&)=default;
         PreparedModel& operator=(PreparedModel&&)=default;
+        std::size_t PoseBytes()const{return animations.PoseBytes();}
     };
+    class PendingUpload {
+        friend class ActorView;
+        std::string key;
+        PreparedModel model;
+        std::unique_ptr<CharacterView> view;
+        std::size_t poseBytes=0,clip=0,offset=0;
+    public:
+        const std::string& Key()const{return key;}
+    };
+    enum class UploadProgress { Pending, Complete, Failed };
     explicit ActorView(std::size_t gpuBudget=DefaultGpuBudget);
     ~ActorView();
     ActorView(const ActorView&)=delete;
@@ -61,6 +72,9 @@ public:
     bool AddPreparedModel(const std::string& key,PreparedModel,std::string& error,
                           const std::set<std::string>& keep,bool* retryable,const std::vector<bool>& cutouts={});
     std::uint64_t AvailableModelBytes(const std::set<std::string>& keep)const;
+    std::unique_ptr<PendingUpload> BeginPreparedUpload(const std::string& key,PreparedModel&&,
+        const std::set<std::string>& keep,std::string& error,bool* retryable);
+    UploadProgress StepPreparedUpload(PendingUpload&,std::size_t maxBytes,std::string& error);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     std::optional<CharacterView::PreparedPose> PrepareAnimation(const std::string& key,const std::string& clip,
@@ -87,6 +101,9 @@ private:
     bool CanAddModel(const std::string& key,std::string& error,const std::set<std::string>* keep,bool* retryable)const;
     bool UploadModel(const std::string& key,const Clips&,PreparedModel&,std::string& error,
                      const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable);
+    std::unique_ptr<CharacterView> UploadModelResources(const Clips&,PreparedModel&,std::string& error,
+        const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferPoses);
+    void PublishModel(const std::string& key,std::unique_ptr<CharacterView>,PreparedModel&,std::size_t poses);
     bool MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels);
     struct Impl;
     std::unique_ptr<Impl> impl_;

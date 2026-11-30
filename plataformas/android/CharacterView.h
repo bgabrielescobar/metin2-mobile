@@ -132,7 +132,9 @@ private:
     bool LoadDecoded(const m2::model::ModelData&,const DecodedTextureReader&,std::string& error,
                      const std::vector<bool>& alphaCutouts,
                      m2::model::AnimationSet animations=m2::model::AnimationSet{},const ClipModels& clips={},
-                     std::shared_ptr<const Program>* sharedProgram=nullptr);
+                     std::shared_ptr<const Program>* sharedProgram=nullptr,bool deferPoses=false);
+    bool UploadPoseChunk(const std::string& clip,const m2::model::ModelData&,std::size_t offset,std::size_t bytes,
+                         std::string& error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

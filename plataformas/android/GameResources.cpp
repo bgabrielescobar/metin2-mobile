@@ -257,6 +257,9 @@ struct GameResources::Impl {
     std::optional<ActorDecodeJob> actorDecodeJob;
     std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
     std::uint64_t actorDecodePreemptions=0;
+    static constexpr std::size_t ActorPoseBytesPerFrame=2u*1024u*1024u;
+    std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
+    std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
     enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
@@ -617,6 +620,9 @@ struct GameResources::Impl {
             <<",\"actor_upload_attempts\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].attempts
             <<",\"actor_upload_total_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].totalUs
             <<",\"actor_upload_peak_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].peakUs
+            <<",\"actor_upload_pending\":"<<(pendingActorUpload?"true":"false")
+            <<",\"actor_upload_sliced_models\":"<<actorUploadSlicedModels
+            <<",\"actor_upload_discarded\":"<<actorUploadDiscarded
             <<ModelUploadReport()
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
@@ -891,6 +897,8 @@ struct GameResources::Impl {
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
         ReapCancelledActorDecode();
         actorDecodeJobs=actorDecodeDiscarded=actorDecodeTotalUs=actorDecodePreemptions=0;
+        pendingActorUpload.reset();
+        actorUploadSlicedModels=actorUploadDiscarded=0;
         modelUploadStats={};
         modelUploadUsed=false;
         nextModelUpload=0;
@@ -1333,8 +1341,18 @@ struct GameResources::Impl {
         job.cancelled->store(true,std::memory_order_relaxed);
         ++actorDecodePreemptions;
     }
+    void FailActorLoad(const std::string& key,const std::string& failure,bool retryable,
+                       std::chrono::steady_clock::time_point now){
+        actorError=key+": "+(failure.empty()?"No se pudo cargar el modelo.":failure);
+        if(retryable)actorModelRetries[key]=now+std::chrono::seconds(2);
+        else{
+            unavailableActorModels.insert(key);
+            actorModelRetries.erase(key);
+        }
+    }
     void UpdateActorResidency(){
         if(!streamActorModels||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(pendingActorUpload&&DeferModelUpload(ModelUpload::Actor))return;
         const auto now=std::chrono::steady_clock::now();
         if(actorDecodeJob){
             if(actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready){
@@ -1348,6 +1366,7 @@ struct GameResources::Impl {
         std::map<std::string_view,std::size_t> requestIndices;
         const auto local=ActorPosition();
         const auto selectedVid=game.Target().requestedVid;
+        const std::string* selectedModel=nullptr;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
             const auto vid=actor.vid;
@@ -1369,12 +1388,31 @@ struct GameResources::Impl {
                 if(!visible&&(actor.dead||!m2::world::DynamicShadowCaster(local,{x,-y,*ground},dynamicShadow.Pass().config.radius)))
                     continue;
                 priority=distance*(actorVisibleLast.count(vid)?.9f:1.f)+(visible?0.f:5500.f);
-            }
+            }else selectedModel=&key;
             const auto [entry,inserted]=requestIndices.try_emplace(std::string_view(key),requests.size());
             if(inserted)requests.push_back({key,priority,asset.gpuBytes});
             else requests[entry->second].priority=std::min(requests[entry->second].priority,priority);
         }
         const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget,ActorView::MaxResidentModels);
+        if(pendingActorUpload){
+            const auto& key=pendingActorUpload->Key();
+            const bool selectedFirst=selectedModel&&!plan.empty()&&plan.front()==*selectedModel&&
+                                     key!=*selectedModel&&!actorView.HasModel(*selectedModel);
+            if(selectedFirst||std::find(plan.begin(),plan.end(),key)==plan.end()){
+                ++actorUploadDiscarded;
+                pendingActorUpload.reset();
+                return;
+            }
+            const auto started=BeginModelUpload(ModelUpload::Actor);
+            std::string failure;
+            const auto progress=actorView.StepPreparedUpload(*pendingActorUpload,ActorPoseBytesPerFrame,failure);
+            FinishModelUpload(ModelUpload::Actor,started);
+            if(progress==ActorView::UploadProgress::Pending)return;
+            if(progress==ActorView::UploadProgress::Failed)FailActorLoad(key,failure,false,now);
+            else actorModelRetries.erase(key);
+            pendingActorUpload.reset();
+            return;
+        }
         if(actorDecodeJob){
             auto job=std::move(*actorDecodeJob);
             actorDecodeJob.reset();
@@ -1388,20 +1426,20 @@ struct GameResources::Impl {
                 const std::set<std::string> keep(plan.begin(),plan.end());
                 for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
+                if(decoded.ready&&decoded.model.PoseBytes()>ActorPoseBytesPerFrame){
+                    const auto started=BeginModelUpload(ModelUpload::Actor);
+                    pendingActorUpload=actorView.BeginPreparedUpload(job.key,std::move(decoded.model),keep,decoded.failure,&retryable);
+                    FinishModelUpload(ModelUpload::Actor,started);
+                    if(pendingActorUpload)++actorUploadSlicedModels;
+                    else FailActorLoad(job.key,decoded.failure,retryable,now);
+                    return;
+                }
                 const bool uploaded=decoded.ready&&UploadStreamedModel(ModelUpload::Actor,actorView,job.key,
                     std::move(decoded.model),decoded.failure,keep,&retryable);
-                if(!uploaded){
-                    actorError=job.key+": "+(decoded.failure.empty()?"No se pudo cargar el modelo.":decoded.failure);
-                    if(retryable){
-                        actorModelRetries[job.key]=now+std::chrono::seconds(2);
-                        return;
-                    }
-                    unavailableActorModels.insert(job.key);
-                }
-                actorModelRetries.erase(job.key);
+                if(!uploaded)FailActorLoad(job.key,decoded.failure,retryable,now);
+                else actorModelRetries.erase(job.key);
             }catch(const std::exception& cause){
-                actorError=job.key+": "+cause.what();
-                actorModelRetries[job.key]=now+std::chrono::seconds(2);
+                FailActorLoad(job.key,cause.what(),true,now);
             }
             return;
         }
@@ -2585,20 +2623,25 @@ struct GameResources::Impl {
         ++modelUploadStats[static_cast<std::size_t>(kind)].deferred;
         return true;
     }
-    bool UploadStreamedModel(ModelUpload kind,ActorView& view,const std::string& key,ActorView::PreparedModel&& model,
-                             std::string& error,const std::set<std::string>& keep,bool* retryable,
-                             const std::vector<bool>& cutouts={}){
-        const auto index=static_cast<std::size_t>(kind);
+    std::chrono::steady_clock::time_point BeginModelUpload(ModelUpload kind){
         modelUploadUsed=true;
-        nextModelUpload=(index+1)%ModelUploadCount;
-        const auto started=std::chrono::steady_clock::now();
-        const bool uploaded=view.AddPreparedModel(key,std::move(model),error,keep,retryable,cutouts);
+        nextModelUpload=(static_cast<std::size_t>(kind)+1)%ModelUploadCount;
+        return std::chrono::steady_clock::now();
+    }
+    void FinishModelUpload(ModelUpload kind,std::chrono::steady_clock::time_point started){
         const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count());
-        auto& stats=modelUploadStats[index];
+        auto& stats=modelUploadStats[static_cast<std::size_t>(kind)];
         ++stats.attempts;
         stats.totalUs+=elapsed;
         stats.peakUs=std::max(stats.peakUs,elapsed);
+    }
+    bool UploadStreamedModel(ModelUpload kind,ActorView& view,const std::string& key,ActorView::PreparedModel&& model,
+                             std::string& error,const std::set<std::string>& keep,bool* retryable,
+                             const std::vector<bool>& cutouts={}){
+        const auto started=BeginModelUpload(kind);
+        const bool uploaded=view.AddPreparedModel(key,std::move(model),error,keep,retryable,cutouts);
+        FinishModelUpload(kind,started);
         return uploaded;
     }
     void UpdateStreamedModels(const std::vector<GroundCandidate>& ground){

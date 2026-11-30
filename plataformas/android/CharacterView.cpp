@@ -308,7 +308,7 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
 bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
                                 std::string& error,const std::vector<bool>& alphaCutouts,
                                 m2::model::AnimationSet animations,const ClipModels& clips,
-                                std::shared_ptr<const Program>* sharedProgram){
+                                std::shared_ptr<const Program>* sharedProgram,bool deferPoses){
     auto& a=*impl_;a.Destroy();error.clear();
     if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
@@ -335,9 +335,11 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
         a.Destroy();
         return false;
     }
-    if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
-    for(const auto& [name,clip]:clips){
-        if(name!="idle"&&!a.UploadPoseBuffer(name,clip,error)){a.Destroy();return false;}
+    if(!deferPoses){
+        if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
+        for(const auto& [name,clip]:clips){
+            if(name!="idle"&&!a.UploadPoseBuffer(name,clip,error)){a.Destroy();return false;}
+        }
     }
     std::map<std::string,GLuint> cache;
     constexpr std::size_t TextureBudget=64u*1024u*1024u;
@@ -389,6 +391,37 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
     a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
     a.UpdateStats();return true;
+}
+bool CharacterView::UploadPoseChunk(const std::string& name,const m2::model::ModelData& data,std::size_t offset,
+                                    std::size_t bytes,std::string& error){
+    auto& a=*impl_;
+    const auto total=data.poses.size()*sizeof(m2::model::PoseVertex);
+    if(!a.program||!a.program->MatchesContext()||!bytes||offset>total||bytes>total-offset){
+        error="Bloque de poses del actor inválido.";
+        return false;
+    }
+    ArrayBufferBinding binding;
+    auto entry=a.poseBuffers.find(name);
+    if(offset==0){
+        const auto [created,inserted]=a.poseBuffers.emplace(name,0);
+        if(!inserted){error="El clip ya tiene un buffer de poses.";return false;}
+        entry=created;
+        glGenBuffers(1,&entry->second);
+        if(entry->second){
+            glBindBuffer(GL_ARRAY_BUFFER,entry->second);
+            glBufferData(GL_ARRAY_BUFFER,total,nullptr,GL_STATIC_DRAW);
+        }
+    }else if(entry!=a.poseBuffers.end()){
+        glBindBuffer(GL_ARRAY_BUFFER,entry->second);
+    }
+    if(entry==a.poseBuffers.end()||!entry->second||glGetError()!=GL_NO_ERROR){
+        error="No se pudo reservar el buffer de poses del actor.";
+        return false;
+    }
+    const auto* source=reinterpret_cast<const unsigned char*>(data.poses.data())+offset;
+    glBufferSubData(GL_ARRAY_BUFFER,offset,bytes,source);
+    if(glGetError()!=GL_NO_ERROR){error="No se pudo subir el bloque de poses del actor.";return false;}
+    return true;
 }
 bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelData& data,std::string& error){
     auto& a=*impl_;error.clear();

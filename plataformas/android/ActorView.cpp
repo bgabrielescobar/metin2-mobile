@@ -142,9 +142,15 @@ std::uint64_t ActorView::AvailableModelBytes(const std::set<std::string>& keep)c
 }
 bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedModel& prepared,std::string& error,
                             const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable){
+    const auto poseBytes=prepared.PoseBytes();
+    auto view=UploadModelResources(clips,prepared,error,cutouts,keep,retryable,false);
+    if(!view)return false;
+    PublishModel(key,std::move(view),prepared,poseBytes);
+    return true;
+}
+std::unique_ptr<CharacterView> ActorView::UploadModelResources(const Clips& clips,PreparedModel& prepared,
+    std::string& error,const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferPoses){
     auto& a=*impl_;
-    const auto geometry=prepared.geometry,textures=prepared.textures;
-    const auto poses=prepared.animations.PoseBytes();
     const auto cached=[&images=prepared.images](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
         const auto found=images.find(name);
         if(found==images.end()){failure="Textura de actor fuera del catálogo validado.";return false;}
@@ -153,16 +159,23 @@ bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedMo
         return true;
     };
     auto candidate=std::make_unique<CharacterView>();
-    if(keep&&!MakeRoom(geometry+poses+textures,*keep)){
+    if(keep&&!MakeRoom(prepared.geometry+prepared.PoseBytes()+prepared.textures,*keep)){
         if(retryable)*retryable=true;
         error="No hay espacio gráfico para este modelo de actor.";
-        return false;
+        return {};
     }
     if(!candidate->LoadDecoded(clips[prepared.idleIndex].second,cached,error,cutouts,
-                               std::move(prepared.animations),clips,&a.program))return false;
+                               std::move(prepared.animations),clips,&a.program,deferPoses))return {};
     Need(candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
+    return candidate;
+}
+void ActorView::PublishModel(const std::string& key,std::unique_ptr<CharacterView> candidate,PreparedModel& prepared,
+                             std::size_t poses){
+    auto& a=*impl_;
+    const auto geometry=prepared.geometry,textures=prepared.textures;
+    const auto clipCount=prepared.counters.size();
     const auto& gpu=candidate->Stats();
-    Need(gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
+    Need(candidate->Ready()&&gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
          "Los datos GPU del actor no coinciden con el presupuesto validado.");
     const auto model=a.models.emplace(key,Impl::ResidentModel{std::move(candidate)});
     Need(model.second,"Modelo de actor duplicado al publicar.");
@@ -173,12 +186,47 @@ bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedMo
         throw;
     }
     ++a.stats.models;
-    a.stats.animations+=std::uint32_t(clips.size());
+    a.stats.animations+=std::uint32_t(clipCount);
     a.stats.poseBytes+=poses;
     a.stats.textureBytes+=textures;
     a.stats.geometryBytes+=geometry;
     a.stats.totalBytes+=poses+textures+geometry;
-    return true;
+}
+std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const std::string& key,PreparedModel&& prepared,
+    const std::set<std::string>& keep,std::string& error,bool* retryable){
+    try{
+        if(!CanAddModel(key,error,&keep,retryable))return {};
+        Need(!prepared.clips.empty(),"No hay datos preparados del actor.");
+        auto pending=std::make_unique<PendingUpload>();
+        pending->key=key;
+        pending->poseBytes=prepared.PoseBytes();
+        pending->model=std::move(prepared);
+        pending->view=UploadModelResources(pending->model.clips,pending->model,error,{},&keep,retryable,true);
+        if(!pending->view)return {};
+        return pending;
+    }catch(const std::exception& cause){error=cause.what();return {};}
+}
+ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,std::size_t maxBytes,std::string& error){
+    try{
+        auto& clips=pending.model.clips;
+        constexpr std::size_t MaxBlocks=8;
+        for(std::size_t blocks=0;maxBytes&&pending.clip<clips.size()&&blocks<MaxBlocks;++blocks){
+            auto& [name,data]=clips[pending.clip];
+            const auto size=data.poses.size()*sizeof(m2::model::PoseVertex);
+            const auto bytes=std::min(maxBytes,size-pending.offset);
+            if(!pending.view->UploadPoseChunk(name,data,pending.offset,bytes,error))return UploadProgress::Failed;
+            pending.offset+=bytes;
+            maxBytes-=bytes;
+            if(pending.offset==size){
+                std::vector<m2::model::PoseVertex>{}.swap(data.poses);
+                pending.offset=0;
+                ++pending.clip;
+            }
+        }
+        if(pending.clip<clips.size())return UploadProgress::Pending;
+        PublishModel(pending.key,std::move(pending.view),pending.model,pending.poseBytes);
+        return UploadProgress::Complete;
+    }catch(const std::exception& cause){error=cause.what();return UploadProgress::Failed;}
 }
 bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels){
     auto& a=*impl_;
