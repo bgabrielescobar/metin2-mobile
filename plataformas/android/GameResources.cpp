@@ -351,6 +351,7 @@ struct GameResources::Impl {
     std::uint64_t actorDecodePreemptions=0;
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
+    bool recoveringRequiredActors=false;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
     enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalBody,Neighbor,Count };
     struct ModelUploadStats {
@@ -755,6 +756,7 @@ struct GameResources::Impl {
             <<",\"actor_upload_total_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].totalUs
             <<",\"actor_upload_peak_us\":"<<modelUploadStats[static_cast<std::size_t>(ModelUpload::Actor)].peakUs
             <<",\"actor_upload_pending\":"<<(pendingActorUpload?"true":"false")
+            <<",\"actor_recovery_pending\":"<<(recoveringRequiredActors?"true":"false")
             <<",\"actor_upload_sliced_models\":"<<actorUploadSlicedModels
             <<",\"actor_upload_discarded\":"<<actorUploadDiscarded
             <<ModelUploadReport()
@@ -823,7 +825,8 @@ struct GameResources::Impl {
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void FlushPeriodicWorldReport()const{
-        const bool worldDrawn=ready&&page==4&&(terrainEntryJob||terrainEntryUpload||localBodyMode==LocalBodyMode::EnterWorld||
+        const bool worldDrawn=ready&&page==4&&(terrainEntryJob||terrainEntryUpload||recoveringRequiredActors||
+            localBodyMode==LocalBodyMode::EnterWorld||
             (entryPhase!=EntryPhase::Loading&&(characterView.Ready()||RecoveringLocalBody())));
         if(!worldPacketReportPending&&!worldDrawn)return;
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
@@ -1007,9 +1010,6 @@ struct GameResources::Impl {
         }
         return true;
     }
-    bool ReadActorClips(const ActorAsset& asset,ActorView::Clips& clips,std::string& failure){
-        return ReadActorClips(activity?activity->assetManager:nullptr,asset,clips,failure,nullptr);
-    }
     void ReapCancelledActorDecode(){
         if(actorDecodeJob&&actorDecodeJob->cancelled->load(std::memory_order_relaxed)&&
            actorDecodeJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
@@ -1041,17 +1041,6 @@ struct GameResources::Impl {
         playerView.SetLighting(characterLight);remoteGearView.SetLighting(characterLight);
         if(!actorView.SetLighting(characterLight)){actorError="Luz Character original inválida";return false;}
         ResetDarkSummonModels();
-        return true;
-    }
-    bool PrepareActors() {
-        if(!BeginActorViews())return false;
-        if(streamActorModels)return true;
-        const auto reader=ActorTextures(activity?activity->assetManager:nullptr,npcPack,monsterPack,records);
-        for(const auto& [key,asset]:actorAssets){
-            ActorView::Clips clips;
-            if(!ReadActorClips(asset,clips,actorError)||
-               !actorView.AddModel(key,clips,reader,actorError,asset.gpuBytes)){actorView.Destroy();return false;}
-        }
         return true;
     }
     static bool ReadActorCatalog(AAssetManager* manager,const std::string& mapName,
@@ -2167,7 +2156,7 @@ struct GameResources::Impl {
     void ClearActorResources(){
         ResetActorDecoding();
         actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();
-        streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();
+        streamActorModels=recoveringRequiredActors=false;unavailableActorModels.clear();actorModelRetries.clear();
         actorAssets.clear();actorRaces.clear();actorManifestSha.clear();
         targetLabels.clear();targetLabelsSha.clear();
         actorDefenseSpheres.clear();playerDefenseSpheres={};
@@ -2292,6 +2281,9 @@ struct GameResources::Impl {
             upload.actorCatalogReady=true;
             return streamActorModels?MapInstallProgress::Complete:MapInstallProgress::Pending;
         }
+        return StepRequiredActorModels();
+    }
+    MapInstallProgress StepRequiredActorModels(){
         if(pendingActorUpload){
             const auto progress=StepStreamedModel(ModelUpload::Actor,actorView,*pendingActorUpload,actorError);
             if(progress==ActorView::UploadProgress::Pending)return MapInstallProgress::Pending;
@@ -2301,7 +2293,8 @@ struct GameResources::Impl {
         }
         ReapCancelledActorDecode();
         if(actorDecodeJob){
-            if(actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+            if(actorDecodeJob->cancelled->load(std::memory_order_relaxed)||
+               actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
                 return MapInstallProgress::Pending;
             auto job=std::move(*actorDecodeJob);
             actorDecodeJob.reset();
@@ -2331,6 +2324,27 @@ struct GameResources::Impl {
         if(next==actorAssets.end())return MapInstallProgress::Complete;
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return MapInstallProgress::Pending;
         return StartActorDecode(next->first,actorError)?MapInstallProgress::Pending:MapInstallProgress::Failed;
+    }
+    void AdvanceRequiredActorRecovery(){
+        if(streamingPaused.load(std::memory_order_relaxed)||DeferModelUpload(ModelUpload::Actor))return;
+        try{
+            const auto progress=StepRequiredActorModels();
+            if(progress==MapInstallProgress::Pending)return;
+            recoveringRequiredActors=false;
+            if(progress==MapInstallProgress::Complete){
+                WorldReport();
+                return;
+            }
+        }catch(const std::exception& cause){
+            actorError=cause.what();
+            recoveringRequiredActors=false;
+        }
+        pendingActorUpload.reset();
+        if(actorError.empty())actorError="No se pudieron recuperar los habitantes del mapa.";
+        if(game.GetState()==m2::net::GameState::Loading){
+            localBodyMode=LocalBodyMode::Equipment;
+            FailTerrainEntry();
+        }else WorldReport();
     }
     void FailTerrainEntry(){
         if(terrainError.empty()&&actorError.empty()&&!groundError.empty())terrainError=groundError;
@@ -2622,6 +2636,12 @@ struct GameResources::Impl {
         SyncTargetView();
         if(lastGame!=game.GetState()) {
             lastGame=game.GetState();gameMessage=game.Message();
+            if(recoveringRequiredActors&&lastGame!=m2::net::GameState::World&&
+               lastGame!=m2::net::GameState::Loading&&lastGame!=m2::net::GameState::Entering){
+                recoveringRequiredActors=false;
+                if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
+                pendingActorUpload.reset();
+            }
             if(lastGame==m2::net::GameState::Roster) {
                 rosterSeen=true;selectedSlot=0;
                 for(std::size_t i=0;i<game.Characters().size();++i)if(game.Characters()[i].id){selectedSlot=static_cast<int>(i);break;}
@@ -3304,7 +3324,10 @@ struct GameResources::Impl {
         const auto first=nextModelUpload;
         for(std::size_t offset=0;offset<ModelUploadCount;++offset){
             switch(static_cast<ModelUpload>((first+offset)%ModelUploadCount)){
-                case ModelUpload::Actor: UpdateActorResidency(); break;
+                case ModelUpload::Actor:
+                    if(recoveringRequiredActors)AdvanceRequiredActorRecovery();
+                    else UpdateActorResidency();
+                    break;
                 case ModelUpload::Player: LoadVisiblePlayerModel(); break;
                 case ModelUpload::Equipment: LoadVisiblePlayerEquipment(); break;
                 case ModelUpload::Ground: UpdateGroundLoads(ground); break;
@@ -3463,6 +3486,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     a.JoinRemoteEquipment();
     a.JoinActorDecoding();
     a.ResetActorDecoding();
+    a.recoveringRequiredActors=false;
     a.activity=activity;a.directory=activity->internalDataPath?activity->internalDataPath:"";
     a.error.clear();a.ready=false;a.textures.clear();a.sprites.clear();a.records.clear();a.packs.clear();a.exitPressed=false;
     ++a.initializations;
@@ -3629,7 +3653,10 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
             a.localBodyMode=a.armorKey.empty()?Impl::LocalBodyMode::RecoverBase:Impl::LocalBodyMode::RecoverArmor;
             a.modelError.clear();
         }
-        if(a.page==4 && !a.actorAssets.empty() && !a.PrepareActors())throw std::runtime_error("No se pudieron recuperar los habitantes");
+        if(a.page==4&&a.terrainScene.Ready()&&!a.actorAssets.empty()){
+            if(!a.BeginActorViews())throw std::runtime_error("No se pudieron recuperar los habitantes");
+            a.recoveringRequiredActors=!a.streamActorModels;
+        }
         if(a.page==4 && !a.groundModels.empty() && !a.groundView.SetLighting(a.characterLight))
             throw std::runtime_error("No se pudo recuperar la iluminación de los objetos del suelo");
         a.ready=true;
@@ -3650,6 +3677,7 @@ void GameResources::Term() {
     a.JoinGroundLoad();
     a.ResetGroundModels();
     a.ResetActorDecoding();
+    a.recoveringRequiredActors=false;
     a.JoinActorDecoding();
     a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
@@ -3691,7 +3719,11 @@ void GameResources::Draw(d3dlite::Device& dev) {
         return;
     }
     a.AdvanceTerrainEntry();
-    a.AdvanceWorldBody();
+    const auto gameState=a.game.GetState();
+    if(a.recoveringRequiredActors&&(gameState==m2::net::GameState::Loading||gameState==m2::net::GameState::Entering)){
+        a.modelUploadUsed=false;
+        a.AdvanceRequiredActorRecovery();
+    }else a.AdvanceWorldBody();
     a.UpdateStartPresentation();
     a.AdvanceNeighborLoad();
     if(a.page==0)a.DrawIntro(dev);

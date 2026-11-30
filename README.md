@@ -1,3 +1,7 @@
+# Hito 199 · Recuperación de habitantes por turnos
+
+Android **1.0.159** restaura los modelos de NPC y monstruos por bloques cuando se recrea el contexto gráfico de un mapa abierto. [Alcance y estado del hito](HITO-199.md).
+
 # Hito 198 · Carga del cielo por turnos
 
 Android **1.0.158** prepara la geometría del cielo y la configuración de sombras dinámicas en segundo plano. [Alcance y estado del hito](HITO-198.md).
