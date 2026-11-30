@@ -6,6 +6,7 @@ target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/ActorMoti
 target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/Skinning.cpp")
 target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/LocalPose.cpp")
 target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/WeightedLocalPose.cpp")
+target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/LocalPosePlayback.cpp")
 target_sources(m2_model_runtime PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src/RootMotion.cpp")
 add_library(M2::ModelRuntime ALIAS m2_model_runtime)
 target_link_libraries(m2_model_runtime PUBLIC M2::Core)

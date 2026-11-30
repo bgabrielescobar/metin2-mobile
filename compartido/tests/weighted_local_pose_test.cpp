@@ -1,4 +1,5 @@
 #include <m2/model/WeightedLocalPose.h>
+#include <m2/model/LocalPosePlayback.h>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -29,6 +30,47 @@ LocalPoseAnimation Fixture(float first,float second,bool trackChild){
     clip.skeleton={{-1,"base",identity,{},true},{0,"tip",childBind,Translation(0,2),trackChild}};
     clip.transforms={Translation(first),Translation(0,8),Translation(second),Translation(0,12)};
     return clip;
+}
+
+void CheckInterruptedPlayback(){
+    auto first=Fixture(0,8,false);
+    first.oneShot=true;
+    auto second=Fixture(10,20,false);
+    auto third=Fixture(20,30,false);
+    LocalPosePlayback playback;
+    std::vector<WeightedLocalControl> samples;
+    SkeletalPose before,after;
+    std::string error;
+
+    Check(playback.Play(first,0,1,2),"Start the first control");
+    Check(playback.Play(second,.25,1,.5),"Start a fade to the second control");
+    Check(playback.Sample(.5,samples)&&samples.size()==2,"Two controls at first interruption");
+    Check(SampleLocalControls(first,samples,before,error),"Evaluate pose before interruption");
+    Check(playback.Play(third,.5,1,0),"Interrupt the fade with a paused clip");
+    Check(playback.Sample(.5,samples)&&samples.size()==2,"A new clip begins at zero weight");
+    Check(SampleLocalControls(first,samples,after,error),"Evaluate pose immediately after interruption");
+    Check(before.world==after.world,"The interruption preserves the displayed pose");
+
+    Check(playback.Sample(.75,samples)&&samples.size()==3,"All three controls survive the interruption");
+    Near(samples[0].weight,.5f,"Older outgoing control keeps its fade schedule");
+    Near(samples[0].sample.alpha,1,"Outgoing one-shot holds the terminal frame");
+    Near(samples[1].weight,.1318359375f,"Interrupted fade starts at the actual weight");
+    Near(samples[1].sample.alpha,.25f,"Outgoing loop keeps its own playback speed");
+    Near(samples[2].sample.alpha,0,"Paused incoming control remains at frame zero");
+    Check(playback.Sample(1.25,samples)&&samples.size()==2,"First control expires at its own deadline");
+    Check(playback.Sample(1.5,samples)&&samples.size()==1&&samples[0].clip==&third,
+          "Only the current control remains after both fades");
+
+    Check(playback.Play(third,1.5,.25,1),"Restarting the same clip creates a separate control");
+    Check(playback.Sample(1.625,samples)&&samples.size()==2,"Both instances contribute during restart");
+    Near(samples[0].sample.alpha,0,"Old instance remains paused");
+    Near(samples[1].sample.alpha,.125f,"New instance advances independently");
+    Check(!playback.Play(first,1.25,0,1),"Reject a backwards change");
+    Check(playback.Sample(1.625,samples)&&samples.size()==2,"Rejected changes preserve active controls");
+    Check(playback.Play(first,2,0,1),"A cut replaces every control");
+    Check(playback.Sample(2,samples)&&samples.size()==1&&samples[0].clip==&first,"Cut selects only its destination");
+    playback.Reset();
+    Check(playback.Sample(0,samples)&&samples.empty(),"Reset permits a fresh timeline");
 }
 }
 int main(){
@@ -62,6 +104,7 @@ int main(){
         Check(!SampleLocalControls(a,{{&a,{2,2,0},1}},pose,error),"Bad frame index must fail");
         Check(!SampleLocalControls(a,{{&a,{},std::numeric_limits<float>::quiet_NaN()}},pose,error),"Invalid weight must fail");
         Check(!SampleLocalControls(a,std::vector<WeightedLocalControl>(65),pose,error),"Control count is bounded");
+        CheckInterruptedPlayback();
         std::cout<<"PASS weighted local poses, sparse tracks, hierarchy, quaternion signs and input validation\n";
         return 0;
     }catch(const std::exception& error){
