@@ -699,6 +699,7 @@ struct GameResources::Impl {
             <<",\"vertices\":"<<terrain.vertices.size()<<",\"indices\":"<<terrain.indices.size()
             <<",\"scene_cells\":"<<terrainScene.Cells().size()<<",\"scene_revision\":"<<terrainScene.Revision()<<",\"scene_cell_changes\":"<<sceneCellChanges
             <<",\"scene_neighbor_jobs\":"<<neighborLoads<<",\"scene_neighbor_hits\":"<<neighborHits
+            <<",\"scene_neighbor_route_jobs\":"<<neighborRouteLoads
             <<",\"scene_neighbor_gpu_hits\":"<<neighborGpuHits
             <<",\"scene_neighbor_rejected_windows\":"<<neighborRejectedWindows
             <<",\"scene_neighbor_cells_uploaded\":"<<(preparedNeighbors?preparedNeighbors->uploaded:0)
@@ -860,7 +861,7 @@ struct GameResources::Impl {
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
         CancelTerrainEntry(false);
-        CancelNeighborLoad();neighborHits=neighborLoads=neighborGpuHits=neighborRejectedWindows=0;
+        CancelNeighborLoad();neighborHits=neighborLoads=neighborRouteLoads=neighborGpuHits=neighborRejectedWindows=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
@@ -3578,6 +3579,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.AdvanceTerrainEntry();
     a.AdvanceWorldBody();
     a.UpdateStartPresentation();
+    a.AdvanceNeighborLoad();
     if(a.page==0)a.DrawIntro(dev);
     else if(a.page==2){
         const float loginTime=float(Impl::Seconds(a.introStarted));
@@ -3594,7 +3596,6 @@ void GameResources::Draw(d3dlite::Device& dev) {
         a.DrawWorld(dev);
         if(a.WorldMenuOpen())a.DrawWorldMenu(dev);
     }
-    a.AdvanceNeighborLoad();
     a.DrawEntryTransition(dev);
     a.FlushPeriodicWorldReport();
     dev.SetTexture(0,0);

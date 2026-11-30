@@ -1,3 +1,7 @@
+# Hito 194 · Precarga guiada por rutas en Android
+
+La versión **1.0.154** sigue los puntos de la ruta para anticipar el primer cruce de celda. La precarga participa en la cola de preparación de modelos del mundo. [Alcance y estado del hito](HITO-194.md).
+
 # Hito 193 · Lectura del atlas y configuración del terreno
 
 La versión **1.0.153** comparte el atlas resuelto y la configuración del mapa entre la entrada, los cruces y la precarga de celdas. [Alcance y estado del hito](HITO-193.md).

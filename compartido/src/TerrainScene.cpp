@@ -87,11 +87,14 @@ bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::
 }
 bool TerrainScene::PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan& plan)const{
     unsigned x=0,y=0;
-    if(!Ready()||!map_||!Position(Center(),worldX,worldY,x,y)||CellKey{x,y}==center_||
-       !cells_.count({x,y}))return false;
+    return Ready()&&Position(Center(),worldX,worldY,x,y)&&PlanNeighbor({x,y},plan);
+}
+bool TerrainScene::PlanNeighbor(CellKey target,NeighborPlan& plan)const{
+    if(!map_||target==center_||!cells_.count(target))return false;
+    const auto [x,y]=target;
     const auto residentBytes=Bytes(cells_);
     if(residentBytes>=MaxCpuBytes)return false;
-    plan={map_,Metadata(Center()),{x,y},{},MaxCpuBytes-residentBytes,revision_};
+    plan={map_,Metadata(Center()),target,{},MaxCpuBytes-residentBytes,revision_};
     for(unsigned ny=y?y-1:0;ny<=std::min(y+1,plan.map.mapCellsY-1);++ny){
         for(unsigned nx=x?x-1:0;nx<=std::min(x+1,plan.map.mapCellsX-1);++nx){
             if(!cells_.count({nx,ny}))plan.missing.emplace_back(nx,ny);

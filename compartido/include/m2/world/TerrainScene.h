@@ -38,6 +38,7 @@ public:
     bool Update(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error,
                 const WindowCheck& check={});
     bool PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan&)const;
+    bool PlanNeighbor(CellKey target,NeighborPlan&)const;
     static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,CellMap&,std::string&,
                               const std::atomic_bool* cancelled=nullptr);
     bool UpdatePrepared(const NeighborPlan&,CellMap&&,std::int32_t worldX,std::int32_t worldY,std::string&,

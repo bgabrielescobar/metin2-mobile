@@ -17,7 +17,7 @@
     };
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
-    std::uint64_t neighborLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
+    std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
         if(!neighborJob||neighborJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
@@ -84,29 +84,78 @@
         }
         FinishModelUpload(ModelUpload::Neighbor,started);
     }
+    std::optional<m2::world::TerrainScene::CellKey> PredictNeighbor(bool followingRoute)const{
+        constexpr float LookAhead=3000.f;
+        constexpr float CellSize=m2::world::MapTerrain::CellSize;
+        const auto& center=terrainScene.Center();
+        // Movement rounds the map-local position before selecting a cell.
+        const float left=center.cellX*CellSize-.5f,top=center.cellY*CellSize-.5f;
+        const float right=left+CellSize,bottom=top+CellSize;
+        const auto inside=[&](m2::world::TerrainPoint point){
+            return point.x>=left&&point.x<right&&point.y>=top&&point.y<bottom;
+        };
+        if(!inside(localPosition))return std::nullopt;
+        const auto firstExit=[&](m2::world::TerrainPoint from,m2::world::TerrainPoint to)
+            ->std::optional<m2::world::TerrainScene::CellKey>{
+            const int x=to.x<left?-1:(to.x>=right?1:0);
+            const int y=to.y<top?-1:(to.y>=bottom?1:0);
+            const float tx=x?((x<0?left:right)-from.x)/(to.x-from.x):2.f;
+            const float ty=y?((y<0?top:bottom)-from.y)/(to.y-from.y):2.f;
+            const int nextX=int(center.cellX)+(tx<=ty?x:0);
+            const int nextY=int(center.cellY)+(ty<=tx?y:0);
+            if(nextX<0||nextY<0||unsigned(nextX)>=center.mapCellsX||unsigned(nextY)>=center.mapCellsY)
+                return std::nullopt;
+            return m2::world::TerrainScene::CellKey{unsigned(nextX),unsigned(nextY)};
+        };
+        if(!followingRoute){
+            const auto radians=heading*(3.141592654f/180.f);
+            const m2::world::TerrainPoint ahead{localPosition.x+LookAhead*std::sin(radians),
+                                                 localPosition.y+LookAhead*std::cos(radians)};
+            return inside(ahead)?std::nullopt:firstExit(localPosition,ahead);
+        }
+        auto from=localPosition;
+        float remaining=LookAhead;
+        for(auto i=routeIndex;i<route.size()&&remaining>0.f;++i){
+            const auto next=route[i];
+            const float dx=next.x-from.x,dy=next.y-from.y;
+            const float length=std::hypot(dx,dy);
+            const float fraction=length>remaining?remaining/length:1.f;
+            const auto to=fraction<1.f?m2::world::TerrainPoint{from.x+dx*fraction,from.y+dy*fraction}:next;
+            if(!inside(to))return firstExit(from,to);
+            remaining-=length;
+            from=next;
+        }
+        return std::nullopt;
+    }
     void AdvanceNeighborLoad(){
         if(page!=4||game.GetState()!=m2::net::GameState::World||!terrainView.Ready()||
-           streamingPaused.load(std::memory_order_relaxed)){
+           entryPhase==EntryPhase::Loading||WorldTransferView()||streamingPaused.load(std::memory_order_relaxed)){
             CancelNeighborLoad();
             return;
         }
         PollNeighborLoad();
         if(!moving||!movementCellValid||!characterView.Ready()||
            terrainView.Stats().revision!=terrainScene.Revision()||waterView.Stats().revision!=terrainScene.Revision())return;
-        constexpr float LookAhead=3000.f;
-        const auto radians=heading*(3.141592654f/180.f);
-        const auto x=std::int64_t(GlobalX())+std::lround(LookAhead*std::sin(radians));
-        const auto y=std::int64_t(GlobalY())+std::lround(LookAhead*std::cos(radians));
-        if(x<0||y<0||x>INT32_MAX||y>INT32_MAX)return;
-        m2::world::TerrainScene::NeighborPlan plan;
-        if(!terrainScene.PlanNeighbor(static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),plan))return;
-        if(preparedNeighbors&&preparedNeighbors->plan.revision==plan.revision&&preparedNeighbors->plan.target==plan.target)return;
-        if(neighborJob){
-            if(neighborJob->revision!=plan.revision||neighborJob->target!=plan.target)CancelNeighborLoad();
+        const bool followingRoute=!manualDriving&&routeIndex<route.size();
+        const auto predicted=PredictNeighbor(followingRoute);
+        if(!predicted){
+            CancelNeighborLoad();
             return;
         }
-        if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
+        const auto revision=terrainScene.Revision();
+        if(preparedNeighbors&&preparedNeighbors->plan.revision==revision&&preparedNeighbors->plan.target==*predicted)return;
+        if(neighborJob){
+            if(neighborJob->revision!=revision||neighborJob->target!=*predicted)CancelNeighborLoad();
+            return;
+        }
         CancelNeighborLoad();
+        m2::world::TerrainScene::NeighborPlan plan;
+        if(!terrainScene.PlanNeighbor(*predicted,plan))return;
+        RequestModelPreparation(ModelUpload::Neighbor,[this,plan=std::move(plan),followingRoute]() mutable {
+            StartNeighborLoad(std::move(plan),followingRoute);
+        });
+    }
+    void StartNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,bool followingRoute){
         const auto target=plan.target;
         const auto revision=plan.revision;
         try{
@@ -117,6 +166,7 @@
                 });
             neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(result)});
             ++neighborLoads;
+            if(followingRoute)++neighborRouteLoads;
         }catch(const std::exception&){
             auto& failed=preparedNeighbors.emplace();
             failed.plan.target=target;
