@@ -36,6 +36,11 @@ bool Fail(std::string& error, const char* reason) {
     error = reason;
     return false;
 }
+bool Cancelled(const std::atomic_bool* cancelled, std::string& error) {
+    if (!cancelled || !cancelled->load(std::memory_order_relaxed)) return false;
+    error = "Texture decode cancelled";
+    return true;
+}
 
 bool ImageSize(std::uint32_t width, std::uint32_t height, std::size_t limit,
                std::size_t& bytes, std::string& error) {
@@ -99,7 +104,7 @@ void DecodeAlpha5(const Byte* block, std::array<Pixel, 16>& pixels) {
 }
 
 bool DecodeBlocks(const Byte* data, std::size_t size, std::uint32_t fourcc,
-                  DecodedTexture& output, std::string& error) {
+                  DecodedTexture& output, std::string& error, const std::atomic_bool* cancelled) {
     const bool dxt1 = fourcc == 0x31545844u;
     const auto blockBytes = std::size_t(dxt1 ? 8 : 16);
     const auto columns = (std::size_t(output.width) + 3u) / 4u;
@@ -109,6 +114,7 @@ bool DecodeBlocks(const Byte* data, std::size_t size, std::uint32_t fourcc,
 
     std::array<Pixel, 16> pixels{};
     for (std::size_t by = 0; by < rows; ++by) {
+        if (Cancelled(cancelled, error)) return false;
         for (std::size_t bx = 0; bx < columns; ++bx) {
             const auto* block = data + (by * columns + bx) * blockBytes;
             DecodeColorBlock(block + (dxt1 ? 0 : 8), dxt1, pixels);
@@ -153,7 +159,7 @@ Byte ReadChannel(std::uint32_t pixel, const ChannelMask& channel) {
 }
 
 bool DecodeRgb(const Byte* header, const Byte* data, std::size_t size,
-               DecodedTexture& output, std::string& error) {
+               DecodedTexture& output, std::string& error, const std::atomic_bool* cancelled) {
     const auto bits = Read32(header + 88);
     if (bits != 16 && bits != 24 && bits != 32)
         return Fail(error, "Unsupported DDS RGB bit count");
@@ -180,6 +186,7 @@ bool DecodeRgb(const Byte* header, const Byte* data, std::size_t size,
     if (minimumPitch > size || (output.height - 1u) > (size - minimumPitch) / pitch)
         return Fail(error, "Truncated DDS RGB mip");
     for (std::size_t y = 0; y < output.height; ++y) {
+        if (Cancelled(cancelled, error)) return false;
         for (std::size_t x = 0; x < output.width; ++x) {
             const auto* source = data + y * pitch + x * bytesPerPixel;
             std::uint32_t value = 0;
@@ -195,7 +202,7 @@ bool DecodeRgb(const Byte* header, const Byte* data, std::size_t size,
 }
 
 bool DecodeDds(const Byte* data, std::size_t size, DecodedTexture& output,
-               std::size_t limit, std::string& error) {
+               std::size_t limit, std::string& error, const std::atomic_bool* cancelled) {
     if (size < 128 || Read32(data + 4) != 124 || Read32(data + 76) != 32)
         return Fail(error, "Invalid or truncated DDS header");
     if ((Read32(data + 8) & 0x1007u) != 0x1007u)
@@ -218,16 +225,16 @@ bool DecodeDds(const Byte* data, std::size_t size, DecodedTexture& output,
         if (columns > (size - 128) / blockBytes / rows)
             return Fail(error, "Truncated DDS compressed mip");
         output.rgba.resize(decodedBytes);
-        return DecodeBlocks(data + 128, size - 128, fourcc, output, error);
+        return DecodeBlocks(data + 128, size - 128, fourcc, output, error, cancelled);
     }
     if (!(flags & 0x40u))
         return Fail(error, "Unsupported DDS pixel format");
     output.rgba.resize(decodedBytes);
-    return DecodeRgb(data, data + 128, size - 128, output, error);
+    return DecodeRgb(data, data + 128, size - 128, output, error, cancelled);
 }
 
 bool DecodeStb(const Byte* data, std::size_t size, DecodedTexture& output,
-               std::size_t limit, std::string& error) {
+               std::size_t limit, std::string& error, const std::atomic_bool* cancelled) {
     if (size > INT_MAX)
         return Fail(error, "Image input is too large for stb_image");
     int width = 0, height = 0, channels = 0;
@@ -239,8 +246,10 @@ bool DecodeStb(const Byte* data, std::size_t size, DecodedTexture& output,
                    limit, decodedBytes, error))
         return error.empty() ? Fail(error, "Invalid image dimensions") : false;
     // HDR/16-bit resources are normalized to the same 8-bit RGBA contract.
+    if (Cancelled(cancelled, error)) return false;
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
         stbi_load_from_memory(data, static_cast<int>(size), &width, &height, &channels, 4), stbi_image_free);
+    if (Cancelled(cancelled, error)) return false;
     if (!pixels)
         return Fail(error, "Corrupt or unsupported image payload");
     // Recheck the dimensions returned by the decoder before copying its memory.
@@ -257,18 +266,19 @@ bool DecodeStb(const Byte* data, std::size_t size, DecodedTexture& output,
 } // namespace
 
 bool DecodeTexture(const void* data, std::size_t size, DecodedTexture& output,
-                   std::string& error, std::size_t maxDecodedBytes) {
+                   std::string& error, std::size_t maxDecodedBytes, const std::atomic_bool* cancelled) {
     output = {};
     error.clear();
+    if (Cancelled(cancelled, error)) return false;
     if (!data || !size)
         return Fail(error, "Texture input is empty");
     try {
         DecodedTexture decoded;
         const auto* bytes = static_cast<const Byte*>(data);
         const bool dds = size >= 4 && Read32(bytes) == 0x20534444u;
-        const bool success = dds ? DecodeDds(bytes, size, decoded, maxDecodedBytes, error)
-                                 : DecodeStb(bytes, size, decoded, maxDecodedBytes, error);
-        if (!success)
+        const bool success = dds ? DecodeDds(bytes, size, decoded, maxDecodedBytes, error, cancelled)
+                                 : DecodeStb(bytes, size, decoded, maxDecodedBytes, error, cancelled);
+        if (!success || Cancelled(cancelled, error))
             return false;
         output = std::move(decoded);
         return true;

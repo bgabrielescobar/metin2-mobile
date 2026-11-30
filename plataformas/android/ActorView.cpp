@@ -115,7 +115,7 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
             Need(bytes.size()<=MaxTextureBytes&&encodedBytes+bytes.size()<=DefaultGpuBudget,"Datos de texturas de actor demasiado grandes.");
             encodedBytes+=bytes.size();
             m2::assets::DecodedTexture image;
-            if(!m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,std::min(MaxTextureBytes,available)))return false;
+            if(!m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,std::min(MaxTextureBytes,available),cancelled))return false;
             imageBytes=image.rgba.size();
             prepared.images.emplace(material.texture,std::move(image));
         }

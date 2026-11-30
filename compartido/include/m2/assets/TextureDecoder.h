@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -22,6 +23,7 @@ struct DecodedTexture {
 // Output is empty on failure; the error describes the rejected input.
 bool DecodeTexture(const void* data, std::size_t size, DecodedTexture& output,
                    std::string& error,
-                   std::size_t maxDecodedBytes = kDefaultTextureByteLimit);
+                   std::size_t maxDecodedBytes = kDefaultTextureByteLimit,
+                   const std::atomic_bool* cancelled = nullptr);
 
 } // namespace m2::assets
