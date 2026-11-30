@@ -24,6 +24,33 @@ void Contracts(){auto mb=MeshBytes(),bb=BoneBytes();SkinMesh mesh;BoneAnimation 
     Check(DecodeSkinMesh(mb.data(),mb.size(),mesh,error)&&DecodeBoneAnimation(bb.data(),bb.size(),bones,error),"exact little-endian weighted mesh and shared clip");
     Check(BakeSkinAnimation(mesh,bones,data,error)&&data.vertexCount==3&&data.frameCount==2&&data.materials[0].texture=="a.dds","rebuild GPU-ready legacy geometry");
     Check(std::abs(data.poses[4].x-(1+2*128/255.f))<1e-6&&std::abs(data.poses[4].y-10*127/255.f)<1e-6&&data.poses[4].nz==1,"original byte-weight normalization and column-major transforms");
+    PreparedSkinMesh prepared;
+    Check(prepared.Prepare(mesh,error),"prepare static mesh once");
+    std::vector<PoseVertex> streamed;
+    for(unsigned frame=0;frame<2;++frame){
+        const auto begin=bones.matrices.begin()+frame*bones.bones;
+        const std::vector<std::array<float,16>> matrices(begin,begin+bones.bones);
+        Check(prepared.Deform(matrices,streamed,error)&&streamed.size()==data.vertexCount,
+              "deform a frame using the prepared mesh");
+        for(std::size_t i=0;i<streamed.size();++i){
+            const auto& actual=streamed[i];
+            const auto& expected=data.poses[frame*data.vertexCount+i];
+            Check(actual.x==expected.x&&actual.y==expected.y&&actual.z==expected.z&&
+                  actual.nx==expected.nx&&actual.ny==expected.ny&&actual.nz==expected.nz,
+                  "streaming and baked frames match");
+        }
+    }
+    const auto capacity=streamed.capacity();
+    auto broken=mesh;
+    broken.indices[0]=static_cast<unsigned>(broken.vertices.size());
+    Check(!prepared.Prepare(broken,error),"invalid replacement is rejected");
+    const std::vector<std::array<float,16>> first(bones.matrices.begin(),bones.matrices.begin()+bones.bones);
+    Check(prepared.Deform(first,streamed,error)&&streamed.size()==mesh.vertices.size()&&streamed.capacity()==capacity,
+          "valid mesh and output storage are retained");
+    auto singular=first;
+    for(auto& matrix:singular)matrix[10]=0;
+    Check(!prepared.Deform(singular,streamed,error)&&streamed.empty()&&streamed.capacity()==capacity,
+          "invalid streamed pose clears output while retaining capacity");
     FrameSample sample;Check(SampleFrames(data,.5,sample)&&sample.first==0&&sample.second==1&&sample.alpha==.5f,"existing body sample/weapon clock retained");
     for(unsigned kind=0;kind<8;++kind){auto b=mb;if(kind==0)b[0]='X';if(kind==1)b.resize(31);if(kind==2)b.pop_back();if(kind==3)b.push_back(0);if(kind==4)b[28]=1;if(kind==5)b[64]=0;if(kind==6)b[68]=2;if(kind==7)b[12]=0xff;
         mesh.boneCount=99;Check(!DecodeSkinMesh(b.data(),b.size(),mesh,error)&&mesh.boneCount==0&&mesh.vertices.empty(),"invalid mesh atomically empties output");}

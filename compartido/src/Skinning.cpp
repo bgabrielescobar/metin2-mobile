@@ -23,7 +23,7 @@ bool Texture(const std::string& s){
         if(i==s.size()||s[i]=='/'){const auto part=s.substr(at,i-at);if(part.empty()||part=="."||part=="..")return false;at=i+1;}}
     return true;
 }
-void ValidateMesh(const SkinMesh& m){
+std::vector<bool> ValidateMesh(const SkinMesh& m){
     Need(m.vertices.size()>=3&&m.vertices.size()<=100000&&m.indices.size()>=3&&m.indices.size()<=600000&&m.indices.size()%3==0&&m.boneCount>0&&m.boneCount<=512&&m.materials.size()>0&&m.materials.size()<=128,"Dimensiones de malla esquelética inválidas.");
     std::vector<bool> referenced(m.vertices.size(),false);
     for(auto i:m.indices){Need(i<m.vertices.size(),"Índice esquelético fuera de límites.");referenced[i]=true;}
@@ -35,6 +35,7 @@ void ValidateMesh(const SkinMesh& m){
         Need(std::abs(p.x)<=1e7f&&std::abs(p.y)<=1e7f&&std::abs(p.z)<=1e7f&&std::abs(v.uv.u)<=10000&&std::abs(v.uv.v)<=10000,"Vértice esquelético fuera de límites.");
         const double n=double(p.nx)*p.nx+double(p.ny)*p.ny+double(p.nz)*p.nz;Need(n<=100&&(!referenced[i]||n>=1e-12),"Normal esquelética inválida.");
         unsigned sum=0;for(unsigned k=0;k<4;++k){sum+=v.weights[k];Need(v.bones[k]<m.boneCount,"Hueso de vértice fuera de límites.");}Need(sum==255,"Pesos esqueléticos no normalizados.");++i;}
+    return referenced;
 }
 void ValidateBones(const BoneAnimation& b){
     Need(b.frames>=2&&b.frames<=1000&&b.bones>=1&&b.bones<=512&&std::isfinite(b.fps)&&b.fps>0&&b.fps<=240&&std::isfinite(b.duration)&&b.duration>0&&b.duration<=3600&&std::uint64_t(b.frames)*b.bones==b.matrices.size(),"Animación esquelética incompatible.");
@@ -64,13 +65,15 @@ bool DecodeBoneAnimation(const void* bytes,std::size_t size,BoneAnimation& out,s
         b.matrices.resize(std::size_t(b.frames)*b.bones);for(auto& matrix:b.matrices)for(float& f:matrix)f=r.F();ValidateBones(b);out=std::move(b);return true;
     }catch(const std::exception& e){out={};error=e.what();return false;}
 }
-bool DeformSkinPose(const SkinMesh& mesh,const std::vector<std::array<float,16>>& matrices,std::vector<PoseVertex>& out,std::string& error){
-    out.clear();error.clear();try{
-        ValidateMesh(mesh);Need(matrices.size()==mesh.boneCount,"Malla y pose local no coinciden.");
+namespace {
+void DeformValidatedMesh(const std::vector<SkinVertex>& vertices,const std::vector<bool>& drawn,
+                         std::uint32_t boneCount,const std::vector<std::array<float,16>>& matrices,
+                         std::vector<PoseVertex>& out){
+        Need(!vertices.empty()&&drawn.size()==vertices.size()&&boneCount>0&&matrices.size()==boneCount,
+             "Malla y pose local no coinciden.");
         for(const auto& matrix:matrices)for(float v:matrix)Need(std::isfinite(v)&&std::abs(v)<=1e6f,"Matriz local inválida.");
-        std::vector<bool> drawn(mesh.vertices.size(),false);for(auto i:mesh.indices)drawn[i]=true;
-        std::vector<PoseVertex> result;result.reserve(mesh.vertices.size());
-        for(const auto& v:mesh.vertices){PoseVertex p{};p.nz=0;
+        out.reserve(vertices.size());
+        for(const auto& v:vertices){PoseVertex p{};p.nz=0;
             for(unsigned k=0;k<4;++k)if(v.weights[k]){const auto& a=matrices[v.bones[k]];const float w=v.weights[k]/255.f;
                 p.x+=w*(v.bind.x*a[0]+v.bind.y*a[4]+v.bind.z*a[8]+a[12]);
                 p.y+=w*(v.bind.x*a[1]+v.bind.y*a[5]+v.bind.z*a[9]+a[13]);
@@ -82,20 +85,47 @@ bool DeformSkinPose(const SkinMesh& mesh,const std::vector<std::array<float,16>>
             for(float f:{p.x,p.y,p.z,p.nx,p.ny,p.nz})Need(std::isfinite(f),"Vértice local no finito.");
             Need(std::abs(p.x)<=1e7f&&std::abs(p.y)<=1e7f&&std::abs(p.z)<=1e7f,"Vértice local fuera de límites.");
             const double norm=double(p.nx)*p.nx+double(p.ny)*p.ny+double(p.nz)*p.nz;
-            Need(norm<=100&&(!drawn[result.size()]||norm>=1e-12),"Normal local inválida.");result.push_back(p);
+            Need(norm<=100&&(!drawn[out.size()]||norm>=1e-12),"Normal local inválida.");out.push_back(p);
         }
-        out=std::move(result);return true;
+}
+}
+bool DeformSkinPose(const SkinMesh& mesh,const std::vector<std::array<float,16>>& matrices,std::vector<PoseVertex>& out,std::string& error){
+    out.clear();
+    error.clear();
+    try{
+        const auto drawn=ValidateMesh(mesh);
+        DeformValidatedMesh(mesh.vertices,drawn,mesh.boneCount,matrices,out);
+        return true;
+    }catch(const std::exception& e){out.clear();error=e.what();return false;}
+}
+bool PreparedSkinMesh::Prepare(const SkinMesh& mesh,std::string& error){
+    error.clear();
+    try{
+        auto drawn=ValidateMesh(mesh);
+        auto vertices=mesh.vertices;
+        vertices_=std::move(vertices);
+        drawn_=std::move(drawn);
+        boneCount_=mesh.boneCount;
+        return true;
     }catch(const std::exception& e){error=e.what();return false;}
+}
+bool PreparedSkinMesh::Deform(const std::vector<std::array<float,16>>& matrices,
+                              std::vector<PoseVertex>& out,std::string& error)const{
+    out.clear();
+    error.clear();
+    try{
+        DeformValidatedMesh(vertices_,drawn_,boneCount_,matrices,out);
+        return true;
+    }catch(const std::exception& e){out.clear();error=e.what();return false;}
 }
 bool BakeSkinAnimation(const SkinMesh& mesh,const BoneAnimation& bones,ModelData& out,std::string& error){
     out={};error.clear();try{
-        ValidateMesh(mesh);ValidateBones(bones);Need(mesh.boneCount==bones.bones,"Malla y esqueleto no coinciden.");
+        const auto drawn=ValidateMesh(mesh);ValidateBones(bones);Need(mesh.boneCount==bones.bones,"Malla y esqueleto no coinciden.");
         const auto count=std::uint64_t(mesh.vertices.size())*bones.frames;std::uint64_t bytes=48+count*sizeof(PoseVertex)+mesh.vertices.size()*8+mesh.indices.size()*4;
         for(const auto& r:mesh.materials)bytes+=12+r.texture.size();Need(bytes<=DefaultModelByteLimit,"Reconstrucción esquelética supera el presupuesto.");
         ModelData m;m.vertexCount=std::uint32_t(mesh.vertices.size());m.frameCount=bones.frames;m.fps=bones.fps;m.duration=bones.duration;m.indices=mesh.indices;m.materials=mesh.materials;
         m.completeEndpoint=bones.completeEndpoint;
         for(const auto& v:mesh.vertices)m.texCoords.push_back(v.uv);m.poses.reserve(std::size_t(count));
-        std::vector<bool> drawn(mesh.vertices.size(),false);for(auto i:mesh.indices)drawn[i]=true;
         m.minX=m.minY=m.minZ=std::numeric_limits<float>::max();m.maxX=m.maxY=m.maxZ=std::numeric_limits<float>::lowest();
         for(unsigned frame=0;frame<bones.frames;++frame)for(std::size_t vi=0;vi<mesh.vertices.size();++vi){const auto& v=mesh.vertices[vi];float p[3]{},n[3]{};
             for(unsigned k=0;k<4;++k)if(v.weights[k]){const auto& a=bones.matrices[std::size_t(frame)*bones.bones+v.bones[k]];const float w=v.weights[k]/255.f;

@@ -32,4 +32,18 @@ bool BakeSkinAnimation(const SkinMesh&,const BoneAnimation&,ModelData&,std::stri
 // One CPU-skinned frame for the local skeleton renderer. Failure clears output.
 bool DeformSkinPose(const SkinMesh&,const std::vector<std::array<float,16>>&,
                     std::vector<PoseVertex>&,std::string&);
+
+// Keeps validated geometry and referenced vertices for repeated deformation.
+// A failed Prepare preserves the previous mesh. Deform reuses output capacity
+// and clears its contents on failure.
+class PreparedSkinMesh {
+public:
+    bool Prepare(const SkinMesh&,std::string&);
+    bool Deform(const std::vector<std::array<float,16>>&,
+                std::vector<PoseVertex>&,std::string&)const;
+private:
+    std::uint32_t boneCount_=0;
+    std::vector<SkinVertex> vertices_;
+    std::vector<bool> drawn_;
+};
 }

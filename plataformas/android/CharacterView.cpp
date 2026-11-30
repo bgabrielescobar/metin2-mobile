@@ -73,7 +73,7 @@ struct CharacterView::Impl {
     std::vector<GLuint> textures;std::vector<Material> materials;
     std::map<std::string,GLuint> poseBuffers;
     std::map<std::string,m2::model::AnimationClip> clipTimings;
-    m2::model::SkinMesh skin;
+    m2::model::PreparedSkinMesh skin;
     std::map<std::string,m2::model::LocalPoseAnimation> localClips;
     std::vector<std::uint32_t> meshIndices;
     GLuint localBuffer=0;
@@ -235,18 +235,22 @@ bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
                                         const std::map<std::string,m2::model::LocalPoseAnimation>& clips,std::string& error){
     auto& a=*impl_;error.clear();
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||mesh.vertices.size()!=a.stats.vertices||mesh.indices!=a.meshIndices||clips.size()!=m2::model::BowSkeletonClips.size()){error="Malla local de arco incompatible";return false;}
+    m2::model::PreparedSkinMesh prepared;
+    if(!prepared.Prepare(mesh,error))return false;
+    std::vector<m2::model::PoseVertex> vertices;
     for(const auto* name:m2::model::BowSkeletonClips){
         const auto local=clips.find(name);const auto timing=a.clipTimings.find(name);
         if(local==clips.end()||timing==a.clipTimings.end()||local->second.skeleton.size()!=mesh.boneCount||
            timing->second.frames!=local->second.frames||timing->second.duration!=local->second.duration||timing->second.fps!=local->second.fps){error="Clip local de arco incompatible";return false;}
-        m2::model::LocalFramePose pose;std::vector<m2::model::PoseVertex> vertices;
-        if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||!m2::model::DeformSkinPose(mesh,pose.composite,vertices,error))return false;
+        m2::model::LocalFramePose pose;
+        if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||!prepared.Deform(pose.composite,vertices,error))return false;
     }
     State state;GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(GL_ARRAY_BUFFER,buffer);
     glBufferData(GL_ARRAY_BUFFER,mesh.vertices.size()*sizeof(m2::model::PoseVertex),nullptr,GL_DYNAMIC_DRAW);
     if(!buffer||glGetError()!=GL_NO_ERROR){if(buffer)glDeleteBuffers(1,&buffer);error="No se pudo reservar la pose local";return false;}
     if(a.localBuffer)glDeleteBuffers(1,&a.localBuffer);
-    a.localBuffer=buffer;a.skin=mesh;a.localClips=clips;a.localWeight=-1;a.localFrame={};a.localVertices.clear();return true;
+    a.localBuffer=buffer;a.skin=std::move(prepared);a.localClips=clips;a.localWeight=-1;a.localFrame={};
+    a.localVertices=std::move(vertices);a.localVertices.clear();a.localDirty=false;return true;
 }
 bool CharacterView::Impl::PrepareLocalFrame(double seconds){
     if(!localBuffer)return false;const auto current=localClips.find(animations.Current());
@@ -259,10 +263,11 @@ bool CharacterView::Impl::PrepareLocalFrame(double seconds){
     }
     const auto same=[](const auto& a,const auto& b){return a.first==b.first&&a.second==b.second&&a.alpha==b.alpha;};
     if(localWeight==weight&&localCurrent==current->first&&localPrevious==prior&&same(localSample,sample)&&same(localBefore,before))return true;
-    m2::model::LocalFramePose pose;std::vector<m2::model::PoseVertex> vertices;std::string error;
-    if(!m2::model::SampleLocalBlend(current->second,sample,outgoing,before,weight,pose,error)||
-       !m2::model::DeformSkinPose(skin,pose.composite,vertices,error))return false;
-    localFrame=std::move(pose);localVertices=std::move(vertices);localCurrent=current->first;localPrevious=prior;
+    m2::model::LocalFramePose pose;std::string error;
+    if(!m2::model::SampleLocalBlend(current->second,sample,outgoing,before,weight,pose,error))return false;
+    localWeight=-1; // A failed deform clears the reusable vertices.
+    if(!skin.Deform(pose.composite,localVertices,error))return false;
+    localFrame=std::move(pose);localCurrent=current->first;localPrevious=prior;
     localSample=sample;localBefore=before;localWeight=weight;localDirty=true;return true;
 }
 void CharacterView::Impl::BindLocalFrame(bool normals){
