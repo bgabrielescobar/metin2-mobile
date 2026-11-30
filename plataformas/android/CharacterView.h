@@ -21,6 +21,9 @@ struct CharacterViewStats {
     float interpolation=0,duration=0;
     std::uint64_t shadowDraws=0;std::uint32_t shadowFrame=0;
     std::uint64_t skeletonDraws=0,skeletonShadowDraws=0;
+    std::uint64_t skeletonPoses=0,skeletonCacheHits=0,skeletonPoseFailures=0;
+    std::uint64_t skeletonBlendTotalNs=0,skeletonDeformTotalNs=0,skeletonDeformPeakNs=0;
+    std::uint64_t skeletonUploadBytes=0;
 };
 class CharacterView {
 public:

@@ -262,16 +262,40 @@ bool CharacterView::Impl::PrepareLocalFrame(double seconds){
         outgoing=&previous->second;prior=previous->first;
     }
     const auto same=[](const auto& a,const auto& b){return a.first==b.first&&a.second==b.second&&a.alpha==b.alpha;};
-    if(localWeight==weight&&localCurrent==current->first&&localPrevious==prior&&same(localSample,sample)&&same(localBefore,before))return true;
+    if(localWeight==weight&&localCurrent==current->first&&localPrevious==prior&&same(localSample,sample)&&same(localBefore,before)){
+        ++stats.skeletonCacheHits;
+        return true;
+    }
     m2::model::LocalFramePose pose;std::string error;
-    if(!m2::model::SampleLocalBlend(current->second,sample,outgoing,before,weight,pose,error))return false;
+    using Clock=std::chrono::steady_clock;
+    const auto blendStarted=Clock::now();
+    if(!m2::model::SampleLocalBlend(current->second,sample,outgoing,before,weight,pose,error)){
+        ++stats.skeletonPoseFailures;
+        return false;
+    }
+    const auto deformStarted=Clock::now();
     localWeight=-1; // A failed deform clears the reusable vertices.
-    if(!skin.Deform(pose.composite,localVertices,error))return false;
+    if(!skin.Deform(pose.composite,localVertices,error)){
+        ++stats.skeletonPoseFailures;
+        return false;
+    }
+    const auto deformNs=static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-deformStarted).count());
+    ++stats.skeletonPoses;
+    stats.skeletonBlendTotalNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(deformStarted-blendStarted).count();
+    stats.skeletonDeformTotalNs+=deformNs;
+    stats.skeletonDeformPeakNs=std::max(stats.skeletonDeformPeakNs,deformNs);
     localFrame=std::move(pose);localCurrent=current->first;localPrevious=prior;
     localSample=sample;localBefore=before;localWeight=weight;localDirty=true;return true;
 }
 void CharacterView::Impl::BindLocalFrame(bool normals){
-    if(localDirty){glBindBuffer(GL_ARRAY_BUFFER,localBuffer);glBufferSubData(GL_ARRAY_BUFFER,0,localVertices.size()*sizeof(localVertices[0]),localVertices.data());localDirty=false;}
+    if(localDirty){
+        const auto bytes=localVertices.size()*sizeof(localVertices[0]);
+        glBindBuffer(GL_ARRAY_BUFFER,localBuffer);
+        glBufferSubData(GL_ARRAY_BUFFER,0,bytes,localVertices.data());
+        stats.skeletonUploadBytes+=bytes;
+        localDirty=false;
+    }
     BindPose(localBuffer,{0,0,0},0,3,normals);
 }
 bool CharacterView::SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4& out)const{

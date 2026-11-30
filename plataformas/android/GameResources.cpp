@@ -486,6 +486,13 @@ struct GameResources::Impl {
             <<",\"model_vertices\":"<<characterView.Stats().vertices<<",\"model_frames\":"<<characterView.Stats().frames
             <<",\"character_draws\":"<<characterView.Stats().draws<<",\"animation_changes\":"<<characterView.Stats().frameChanges
             <<",\"local_skeleton_draws\":"<<characterView.Stats().skeletonDraws<<",\"local_skeleton_shadow_draws\":"<<characterView.Stats().skeletonShadowDraws
+            <<",\"local_skeleton_poses\":"<<characterView.Stats().skeletonPoses
+            <<",\"local_skeleton_cache_hits\":"<<characterView.Stats().skeletonCacheHits
+            <<",\"local_skeleton_pose_failures\":"<<characterView.Stats().skeletonPoseFailures
+            <<",\"local_skeleton_blend_total_ns\":"<<characterView.Stats().skeletonBlendTotalNs
+            <<",\"local_skeleton_deform_total_ns\":"<<characterView.Stats().skeletonDeformTotalNs
+            <<",\"local_skeleton_deform_peak_ns\":"<<characterView.Stats().skeletonDeformPeakNs
+            <<",\"local_skeleton_upload_bytes\":"<<characterView.Stats().skeletonUploadBytes
             <<",\"animation_frame\":"<<characterView.Stats().sampledFrame<<",\"model_sha256\":"<<Quote(modelSha)
             <<",\"model_error\":"<<Quote(modelError)
             <<",\"walking\":"<<(moving?"true":"false")<<",\"run_mode\":"<<(runMode?"true":"false")
