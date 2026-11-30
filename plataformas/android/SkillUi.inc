@@ -331,35 +331,29 @@
     void DrawRemoteSkillAuras(d3dlite::Device& dev,const m2::world::CollisionVec& eye){
         using namespace m2::net;
         if(game.GetState()!=GameState::World||!terrainScene.Ready())return;
-        const auto& cell=terrainScene.Center();
-        struct AuraCandidate {const GameActor* actor;GameActorPose sample;std::uint32_t auras;unsigned buff;float distance;};
+        struct AuraCandidate {const FrameActor* item;std::uint32_t auras;unsigned buff;float distance;};
         std::vector<AuraCandidate> candidates;
         for(const auto vid:actorVisibleLast){
-            const auto found=game.Actors().find(vid);
-            if(found==game.Actors().end())continue;
-            const auto& actor=found->second;
+            const auto* item=FindFrameActor(vid);
+            if(!item||!item->renderIndex)continue;
+            const auto& actor=*item->actor;
             const auto* buff=ActiveRemoteBuff(actor,frameActorTime);
             const auto auras=(actor.affects[0]||actor.affects[1])?RemoteSkillAuraMask(actor):0u;
             if(!auras&&!buff)continue;
-            const auto sample=GameClient::SampleActorAt(actor,frameActorTime);
-            const float x=sample.x-cell.baseX,y=sample.y-cell.baseY;
-            const float distance=std::hypot(x-localPosition.x,y-localPosition.y);
-            if(distance<=1800.f)candidates.push_back({&actor,sample,auras,buff&&!OriginalClassSkillMotion(buff->id)?buff->id:0u,distance});
+            const auto distance=item->placement->distance;
+            if(distance<=1800.f)candidates.push_back({item,auras,buff&&!OriginalClassSkillMotion(buff->id)?buff->id:0u,distance});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
-            return a.distance==b.distance?a.actor->vid<b.actor->vid:a.distance<b.distance;
+            return a.distance==b.distance?a.item->actor->vid<b.item->actor->vid:a.distance<b.distance;
         });
         unsigned rings=0,pulses=0,casts=0;
         for(const auto& entry:candidates){
-            const auto& actor=*entry.actor;
-            const auto& sample=entry.sample;
-            const float x=sample.x-cell.baseX,y=sample.y-cell.baseY;
-            float z=0;
-            if(!WorldHeight(x,y,z)||WorldRayBlocked(eye,{x,-y,z+100.f}))continue;
-            const auto visual=FindActorVisual(actor);
-            if(!visual.asset)continue;
-            const auto motion=SampleActorFrame(actor,sample,visual);
-            const auto pose=RemoteSkillRenderPose(actor,sample,{{x,-y,z},sample.rotation},motion);
+            const auto& item=*entry.item;
+            const auto& actor=*item.actor;
+            const auto& placement=*item.placement;
+            if(WorldRayBlocked(eye,{placement.x,-placement.y,*item.ground+100.f}))continue;
+            const auto& render=frameActorRenders[*item.renderIndex];
+            const auto& pose=render.body;
             if(entry.buff&&casts<12){
                 const auto age=std::uint32_t(frameActorTime-actor.buffCast.startedMs);
                 const auto phase=std::uint32_t(age-(BuffReleaseMs-90));
@@ -387,13 +381,8 @@
                     ++pulses;
                 }
                 if(id==4){
-                    bool attached=false;
-                    ForRemoteWeaponHand(actor,motion.clip,motion.elapsed,motion.loop,[&](const std::string&,const m2::model::Matrix4& hand){
-                        if(attached)return;
-                        DrawWeaponAura(dev,pose,pose.tilt?m2::model::ComposeAttachment(*pose.tilt,hand):hand,pulse,0xa0000000|color);
-                        attached=true;
-                    },&motion.previous);
-                    if(!attached)continue;
+                    if(!render.weapon.count)continue;
+                    DrawWeaponAura(dev,pose,render.weapon.hands.front(),pulse,0xa0000000|color);
                 }else{
                     const bool shield=id==19;
                     const float height=(shield?48.f:18.f)+bodyRings*14.f;

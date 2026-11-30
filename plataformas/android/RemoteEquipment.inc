@@ -206,33 +206,38 @@
                                       m2::model::FrameSample& frame){
         return m2::model::SampleExternalFrames(track.frames,track.duration,seconds,loop,frame);
     }
-    template<typename Draw>
-    void ForRemoteWeaponHand(const m2::net::GameActor& actor,const std::string& clip,double seconds,bool loop,Draw draw,const m2::model::ActorPoseBlend* previous=nullptr){
+    ActorWeaponPose SampleRemoteWeaponPose(const m2::net::GameActor& actor,const ActorFrameMotion& motion,const LocalRenderPose& body){
+        if(!m2::net::IsPlayerActor(actor)||!playerAssets[actor.race])return {};
         const auto entry=weaponCatalog.find(actor.parts[WeaponPart]);
-        if(entry==weaponCatalog.end()||!playerAssets[actor.race])return;
-        const auto key=RemoteWeaponKey(entry->second);
-        if(!remoteGearView.HasModel(key))return;
+        if(entry==weaponCatalog.end())return {};
+        auto key=RemoteWeaponKey(entry->second);
+        if(!remoteGearView.HasModel(key))return {};
+        const auto& clip=motion.clip;
         const auto found=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),clip);
         const auto& skills=remoteSkillClips[actor.race];
         const auto skill=skills.find(clip);
-        if(found==RemoteLocomotion.end()&&skill==skills.end())return;
+        if(found==RemoteLocomotion.end()&&skill==skills.end())return {};
         const auto& track=skill!=skills.end()?skill->second.hands:remoteHands[actor.race][found-RemoteLocomotion.begin()];
         m2::model::FrameSample frame;
-        if(!SampleRemoteHandFrame(track,seconds,loop,frame))return;
+        if(!SampleRemoteHandFrame(track,motion.elapsed,motion.loop,frame))return {};
+        const auto& previous=motion.previous;
         const m2::model::AttachmentPose* oldTrack=nullptr;m2::model::FrameSample oldFrame;
-        if(previous&&previous->weight>0){
-            const auto oldSkill=skills.find(previous->clip);
-            const auto oldMotion=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),previous->clip);
+        if(previous.weight>0){
+            const auto oldSkill=skills.find(previous.clip);
+            const auto oldMotion=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),previous.clip);
             if(oldSkill!=skills.end())oldTrack=&oldSkill->second.hands;
             else if(oldMotion!=RemoteLocomotion.end())oldTrack=&remoteHands[actor.race][oldMotion-RemoteLocomotion.begin()];
-            if(oldTrack&&!SampleRemoteHandFrame(*oldTrack,previous->seconds,previous->loop,oldFrame))oldTrack=nullptr;
+            if(oldTrack&&!SampleRemoteHandFrame(*oldTrack,previous.seconds,previous.loop,oldFrame))oldTrack=nullptr;
         }
-        for(unsigned hand=0;hand<track.hands;++hand){
+        ActorWeaponPose result;
+        result.key=std::move(key);
+        for(unsigned hand=0;hand<track.hands&&hand<result.hands.size();++hand){
             m2::model::Matrix4 matrix;
             if((entry->second.hands&(1u<<hand))&&m2::model::SampleAttachment(track,frame,hand,matrix)){
                 m2::model::Matrix4 start;
-                if(oldTrack&&m2::model::SampleAttachment(*oldTrack,oldFrame,hand,start))matrix=m2::model::BlendAttachment(start,matrix,1.f-previous->weight);
-                draw(key,matrix);
+                if(oldTrack&&m2::model::SampleAttachment(*oldTrack,oldFrame,hand,start))matrix=m2::model::BlendAttachment(start,matrix,1.f-previous.weight);
+                result.hands[result.count++]=body.tilt?m2::model::ComposeAttachment(*body.tilt,matrix):matrix;
             }
         }
+        return result;
     }

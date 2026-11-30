@@ -254,6 +254,24 @@ struct GameResources::Impl {
     std::uint64_t actorDecodePreemptions=0;
     // Elapsed time on the render thread, including budget checks and GL submission.
     std::uint64_t actorUploadAttempts=0,actorUploadTotalUs=0,actorUploadPeakUs=0;
+    struct ActorFrameMotion {
+        std::string clip;
+        double elapsed=0;
+        bool loop=true,authoredBuff=false;
+        std::optional<float> classSkillHeading{};
+        double blendSeconds=.1;
+        m2::model::ActorPoseBlend previous{};
+    };
+    struct ActorWeaponPose {
+        std::string key;
+        std::array<m2::model::Matrix4,2> hands{};
+        std::size_t count=0;
+    };
+    struct FrameActorRender {
+        ActorFrameMotion motion;
+        LocalRenderPose body;
+        ActorWeaponPose weapon;
+    };
     struct FrameActor {
         struct Placement {
             m2::net::GameActorPose pose;
@@ -263,8 +281,10 @@ struct GameResources::Impl {
         std::optional<Placement> placement;
         bool heightChecked=false;
         std::optional<float> ground;
+        std::optional<std::size_t> renderIndex;
     };
     std::vector<FrameActor> frameActors;
+    std::vector<FrameActorRender> frameActorRenders;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
     std::map<std::uint32_t,ActorClock> actorClocks;
@@ -1234,10 +1254,16 @@ struct GameResources::Impl {
     }
     void BeginActorFrame(){
         frameActors.clear();
+        frameActorRenders.clear();
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto& actors=game.Actors();
         frameActors.reserve(actors.size());
-        for(const auto& entry:actors)frameActors.push_back({&entry.second,{},false,{}});
+        for(const auto& entry:actors)frameActors.push_back({&entry.second,{},false,{},{}});
+    }
+    const FrameActor* FindFrameActor(std::uint32_t vid)const{
+        const auto found=std::lower_bound(frameActors.begin(),frameActors.end(),vid,
+            [](const auto& item,std::uint32_t id){return item.actor->vid<id;});
+        return found!=frameActors.end()&&found->actor->vid==vid?&*found:nullptr;
     }
     const FrameActor::Placement& ActorFramePlacement(FrameActor& item){
         if(!item.placement){
@@ -1393,7 +1419,7 @@ struct GameResources::Impl {
         PruneDarkSummonCasts();
         actorFrustumCulls=actorBudgetCulls=0;enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;actorPlacements.clear();pickCandidates.clear();
         for(auto it=actorClocks.begin();it!=actorClocks.end();)if(!game.Actors().count(it->first))it=actorClocks.erase(it);else ++it;
-        struct Candidate {const m2::net::GameActor* actor;const m2::net::GameActorPose* pose;float priority,x,y,z;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
+        struct Candidate {FrameActor* item;float priority;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
         std::vector<Candidate> candidates;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
@@ -1409,28 +1435,28 @@ struct GameResources::Impl {
             for(auto& axis:bounds.maximum)axis*=actor.renderScale;
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds)){++actorsCulled;++actorFrustumCulls;continue;}
             const float priority=game.Target().requestedVid==actor.vid?-1.f:distance*(actorVisibleLast.count(actor.vid)?.9f:1.f);
-            candidates.push_back({&actor,&pose,priority,x,y,*ground,bounds,std::move(visual)});
+            candidates.push_back({&item,priority,bounds,std::move(visual)});
         }
-        std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.priority==b.priority?a.actor->vid<b.actor->vid:a.priority<b.priority;});
+        std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.priority==b.priority?a.item->actor->vid<b.item->actor->vid:a.priority<b.priority;});
         std::set<std::uint32_t> visible;
         const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();
         for(const auto& candidate:candidates){
             if(actorsVisible>=96){++actorsCulled;++actorBudgetCulls;continue;}
-            const auto& actor=*candidate.actor;const auto& pose=*candidate.pose;
+            const auto& actor=*candidate.item->actor;
             const auto& visual=candidate.visual;
             const auto& key=visual.key;
             if(!visual.view->HasModel(key)){++actorsCulled;++actorBudgetCulls;continue;}
-            const auto motion=SampleActorFrame(actor,pose,visual);const auto& clip=motion.clip;const double elapsed=motion.elapsed;const auto tint=ActorTint(candidate.x,candidate.y);
-            const auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,pose,
-                {{candidate.x,-candidate.y,candidate.z},pose.rotation},motion));
+            const auto& [motion,body,weapon]=ResolveActorFrame(*candidate.item,visual);
+            const auto& clip=motion.clip;
+            const double elapsed=motion.elapsed;
+            const float x=candidate.item->placement->x,y=candidate.item->placement->y;
+            const auto tint=ActorTint(x,y);
             if(visual.view->Draw(key,clip,terrainView.WorldToClip(),body.position,body.heading,elapsed,width,height,motion.loop,tint,
                                  body.tilt?&*body.tilt:nullptr,&motion.previous)){
                 CountActorTint(tint);
-                if(m2::net::IsPlayerActor(actor))
-                    ForRemoteWeaponHand(actor,clip,elapsed,motion.loop,[&](const std::string& weapon,const m2::model::Matrix4& hand){
-                        remoteGearView.DrawAttached(weapon,terrainView.WorldToClip(),body.position,body.heading,
-                            body.tilt?m2::model::ComposeAttachment(*body.tilt,hand):hand,width,height,tint);
-                    },&motion.previous);
+                for(std::size_t hand=0;hand<weapon.count;++hand)
+                    remoteGearView.DrawAttached(weapon.key,terrainView.WorldToClip(),body.position,body.heading,
+                                                weapon.hands[hand],width,height,tint);
                 if(clip=="maryeong"){
                     DrawRemoteDarkStrikePrep(actor,elapsed,body);
                     DrawRemoteSpiritStrikePrep(actor,elapsed,body);
@@ -1452,7 +1478,8 @@ struct GameResources::Impl {
                 visible.insert(actor.vid);auto bounds=candidate.bounds;bounds.enabled=!actor.dead;
                 if(!actor.dead)pickCandidates.push_back(bounds);
                 float sx=0,sy=0;
-                if(qaTerrainControls&&actorPlacements.size()<16&&m2::world::ProjectTerrain(terrainView.WorldToClip(),candidate.x,-candidate.y,candidate.z+80,sx,sy))actorPlacements.push_back({key,candidate.x,candidate.y,candidate.z,sx,sy});
+                const float ground=*candidate.item->ground;
+                if(qaTerrainControls&&actorPlacements.size()<16&&m2::world::ProjectTerrain(terrainView.WorldToClip(),x,-y,ground+80,sx,sy))actorPlacements.push_back({key,x,y,ground,sx,sy});
                 ++actorsVisible;if(actor.type==1){++npcsVisible;++npcDraws;}else if(m2::net::IsCombatTargetType(actor.type)){++enemiesVisible;++enemyDraws;}
                 if(clip=="idle")++actorIdleDraws;else if(clip=="walk")++actorWalkDraws;else if(clip=="run")++actorRunDraws;
                 if(m2::net::IsCombatTargetType(actor.type)){if(clip=="walk")++enemyWalkDraws;else if(clip=="run")++enemyRunDraws;
@@ -2313,7 +2340,6 @@ struct GameResources::Impl {
         }
         if(game.GetState()==m2::net::GameState::World)DrawGroundItems();
         if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors();else pickCandidates.clear();
-        frameActors.clear();
         if(characterView.Ready()) {
             UpdateArmor();
             const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
@@ -2360,6 +2386,8 @@ struct GameResources::Impl {
         if(!characterView.Ready() && terrainView.ProjectSpawn(px,py) && scale>0 && px>=0 && px<=1 && py>=0 && py<=1)
             DrawSprite(dev,"world_position",{(px*width-originX)/scale-12,(py*height-originY)/scale-12,24,24});
         DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev,cameraPosition);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights();DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
+        frameActors.clear();
+        frameActorRenders.clear();
         DrawTarget(dev);
         DrawCombatNotice(dev);
         if(!terrainError.empty()) {

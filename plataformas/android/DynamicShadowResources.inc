@@ -3,14 +3,6 @@
         rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2dynamic-shadow-v1"){terrainError="Catálogo de sombra dinámica incompatible";return false;}
         m2::world::DynamicShadowConfig config;if(!AssetBytes("dynamic-shadows/original.m2shadow",bytes,terrainError,56)||!m2::world::DecodeDynamicShadow(bytes.data(),bytes.size(),config,terrainError)||!dynamicShadow.Load(config,terrainError))return false;dynamicShadowSha=digest;return true;
     }
-    struct ActorFrameMotion {
-        std::string clip;
-        double elapsed=0;
-        bool loop=true,authoredBuff=false;
-        std::optional<float> classSkillHeading{};
-        double blendSeconds=.1;
-        m2::model::ActorPoseBlend previous{};
-    };
     ActorFrameMotion SampleUnblendedActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
         const auto interruptBow=[&](ActorFrameMotion frame){remoteBowLocomotion.erase(actor.vid);return frame;};
         if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))&&!pose.moving){
@@ -63,34 +55,45 @@
         }else{remoteBowPoseTransitions.erase(actor.vid);remoteBowSteps.erase(actor.vid);}
         return frame;
     }
+    const FrameActorRender& ResolveActorFrame(FrameActor& item,const ActorVisual& visual){
+        if(!item.renderIndex){
+            const auto& actor=*item.actor;
+            const auto& placement=*item.placement;
+            auto motion=SampleActorFrame(actor,placement.pose,visual);
+            auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,placement.pose,
+                {{placement.x,-placement.y,*item.ground},placement.pose.rotation},motion));
+            auto weapon=SampleRemoteWeaponPose(actor,motion,body);
+            frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon)});
+            item.renderIndex=frameActorRenders.size()-1;
+        }
+        return frameActorRenders[*item.renderIndex];
+    }
     void DrawActorShadows(){
         const auto& c=dynamicShadow.Pass().config;
         const auto local=ActorPosition();
-        struct Caster {const m2::net::GameActor* actor; m2::net::GameActorPose pose;std::array<float,3> position;float distance;ActorVisual visual;};std::vector<Caster> casters;
+        struct Caster {FrameActor* item;float distance;ActorVisual visual;};
+        std::vector<Caster> casters;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
             auto visual=FindActorVisual(actor);
             if(actor.dead||!visual.asset||!visual.view->HasModel(visual.key))continue;
-            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
-            if(!m2::world::DynamicShadowCaster(local,{x,-y,0},c.radius))continue;
-            const auto& ground=ActorFrameGround(item);
-            if(!ground)continue;
-            casters.push_back({&actor,pose,{x,-y,*ground},distance,std::move(visual)});
+            const auto& placement=ActorFramePlacement(item);
+            if(!m2::world::DynamicShadowCaster(local,{placement.x,-placement.y,0},c.radius)||!ActorFrameGround(item))continue;
+            casters.push_back({&item,placement.distance,std::move(visual)});
         }
-        std::sort(casters.begin(),casters.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.actor->vid<b.actor->vid:a.distance<b.distance;});unsigned rendered=0;
-        for(const auto& caster:casters){if(rendered>=96){dynamicShadow.BudgetCull();continue;}const auto& actor=*caster.actor;const auto motion=SampleActorFrame(actor,caster.pose,caster.visual);
-            const auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,caster.pose,
-                {caster.position,caster.pose.rotation},motion));
+        std::sort(casters.begin(),casters.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.item->actor->vid<b.item->actor->vid:a.distance<b.distance;});
+        unsigned rendered=0;
+        for(const auto& caster:casters){
+            if(rendered>=96){dynamicShadow.BudgetCull();continue;}
+            const auto& actor=*caster.item->actor;
+            const auto& [motion,body,weapon]=ResolveActorFrame(*caster.item,caster.visual);
             if(caster.visual.view->DrawShadow(caster.visual.key,motion.clip,dynamicShadow.Pass(),body.position,body.heading,
                                                motion.elapsed,motion.loop,body.tilt?&*body.tilt:nullptr,&motion.previous)){
                 dynamicShadow.Count(m2::net::IsCombatTargetType(actor.type)?2:3);++rendered;
-                if(m2::net::IsPlayerActor(actor))
-                    ForRemoteWeaponHand(actor,motion.clip,motion.elapsed,motion.loop,
-                        [&](const std::string& weapon,const m2::model::Matrix4& hand){
-                            remoteGearView.DrawShadowAttached(weapon,dynamicShadow.Pass(),body.position,body.heading,
-                                body.tilt?m2::model::ComposeAttachment(*body.tilt,hand):hand);
-                        },&motion.previous);
-            }}
+                for(std::size_t hand=0;hand<weapon.count;++hand)
+                    remoteGearView.DrawShadowAttached(weapon.key,dynamicShadow.Pass(),body.position,body.heading,weapon.hands[hand]);
+            }
+        }
     }
     void DrawWeaponShadow(const LocalRenderPose& pose){
         if(!weaponView.Ready()||weaponTracks.size()<3)return;
