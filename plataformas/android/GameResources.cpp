@@ -65,17 +65,22 @@
 #include <cstdio>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <deque>
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <iterator>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -128,6 +133,80 @@ std::string Hash(const unsigned char* bytes, std::size_t size) {
 bool Inside(Rect r, float x, float y) { return x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h; }
 std::atomic_bool streamingPaused{false};
 std::atomic_bool modelTrimRequested{false};
+
+enum class Diagnostic : std::size_t { Resources, Auth, Game, World, Count };
+class DiagnosticWriter {
+public:
+    ~DiagnosticWriter(){
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            stopping_=true;
+        }
+        changed_.notify_one();
+        if(worker_.joinable())worker_.join();
+    }
+    void Queue(Diagnostic kind,const std::string& directory,std::string contents){
+        constexpr std::array<const char*,static_cast<std::size_t>(Diagnostic::Count)> names{
+            "original-resources.json","auth-state.json","game-state.json","world-state.json"
+        };
+        const auto index=static_cast<std::size_t>(kind);
+        Snapshot snapshot{directory+"/"+names[index],std::move(contents)};
+        std::unique_lock<std::mutex> lock(mutex_);
+        if(!worker_.joinable()){
+            try{
+                worker_=std::thread([this]{Run();});
+            }catch(const std::system_error&){
+                lock.unlock();
+                Write(snapshot);
+                return;
+            }
+        }
+        pending_[index]=std::move(snapshot);
+        lock.unlock();
+        changed_.notify_one();
+    }
+private:
+    struct Snapshot {std::string path,contents;};
+    static void Write(const Snapshot& snapshot){
+        const auto temporary=snapshot.path+".tmp";
+        FILE* file=std::fopen(temporary.c_str(),"wb");
+        if(!file)return;
+        const auto bytes=std::fwrite(snapshot.contents.data(),1,snapshot.contents.size(),file);
+        const auto closed=std::fclose(file);
+        if(bytes!=snapshot.contents.size()||closed!=0||std::rename(temporary.c_str(),snapshot.path.c_str())!=0)
+            std::remove(temporary.c_str());
+    }
+    void Run(){
+        for(;;){
+            std::optional<Snapshot> current;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                changed_.wait(lock,[this]{
+                    return stopping_||std::any_of(pending_.begin(),pending_.end(),[](const auto& item){return item.has_value();});
+                });
+                for(std::size_t offset=0;offset<pending_.size();++offset){
+                    const auto index=(next_+offset)%pending_.size();
+                    if(!pending_[index])continue;
+                    current=std::exchange(pending_[index],std::nullopt);
+                    next_=(index+1)%pending_.size();
+                    break;
+                }
+                if(!current)return; // Shutdown drains one latest snapshot per file.
+            }
+            try{
+                Write(*current);
+            }catch(const std::exception&){
+                __android_log_print(ANDROID_LOG_WARN,"M2Portable","Unable to write diagnostic snapshot");
+            }
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::array<std::optional<Snapshot>,static_cast<std::size_t>(Diagnostic::Count)> pending_;
+    std::size_t next_=0;
+    bool stopping_=false;
+    std::thread worker_;
+};
 }
 
 extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nativeSetStreamingPaused(
@@ -141,6 +220,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nat
 struct GameResources::Impl {
     ANativeActivity* activity = nullptr;
     std::string directory, error;
+    mutable DiagnosticWriter diagnosticWriter;
     PackReader etc, icons, root, locale, scripts,outdoorA,outdoorB,outdoorC,outdoorA3,outdoorB3,outdoorC3,playerPc,playerPc2,npcPack,monsterPack;
     std::map<std::string,Texture> textures;
     std::map<std::string,Sprite> sprites;
@@ -437,71 +517,63 @@ struct GameResources::Impl {
 
     void Report() const {
         if (directory.empty()) return;
-        const std::string temporary=directory+"/original-resources.json.tmp";
-        if (FILE* file=std::fopen(temporary.c_str(),"w")) {
-            std::ostringstream json;
-            json << "{\"resources_loaded\":" << (ready?"true":"false") << ",\"error\":" << Quote(error)
-                 << ",\"process_id\":" << getpid()
-                 << ",\"page\":" << page << ",\"taps\":" << taps << ",\"transitions\":" << transitions
-                 << ",\"context_initializations\":" << initializations << ",\"surface\":[" << width << ',' << height
-                 << "],\"background_rect\":[0,0," << width << ',' << height << "],\"background_mode\":\"stretch\""
-                 << ",\"canvas\":[1024,768],\"scale\":" << scale << ",\"origin\":[" << originX << ',' << originY
-                 << "],\"python_button\":[" << originX+pythonButton.x*scale << ',' << originY+pythonButton.y*scale << ','
-                 << pythonButton.w*scale << ',' << pythonButton.h*scale << "],\"login_exit\":[" << originX+loginExit.x*scale << ',' << originY+(loginExit.y+LoginOffset())*scale << ','
-                 << loginExit.w*scale << ',' << loginExit.h*scale << "],\"python_visits\":" << pythonVisits << ",\"python_elements\":" << login.size()
-                 << ",\"login_connect\":[" << originX+loginConnect.x*scale << ',' << originY+(loginConnect.y+LoginOffset())*scale << ',' << loginConnect.w*scale << ',' << loginConnect.h*scale
-                 << "],\"user_field\":[" << originX+userField.x*scale << ',' << originY+(userField.y+LoginOffset())*scale << ',' << userField.w*scale << ',' << userField.h*scale
-                 << "],\"password_field\":[" << originX+passwordField.x*scale << ',' << originY+(passwordField.y+LoginOffset())*scale << ',' << passwordField.w*scale << ',' << passwordField.h*scale
-                 << "],\"user_bytes\":" << username.size() << ",\"password_bytes\":" << password.size() << ",\"text_revisions\":" << editRevisions
-                 << ",\"password_clears\":" << passwordClears << ",\"ime_visible\":" << (imeVisible?"true":"false") << ",\"ime_bottom\":" << imeBottom
-                 << ",\"selection_visits\":" << selectionVisits << ",\"selection_previews\":" << rosterPreviews.size()
-                 << ",\"entry_transition\":" << static_cast<int>(entryPhase)
-                 << ",\"select_previous\":[" << originX+selectLeft.x*scale << ',' << originY+selectLeft.y*scale << ',' << selectLeft.w*scale << ',' << selectLeft.h*scale
-                 << "],\"select_next\":[" << originX+selectRight.x*scale << ',' << originY+selectRight.y*scale << ',' << selectRight.w*scale << ',' << selectRight.h*scale
-                 << "],\"select_back\":[" << originX+selectExit.x*scale << ',' << originY+selectExit.y*scale << ',' << selectExit.w*scale << ',' << selectExit.h*scale << ']'
-                 << ",\"select_start\":[" << originX+selectStart.x*scale << ',' << originY+selectStart.y*scale << ',' << selectStart.w*scale << ',' << selectStart.h*scale << ']'
-                 << ",\"world_settings\":[" << originX+SettingsButtonRect().x*scale << ',' << originY+SettingsButtonRect().y*scale << ',' << SettingsButtonRect().w*scale << ',' << SettingsButtonRect().h*scale << ']'
-                 << ",\"settings_open\":" << (settingsOpen?"true":"false")
-                 << ",\"hud_size_percent\":" << SettingValue(Setting::Hud)
-                 << ",\"camera_center\":[" << originX+CameraCenterButton().x*scale << ',' << originY+CameraCenterButton().y*scale << ','
-                 << CameraCenterButton().w*scale << ',' << CameraCenterButton().h*scale << ']'
-                 << ",\"direct_route_stop\":[" << originX+DirectRouteButton().x*scale << ',' << originY+DirectRouteButton().y*scale << ','
-                 << DirectRouteButton().w*scale << ',' << DirectRouteButton().h*scale << ']'
-                 << ",\"world_walk_test\":[" << worldWalkTest.x << ',' << worldWalkTest.y << ',' << worldWalkTest.w << ',' << worldWalkTest.h << ']'
-                 << ",\"world_seam_test\":[" << worldSeamTest.x << ',' << worldSeamTest.y << ',' << worldSeamTest.w << ',' << worldSeamTest.h << ']'
-                 << ",\"world_target_test\":["<<worldTargetTest.x<<','<<worldTargetTest.y<<','<<worldTargetTest.w<<','<<worldTargetTest.h<<']'
-                 << ",\"target_probe_kind\":"<<Quote(targetProbeKind)<<",\"target_probe_available\":"<<(worldTargetTest.w>0?"true":"false")
-                 << ",\"world_target_close\":["<<originX+TargetCloseRect().x*scale<<','<<originY+TargetCloseRect().y*scale<<','
-                 <<TargetCloseRect().w*scale<<','<<TargetCloseRect().h*scale<<']'
-                 << ",\"world_npc_talk\":["<<originX+TalkRect().x*scale<<','<<originY+TalkRect().y*scale<<','<<TalkRect().w*scale<<','<<TalkRect().h*scale<<']'
-                 << ",\"world_attack\":["<<originX+AttackRect().x*scale<<','<<originY+AttackRect().y*scale<<','<<AttackRect().w*scale<<','<<AttackRect().h*scale<<']'
-                 << ",\"world_npc_close\":["<<originX+NpcCloseRect().x*scale<<','<<originY+NpcCloseRect().y*scale<<','<<NpcCloseRect().w*scale<<','<<NpcCloseRect().h*scale<<']'
-                 << ",\"world_shop_first_item\":["<<originX+ShopCellRect(0).x*scale<<','<<originY+ShopCellRect(0).y*scale<<','<<ShopCellRect(0).w*scale<<','<<ShopCellRect(0).h*scale<<']'
-                 ; QuickPotionDiagnostics(json);ChatDiagnostics(json);SettingsDiagnostics(json);InventoryControls(json);SessionControls(json);MobileControlsReport(json,true);SkillDiagnostics(json,true);CharacterDiagnostics(json,true);json << ",\"gameplay_ready\":false,\"packs\":[";
-            bool first=true;
-            for (const auto& item:packs) { if(!first)json<<',';first=false;json<<item.second; }
-            json << "],\"resources\":[";first=true;
-            for (const auto& item:records) { if(!first)json<<',';first=false;json<<item.second; }
-            json << "]}\n";
-            const std::string value=json.str();
-            std::fwrite(value.data(),1,value.size(),file);
-            std::fclose(file);
-            std::rename(temporary.c_str(),(directory+"/original-resources.json").c_str());
-        }
+        std::ostringstream json;
+        json << "{\"resources_loaded\":" << (ready?"true":"false") << ",\"error\":" << Quote(error)
+             << ",\"process_id\":" << getpid()
+             << ",\"page\":" << page << ",\"taps\":" << taps << ",\"transitions\":" << transitions
+             << ",\"context_initializations\":" << initializations << ",\"surface\":[" << width << ',' << height
+             << "],\"background_rect\":[0,0," << width << ',' << height << "],\"background_mode\":\"stretch\""
+             << ",\"canvas\":[1024,768],\"scale\":" << scale << ",\"origin\":[" << originX << ',' << originY
+             << "],\"python_button\":[" << originX+pythonButton.x*scale << ',' << originY+pythonButton.y*scale << ','
+             << pythonButton.w*scale << ',' << pythonButton.h*scale << "],\"login_exit\":[" << originX+loginExit.x*scale << ',' << originY+(loginExit.y+LoginOffset())*scale << ','
+             << loginExit.w*scale << ',' << loginExit.h*scale << "],\"python_visits\":" << pythonVisits << ",\"python_elements\":" << login.size()
+             << ",\"login_connect\":[" << originX+loginConnect.x*scale << ',' << originY+(loginConnect.y+LoginOffset())*scale << ',' << loginConnect.w*scale << ',' << loginConnect.h*scale
+             << "],\"user_field\":[" << originX+userField.x*scale << ',' << originY+(userField.y+LoginOffset())*scale << ',' << userField.w*scale << ',' << userField.h*scale
+             << "],\"password_field\":[" << originX+passwordField.x*scale << ',' << originY+(passwordField.y+LoginOffset())*scale << ',' << passwordField.w*scale << ',' << passwordField.h*scale
+             << "],\"user_bytes\":" << username.size() << ",\"password_bytes\":" << password.size() << ",\"text_revisions\":" << editRevisions
+             << ",\"password_clears\":" << passwordClears << ",\"ime_visible\":" << (imeVisible?"true":"false") << ",\"ime_bottom\":" << imeBottom
+             << ",\"selection_visits\":" << selectionVisits << ",\"selection_previews\":" << rosterPreviews.size()
+             << ",\"entry_transition\":" << static_cast<int>(entryPhase)
+             << ",\"select_previous\":[" << originX+selectLeft.x*scale << ',' << originY+selectLeft.y*scale << ',' << selectLeft.w*scale << ',' << selectLeft.h*scale
+             << "],\"select_next\":[" << originX+selectRight.x*scale << ',' << originY+selectRight.y*scale << ',' << selectRight.w*scale << ',' << selectRight.h*scale
+             << "],\"select_back\":[" << originX+selectExit.x*scale << ',' << originY+selectExit.y*scale << ',' << selectExit.w*scale << ',' << selectExit.h*scale << ']'
+             << ",\"select_start\":[" << originX+selectStart.x*scale << ',' << originY+selectStart.y*scale << ',' << selectStart.w*scale << ',' << selectStart.h*scale << ']'
+             << ",\"world_settings\":[" << originX+SettingsButtonRect().x*scale << ',' << originY+SettingsButtonRect().y*scale << ',' << SettingsButtonRect().w*scale << ',' << SettingsButtonRect().h*scale << ']'
+             << ",\"settings_open\":" << (settingsOpen?"true":"false")
+             << ",\"hud_size_percent\":" << SettingValue(Setting::Hud)
+             << ",\"camera_center\":[" << originX+CameraCenterButton().x*scale << ',' << originY+CameraCenterButton().y*scale << ','
+             << CameraCenterButton().w*scale << ',' << CameraCenterButton().h*scale << ']'
+             << ",\"direct_route_stop\":[" << originX+DirectRouteButton().x*scale << ',' << originY+DirectRouteButton().y*scale << ','
+             << DirectRouteButton().w*scale << ',' << DirectRouteButton().h*scale << ']'
+             << ",\"world_walk_test\":[" << worldWalkTest.x << ',' << worldWalkTest.y << ',' << worldWalkTest.w << ',' << worldWalkTest.h << ']'
+             << ",\"world_seam_test\":[" << worldSeamTest.x << ',' << worldSeamTest.y << ',' << worldSeamTest.w << ',' << worldSeamTest.h << ']'
+             << ",\"world_target_test\":["<<worldTargetTest.x<<','<<worldTargetTest.y<<','<<worldTargetTest.w<<','<<worldTargetTest.h<<']'
+             << ",\"target_probe_kind\":"<<Quote(targetProbeKind)<<",\"target_probe_available\":"<<(worldTargetTest.w>0?"true":"false")
+             << ",\"world_target_close\":["<<originX+TargetCloseRect().x*scale<<','<<originY+TargetCloseRect().y*scale<<','
+             <<TargetCloseRect().w*scale<<','<<TargetCloseRect().h*scale<<']'
+             << ",\"world_npc_talk\":["<<originX+TalkRect().x*scale<<','<<originY+TalkRect().y*scale<<','<<TalkRect().w*scale<<','<<TalkRect().h*scale<<']'
+             << ",\"world_attack\":["<<originX+AttackRect().x*scale<<','<<originY+AttackRect().y*scale<<','<<AttackRect().w*scale<<','<<AttackRect().h*scale<<']'
+             << ",\"world_npc_close\":["<<originX+NpcCloseRect().x*scale<<','<<originY+NpcCloseRect().y*scale<<','<<NpcCloseRect().w*scale<<','<<NpcCloseRect().h*scale<<']'
+             << ",\"world_shop_first_item\":["<<originX+ShopCellRect(0).x*scale<<','<<originY+ShopCellRect(0).y*scale<<','<<ShopCellRect(0).w*scale<<','<<ShopCellRect(0).h*scale<<']'
+             ; QuickPotionDiagnostics(json);ChatDiagnostics(json);SettingsDiagnostics(json);InventoryControls(json);SessionControls(json);MobileControlsReport(json,true);SkillDiagnostics(json,true);CharacterDiagnostics(json,true);json << ",\"gameplay_ready\":false,\"packs\":[";
+        bool first=true;
+        for (const auto& item:packs) { if(!first)json<<',';first=false;json<<item.second; }
+        json << "],\"resources\":[";first=true;
+        for (const auto& item:records) { if(!first)json<<',';first=false;json<<item.second; }
+        json << "]}\n";
+        diagnosticWriter.Queue(Diagnostic::Resources,directory,json.str());
     }
     void AuthReport()const {
         if(directory.empty())return;
-        const auto path=directory+"/auth-state.json",temporary=path+".tmp";
         std::ostringstream json;json<<"{\"state\":"<<Quote(m2::net::AuthClient::StateName(auth.GetState()))
             <<",\"code\":"<<Quote(auth.Code())<<",\"secure\":"<<(auth.Secure()?"true":"false")
             <<",\"attempts\":"<<authAttempts<<",\"successes\":"<<authSuccesses<<",\"host\":"<<Quote(endpoint.address)<<",\"port\":"<<endpoint.port
             <<",\"gameplay_ready\":false}\n";
-        const auto value=json.str();if(FILE* file=std::fopen(temporary.c_str(),"w")){std::fwrite(value.data(),1,value.size(),file);std::fclose(file);std::rename(temporary.c_str(),path.c_str());}
+        diagnosticWriter.Queue(Diagnostic::Auth,directory,json.str());
     }
     void GameReport()const {
         if(directory.empty())return;
         unsigned count=0;for(const auto& character:game.Characters())if(character.id)++count;
-        const auto path=directory+"/game-state.json",temporary=path+".tmp";
         std::ostringstream json;json<<"{\"state\":"<<Quote(m2::net::GameClient::StateName(game.GetState()))
             <<",\"code\":"<<Quote(game.Code())<<",\"secure\":"<<(game.Secure()?"true":"false")
             <<",\"occupied_slots\":"<<count<<",\"slot_count\":4,\"selected_slot\":"<<selectedSlot
@@ -515,7 +587,7 @@ struct GameResources::Impl {
         json<<"],\"left_control\":["<<originX+selectLeft.x*scale<<','<<originY+selectLeft.y*scale<<','<<selectLeft.w*scale<<','<<selectLeft.h*scale
             <<"],\"right_control\":["<<originX+selectRight.x*scale<<','<<originY+selectRight.y*scale<<','<<selectRight.w*scale<<','<<selectRight.h*scale
             <<"],\"exit_control\":["<<originX+selectExit.x*scale<<','<<originY+selectExit.y*scale<<','<<selectExit.w*scale<<','<<selectExit.h*scale<<"]}\n";
-        const auto value=json.str();if(FILE* file=std::fopen(temporary.c_str(),"w")){std::fwrite(value.data(),1,value.size(),file);std::fclose(file);std::rename(temporary.c_str(),path.c_str());}
+        diagnosticWriter.Queue(Diagnostic::Game,directory,json.str());
     }
     std::string LightingReport()const {
         std::ostringstream out;out<<",\"lighting_map\":"<<Quote(terrainShadowMap);
@@ -535,7 +607,6 @@ struct GameResources::Impl {
         const auto& interaction=game.NpcInteraction();
         unsigned shopItems=0;for(const auto& tab:interaction.shop.tabs)for(const auto& item:tab.items)if(item.vnum)++shopItems;
         const m2::net::GameShopItem* selectedItem=interaction.shop.open&&shopTab<interaction.shop.tabs.size()&&shopSelected>=0&&shopSelected<40?&interaction.shop.tabs[shopTab].items[shopSelected]:nullptr;
-        const auto path=directory+"/world-state.json",temporary=path+".tmp";
         std::ostringstream json;json<<"{\"state\":"<<Quote(m2::net::GameClient::StateName(game.GetState()))
             <<",\"secure\":"<<(game.Secure()?"true":"false")<<",\"main_character_ready\":"<<(world.mainCharacterReady?"true":"false")
             <<",\"points_ready\":"<<(world.pointsReady?"true":"false")<<",\"terrain_loaded\":"<<(terrainView.Ready()?"true":"false")
@@ -707,7 +778,7 @@ struct GameResources::Impl {
             json<<"{\"key\":"<<Quote(item.key)<<",\"x\":"<<item.x<<",\"y\":"<<item.y<<",\"height\":"<<item.z
                 <<",\"screen_x\":"<<item.sx<<",\"screen_y\":"<<item.sy<<'}';}
         json<<']';HudDiagnostics(json);CharacterDiagnostics(json,false);ActorCombatDiagnostics(json);InventoryDiagnostics(json);WeaponDiagnostics(json);ArmorDiagnostics(json);BattleDiagnostics(json);WorldActionDiagnostics(json);GroundItemDiagnostics(json);MobileControlsReport(json,false);SkillDiagnostics(json,false);OffensiveDiagnostics(json);SpinEffectDiagnostics(json);PulseEffectDiagnostics(json);StrikeEffectDiagnostics(json);StompEffectDiagnostics(json);SwordShotEffectDiagnostics(json);json<<",\"remote_warrior_sound_requests\":"<<remoteWarriorSoundRequests<<",\"remote_class_sound_requests\":"<<remoteClassSoundRequests;json<<",\"error\":"<<Quote(terrainError)<<",\"page\":"<<page<<",\"gameplay_ready\":false}\n";
-        const auto value=json.str();if(FILE* file=std::fopen(temporary.c_str(),"w")){std::fwrite(value.data(),1,value.size(),file);std::fclose(file);std::rename(temporary.c_str(),path.c_str());}
+        diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void ResetWorld(bool keepQuestTravel=false,bool keepPinnedQuest=false) {
         CloseChat();ReadLatestChat();chatDraft.clear();chatStatus.clear();
