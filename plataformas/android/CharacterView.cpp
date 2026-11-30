@@ -18,36 +18,57 @@
 
 namespace {
 void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisable(state);}
-// The surrounding d3dlite renderer caches state. Restore every state directly
-// touched here, including the entry VAO's EBO and the active texture unit.
-struct State {
-    GLint program=0,vao=0,array=0,element=0,active=0,texture=0,sampler=0;
-    GLint viewport[4]{},scissor[4]{},depthFunction=0,cullMode=0,frontFace=0;
-    GLint srcRGB=0,dstRGB=0,srcAlpha=0,dstAlpha=0,equationRGB=0,equationAlpha=0;
+// d3dlite caches GL state. Each scope restores the state its operation writes.
+struct ArrayBufferBinding {
+    GLint buffer=0;
+    ArrayBufferBinding(){glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);}
+    ~ArrayBufferBinding(){glBindBuffer(GL_ARRAY_BUFFER,buffer);}
+};
+struct VertexBindings {
+    ArrayBufferBinding array;
+    GLint vao=0;
+    VertexBindings(){glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);}
+    ~VertexBindings(){glBindVertexArray(vao);} // The VAO also restores its index buffer.
+};
+struct DrawBindings {
+    VertexBindings vertices;
+    GLint program=0;
+    DrawBindings(){glGetIntegerv(GL_CURRENT_PROGRAM,&program);}
+    ~DrawBindings(){glUseProgram(program);}
+};
+struct TextureUnitZeroBinding {
+    GLint active=0,texture=0,sampler=0;
+    TextureUnitZeroBinding(){
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);
+        glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
+    }
+    ~TextureUnitZeroBinding(){
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D,texture);
+        glBindSampler(0,sampler);
+        glActiveTexture(active);
+    }
+};
+struct ActorDrawState {
+    DrawBindings bindings;
+    TextureUnitZeroBinding textures;
+    GLint viewport[4]{},depthFunction=0;
     GLboolean depth=0,blend=0,cull=0,scissorTest=0,stencil=0,discard=0,offset=0,depthMask=0,colorMask[4]{};
     GLfloat depthRange[2]{};
-    State(){
-        glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
-        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array);glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&element);
-        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);glActiveTexture(GL_TEXTURE0);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
-        glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SCISSOR_BOX,scissor);
-        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);glGetIntegerv(GL_CULL_FACE_MODE,&cullMode);glGetIntegerv(GL_FRONT_FACE,&frontFace);
+    ActorDrawState(){
+        glGetIntegerv(GL_VIEWPORT,viewport);
+        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);
         glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
         glGetFloatv(GL_DEPTH_RANGE,depthRange);
-        glGetIntegerv(GL_BLEND_SRC_RGB,&srcRGB);glGetIntegerv(GL_BLEND_DST_RGB,&dstRGB);
-        glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcAlpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&dstAlpha);
-        glGetIntegerv(GL_BLEND_EQUATION_RGB,&equationRGB);glGetIntegerv(GL_BLEND_EQUATION_ALPHA,&equationAlpha);
         depth=glIsEnabled(GL_DEPTH_TEST);blend=glIsEnabled(GL_BLEND);cull=glIsEnabled(GL_CULL_FACE);scissorTest=glIsEnabled(GL_SCISSOR_TEST);
         stencil=glIsEnabled(GL_STENCIL_TEST);discard=glIsEnabled(GL_RASTERIZER_DISCARD);offset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
     }
-    ~State(){
-        glUseProgram(program);glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,array);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,element);
-        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,sampler);glActiveTexture(active);
-        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
+    ~ActorDrawState(){
+        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
         glDepthFunc(depthFunction);glDepthMask(depthMask);glDepthRangef(depthRange[0],depthRange[1]);
-        glCullFace(cullMode);glFrontFace(frontFace);glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);
-        glBlendFuncSeparate(srcRGB,dstRGB,srcAlpha,dstAlpha);glBlendEquationSeparate(equationRGB,equationAlpha);
+        glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);
         Enabled(GL_DEPTH_TEST,depth);Enabled(GL_BLEND,blend);Enabled(GL_CULL_FACE,cull);Enabled(GL_SCISSOR_TEST,scissorTest);
         Enabled(GL_STENCIL_TEST,stencil);Enabled(GL_RASTERIZER_DISCARD,discard);Enabled(GL_POLYGON_OFFSET_FILL,offset);
     }
@@ -260,7 +281,8 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     if(!animations.Count()&&!animations.Reset(data,error))return false;
     a.textures.reserve(data.materials.size());
     a.materials.reserve(data.materials.size());
-    State state;
+    VertexBindings vertices;
+    TextureUnitZeroBinding textures;
     if(sharedProgram&&*sharedProgram&&(*sharedProgram)->MatchesContext()){
         a.program=*sharedProgram;
     }else{
@@ -313,7 +335,7 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
                 return false;
             }
             a.textures.push_back(texture);
-            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);
+            glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
@@ -340,7 +362,7 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     // Validate with a candidate so failed validation or GPU allocation leaves
     // both the resident collection and current playback unchanged.
     auto next=a.animations;if(!next.Add(name,data,error))return false;
-    State state;
+    ArrayBufferBinding binding;
     if(!a.UploadPoseBuffer(name,data,error))return false;
     a.animations=std::move(next);a.UpdateStats();return true;
 }
@@ -364,7 +386,8 @@ bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
         m2::model::LocalFramePose pose;
         if(!m2::model::SampleLocalBlend(local->second,{0,0,0},&clips.begin()->second,{},.5f,pose,error)||!prepared.Deform(pose.composite,vertices,error))return false;
     }
-    State state;GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(GL_ARRAY_BUFFER,buffer);
+    ArrayBufferBinding binding;
+    GLuint buffer=0;glGenBuffers(1,&buffer);glBindBuffer(GL_ARRAY_BUFFER,buffer);
     glBufferData(GL_ARRAY_BUFFER,mesh.vertices.size()*sizeof(m2::model::PoseVertex),nullptr,GL_DYNAMIC_DRAW);
     if(!buffer||glGetError()!=GL_NO_ERROR){if(buffer)glDeleteBuffers(1,&buffer);error="No se pudo reservar la pose local";return false;}
     if(a.localBuffer)glDeleteBuffers(1,&a.localBuffer);
@@ -532,7 +555,7 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
         !std::all_of(position.begin(),position.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(tint.begin(),tint.end(),[](float value){return std::isfinite(value)&&value>=0&&value<=1;}))return false;
     const auto clip=a.poseBuffers.find(name);if(clip==a.poseBuffers.end() || !clip->second)return false;
-    State state;
+    ActorDrawState state;
     glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
     glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
@@ -551,7 +574,7 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
     const Transition active=skeletal?Transition{}:transition;
     if(skeletal){a.BindLocalFrame(true);++a.stats.skeletonDraws;}else a.BindPose(clip->second,sample,0,3,true);
     a.BindTransition(active,shader.previousBlend,shader.previousWeight,true);
-    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    glBindSampler(0,0);
     for(const auto& material:a.materials){
         glUniform1i(shader.alphaCutout,material.cutout?1:0);
         glBindTexture(GL_TEXTURE_2D,material.texture);
@@ -573,7 +596,8 @@ const CharacterViewStats& CharacterView::Stats()const{return impl_->stats;}
 bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const m2::model::FrameSample& sample,const std::array<float,16>* attachment,const Transition& transition,bool skeletal){
     auto& a=*this;const auto buffer=a.poseBuffers.find(name);
     if(eglGetCurrentContext()==EGL_NO_CONTEXT||!pass.program||buffer==a.poseBuffers.end()||!std::isfinite(heading)||!std::all_of(position.begin(),position.end(),[](float f){return std::isfinite(f);}))return false;
-    State state;glUseProgram(pass.program);glUniformMatrix4fv(pass.camera,1,GL_FALSE,pass.projection.clip.data());auto matrix=ModelMatrix(position,heading);if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());glUniform1f(pass.blend,skeletal?0.f:sample.alpha);glUniform3fv(pass.color,1,pass.config.color.data());
+    DrawBindings bindings;
+    glUseProgram(pass.program);glUniformMatrix4fv(pass.camera,1,GL_FALSE,pass.projection.clip.data());auto matrix=ModelMatrix(position,heading);if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());glUniform1f(pass.blend,skeletal?0.f:sample.alpha);glUniform3fv(pass.color,1,pass.config.color.data());
     glBindVertexArray(a.vao);const Transition active=skeletal?Transition{}:transition;
     if(skeletal){a.BindLocalFrame(false);++a.stats.skeletonShadowDraws;}else a.BindPose(buffer->second,sample,0,3,false);
     a.BindTransition(active,pass.previousBlend,pass.previousWeight,false);
