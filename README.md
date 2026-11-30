@@ -1,3 +1,7 @@
+# Hito 200 · Recuperación gráfica del mapa por etapas
+
+Android **1.0.160** reconstruye el mapa por etapas al recrear el contexto gráfico de una sesión activa. [Alcance y estado del hito](HITO-200.md).
+
 # Hito 199 · Recuperación de habitantes por turnos
 
 Android **1.0.159** restaura los modelos de NPC y monstruos por bloques cuando se recrea el contexto gráfico de un mapa abierto. [Alcance y estado del hito](HITO-199.md).

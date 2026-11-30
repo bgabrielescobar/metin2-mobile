@@ -33,10 +33,10 @@
             return true;
         };
     }
-    static bool ReadTerrainShadows(AAssetManager* manager,const m2::world::TerrainScene& scene,
+    static bool ReadTerrainShadows(AAssetManager* manager,const m2::world::TerrainScene::CellMap& cells,
                                    TerrainView::ShadowImages& images,std::string& error,const std::atomic_bool& cancelled){
         const auto read=TerrainShadowReader(manager,&cancelled);
-        for(const auto& [key,cell]:scene.Cells()){
+        for(const auto& [key,cell]:cells){
             if(!read(cell,images[key],error))return false;
         }
         return true;
@@ -46,12 +46,4 @@
         characterLight=lighting.character;
         terrainShadowSha=std::move(lighting.digest);
         terrainShadowMap=terrainScene.Center().mapName;
-    }
-    bool PrepareTerrainShadows(){
-        auto* manager=activity?activity->assetManager:nullptr;
-        TerrainLighting lighting;
-        if(!ReadTerrainLighting(manager,terrainScene.Center().mapName,lighting,terrainError)||
-           !terrainView.SetShadows(terrainScene,lighting.background,TerrainShadowReader(manager),terrainError))return false;
-        PublishTerrainLighting(std::move(lighting));
-        return true;
     }

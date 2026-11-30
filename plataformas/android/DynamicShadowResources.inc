@@ -22,11 +22,6 @@
         dynamicShadowSha=std::move(prepared.manifestSha);
         return true;
     }
-    bool PrepareDynamicShadows(){
-        PreparedDynamicShadows prepared;
-        return ReadDynamicShadows(activity?activity->assetManager:nullptr,prepared,terrainError)&&
-            InstallDynamicShadows(std::move(prepared));
-    }
     ActorFrameMotion SampleUnblendedActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
         const auto interruptBow=[&](ActorFrameMotion frame){remoteBowLocomotion.erase(actor.vid);return frame;};
         if((m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))&&!pose.moving){

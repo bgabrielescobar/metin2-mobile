@@ -24,14 +24,14 @@
         unsigned uploadedFrames=0;
         bool started=false;
     };
-    static bool ReadWater(AAssetManager* manager,const m2::world::TerrainScene& scene,PreparedWater& prepared,
+    static bool ReadWater(AAssetManager* manager,const std::string& map,
+                          const m2::world::TerrainScene::CellMap& cells,PreparedWater& prepared,
                           std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
         if(!ReadAssetBytes(manager,"world-water/manifest.json",bytes,failure,2*1024*1024,cancelled))return false;
         prepared.digest=Hash(bytes.data(),bytes.size());
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        const auto& map=scene.Center().mapName;
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
            std::string_view(catalog["format"].GetString())!="m2water-v1"||
            !catalog.HasMember("maps")||!catalog["maps"].IsObject()||!catalog["maps"].HasMember(map.c_str())){
@@ -61,7 +61,7 @@
         }
         const auto read=WaterReader(manager,cancelled);
         std::size_t bytesUsed=WaterView::TextureBytes;
-        for(const auto& [key,cell]:scene.Cells()){
+        for(const auto& [key,cell]:cells){
             auto& mesh=prepared.cells[key];
             if(!read(cell,mesh,failure))return false;
             bytesUsed+=mesh.vertices.size()*sizeof(m2::world::WaterVertex);
@@ -96,13 +96,6 @@
         waterMap=terrainScene.Center().mapName;
         waterFogSplit=prepared.fogSplit;
         return MapInstallProgress::Complete;
-    }
-    bool PrepareWater(){
-        PreparedWater prepared;
-        if(!ReadWater(activity?activity->assetManager:nullptr,terrainScene,prepared,terrainError))return false;
-        MapInstallProgress progress;
-        do{progress=StepWater(prepared);}while(progress==MapInstallProgress::Pending);
-        return progress==MapInstallProgress::Complete;
     }
     std::string WaterReport()const {
         std::ostringstream out;const auto& s=waterView.Stats();

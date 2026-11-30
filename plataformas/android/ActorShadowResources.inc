@@ -30,13 +30,12 @@
         }
         actorShadowCells.swap(next);
     }
-    static bool ReadActorShadows(AAssetManager* manager,const m2::world::TerrainScene& scene,
-                                 PreparedActorShadows& prepared,std::string& error,
+    static bool ReadActorShadows(AAssetManager* manager,const std::string& map,
+                                 const m2::world::TerrainScene::CellMap& cells,PreparedActorShadows& prepared,std::string& error,
                                  const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
         if(!ReadAssetBytes(manager,"actor-shadows/manifest.json",bytes,error,256*1024,cancelled))return false;
         prepared.digest=Hash(bytes.data(),bytes.size());
-        const auto& map=scene.Center().mapName;
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
@@ -45,7 +44,7 @@
             error="Catálogo de sombras de actores incompatible";
             return false;
         }
-        for(const auto& [key,cell]:scene.Cells()){
+        for(const auto& [key,cell]:cells){
             if(!ReadActorShadowCell(manager,cell,prepared.cells[key],error,cancelled))return false;
         }
         return true;
@@ -55,12 +54,6 @@
         actorShadowSha=std::move(prepared.digest);
         actorShadowMap=terrainScene.Center().mapName;
         actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;
-    }
-    bool PrepareActorShadows(){
-        PreparedActorShadows prepared;
-        if(!ReadActorShadows(activity?activity->assetManager:nullptr,terrainScene,prepared,terrainError))return false;
-        PublishActorShadows(std::move(prepared));
-        return true;
     }
     std::array<float,3> ActorTint(float mapX,float mapY)const{
         unsigned cellX=0,cellY=0;float localX=0,localY=0;
