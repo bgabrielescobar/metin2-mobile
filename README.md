@@ -1,3 +1,7 @@
+# Hito 197 · Catálogos del mapa en segundo plano
+
+Android **1.0.157** prepara los catálogos de habitantes y botín al entrar al mapa. [Alcance y estado del hito](HITO-197.md).
+
 # Hito 196 · Carga inicial de habitantes por turnos
 
 La versión **1.0.156** prepara en segundo plano los habitantes que deben estar listos antes de entrar al mapa y sube sus modelos por bloques. [Alcance y estado del hito](HITO-196.md).

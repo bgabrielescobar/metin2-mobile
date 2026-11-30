@@ -43,11 +43,12 @@
         ResetGroundModels();
         groundModels.clear();groundCatalog.clear();groundFallback.clear();groundManifestSha.clear();
     }
-    bool LoadGroundCatalog(){
-        ClearGroundView();std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("drops/manifest.json",bytes,groundError,4*1024*1024))return false;
+    static bool ReadGroundCatalog(AAssetManager* manager,PreparedGroundCatalog& prepared,
+                                  std::string& failure,const std::atomic_bool& cancelled){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"drops/manifest.json",bytes,failure,4*1024*1024,&cancelled))return false;
         rapidjson::Document data;data.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        const auto fail=[this](){groundError="Catálogo de drops inválido";groundModels.clear();groundCatalog.clear();groundFallback.clear();return false;};
+        const auto fail=[&](){failure="Catálogo de drops inválido";return false;};
         const auto hex=[](const std::string& value){return value.size()==16&&std::all_of(value.begin(),value.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});};
         if(data.HasParseError()||!data.IsObject()||!data.HasMember("format")||!data["format"].IsString()||std::string(data["format"].GetString())!="m2ground-items-v1"||
            !data.HasMember("models")||!data["models"].IsObject()||data["models"].MemberCount()<2||data["models"].MemberCount()>256||
@@ -65,15 +66,28 @@
                 asset.minimum[axis]=row["minimum"][axis].GetFloat();asset.maximum[axis]=row["maximum"][axis].GetFloat();
                 if(!std::isfinite(asset.minimum[axis])||!std::isfinite(asset.maximum[axis])||asset.minimum[axis]>asset.maximum[axis])return fail();
             }
-            if(!groundModels.emplace(key,asset).second)return fail();
+            if(!prepared.models.emplace(key,asset).second)return fail();
         }
-        groundFallback=data["fallback"].GetString();if(!groundModels.count(groundFallback))return fail();
+        prepared.fallback=data["fallback"].GetString();if(!prepared.models.count(prepared.fallback))return fail();
         for(const auto& row:data["items"].GetArray()){
+            if(cancelled.load(std::memory_order_relaxed))return false;
             if(!row.IsObject()||!row.HasMember("vnum")||!row["vnum"].IsUint()||!row["vnum"].GetUint()||!row.HasMember("model")||!row["model"].IsString())return fail();
-            const std::string key=row["model"].GetString();if(!groundModels.count(key)||!groundCatalog.emplace(row["vnum"].GetUint(),key).second)return fail();
+            const std::string key=row["model"].GetString();if(!prepared.models.count(key)||!prepared.items.emplace(row["vnum"].GetUint(),key).second)return fail();
         }
-        if(!groundCatalog.count(1)||!groundView.SetLighting(characterLight)){groundError="Recursos o luz original de drops inválidos";return false;}
-        groundManifestSha=Hash(bytes.data(),bytes.size());return true;
+        if(!prepared.items.count(1)){failure="Falta el modelo de Yang en el catálogo de drops";return false;}
+        prepared.manifestSha=Hash(bytes.data(),bytes.size());return true;
+    }
+    bool InstallGroundCatalog(PreparedGroundCatalog&& prepared){
+        ClearGroundView();
+        if(!groundView.SetLighting(characterLight)){
+            groundError="Luz original de drops inválida";
+            return false;
+        }
+        groundModels=std::move(prepared.models);
+        groundCatalog=std::move(prepared.items);
+        groundFallback=std::move(prepared.fallback);
+        groundManifestSha=std::move(prepared.manifestSha);
+        return true;
     }
     static GroundLoadResult PrepareGroundModel(AAssetManager* manager,const GroundAsset& asset,const std::atomic_bool& cancelled){
         GroundLoadResult result;

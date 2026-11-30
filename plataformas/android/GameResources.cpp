@@ -423,6 +423,23 @@ struct GameResources::Impl {
     std::vector<ActorPlacement> actorPlacements;
     std::vector<m2::world::ActorPickCandidate> pickCandidates;
     struct ActorLabel {std::string name;unsigned level=0;};
+    struct ActorDefenseSphere {m2::net::SkillContactPoint offset;double radius;};
+    struct PreparedActorCatalog {
+        std::map<std::string,ActorAsset> assets;
+        std::map<std::uint16_t,std::string> races;
+        std::map<std::uint16_t,ActorLabel> labels;
+        std::map<std::string,ActorDefenseSphere> defenseSpheres;
+        std::array<ActorDefenseSphere,8> playerDefenseSpheres{};
+        std::string manifestSha,labelsSha;
+        bool streamModels=false;
+    };
+    struct PreparedGroundCatalog {
+        std::map<std::string,GroundAsset> models;
+        std::map<std::uint32_t,std::string> items;
+        std::string fallback,manifestSha;
+    };
+    std::map<std::string,ActorDefenseSphere> actorDefenseSpheres;
+    std::array<ActorDefenseSphere,8> playerDefenseSpheres{};
     std::map<std::uint16_t,ActorLabel> targetLabels;
     std::string targetLabelsSha,targetName;
     unsigned targetLevel=0;
@@ -1037,12 +1054,14 @@ struct GameResources::Impl {
         }
         return true;
     }
-    bool LoadActorCatalog() {
+    static bool ReadActorCatalog(AAssetManager* manager,const std::string& mapName,
+                                 PreparedActorCatalog& prepared,std::string& failure,
+                                 const std::atomic_bool& cancelled) {
         std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("actors/manifest.json",bytes,actorError,1024*1024))return false;
-        actorManifestSha=Hash(bytes.data(),bytes.size());rapidjson::Document catalog;
+        if(!ReadAssetBytes(manager,"actors/manifest.json",bytes,failure,1024*1024,&cancelled))return false;
+        prepared.manifestSha=Hash(bytes.data(),bytes.size());rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        const auto fail=[&](){actorError="Catálogo de actores inválido";actorAssets.clear();actorRaces.clear();return false;};
+        const auto fail=[&](){failure="Catálogo de actores inválido";return false;};
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
            !catalog.HasMember("models")||!catalog["models"].IsArray()||
            catalog["models"].Empty()||catalog["models"].Size()>64)return fail();
@@ -1053,13 +1072,11 @@ struct GameResources::Impl {
         if(!scoped&&format!="m2actors-v3"&&format!="m2actors-v2"&&format!="m2actors-v1")return fail();
         std::set<std::string> activeKeys,allKeys;
         std::set<std::uint16_t> catalogueRaces;
-        const auto& mapName=terrainScene.Center().mapName;
-        streamActorModels=false;
         if(measured){
             if(!catalog.HasMember("streamed_maps")||!catalog["streamed_maps"].IsArray()||catalog["streamed_maps"].Size()>64)return fail();
             for(const auto& map:catalog["streamed_maps"].GetArray()){
                 if(!map.IsString())return fail();
-                if(map.GetString()==mapName)streamActorModels=true;
+                if(map.GetString()==mapName)prepared.streamModels=true;
             }
         }
         if(scoped){
@@ -1072,6 +1089,7 @@ struct GameResources::Impl {
             }
         }
         for(const auto& model:catalog["models"].GetArray()){
+            if(cancelled.load(std::memory_order_relaxed))return false;
             if(!model.IsObject()||!model.HasMember("key")||!model["key"].IsString()||!model.HasMember("races")||
                !model["races"].IsArray()||!model.HasMember("animations")||!model["animations"].IsObject())return fail();
             const std::string key=model["key"].GetString();
@@ -1083,10 +1101,10 @@ struct GameResources::Impl {
             for(const auto& race:races.GetArray()){
                 if(!race.IsUint()||!race.GetUint()||race.GetUint()>65535||catalogueRaces.size()>=512||
                    !catalogueRaces.insert(std::uint16_t(race.GetUint())).second)return fail();
-                if(active)actorRaces.emplace(std::uint16_t(race.GetUint()),key);
+                if(active)prepared.races.emplace(std::uint16_t(race.GetUint()),key);
             }
             if(!active)continue;
-            auto& asset=actorAssets[key];const auto& animations=model["animations"];
+            auto& asset=prepared.assets[key];const auto& animations=model["animations"];
             if(measured){
                 if(!model.HasMember("gpu_bytes")||!model["gpu_bytes"].IsUint64()||!model["gpu_bytes"].GetUint64()||
                    model["gpu_bytes"].GetUint64()>ActorView::DefaultGpuBudget)return fail();
@@ -1131,7 +1149,7 @@ struct GameResources::Impl {
             if(asset.files.size()!=animations.MemberCount())return fail();
             if(!declaredBounds){
                 ActorView::Clips clips;
-                if(!ReadActorClips(asset,clips,actorError))return false;
+                if(!ReadActorClips(manager,asset,clips,failure,&cancelled))return false;
                 for(unsigned i=0;i<clips.size();++i){
                     const auto& data=clips[i].second;
                     const std::array<float,3> low{data.minX,data.minY,data.minZ},high{data.maxX,data.maxY,data.maxZ};
@@ -1143,27 +1161,39 @@ struct GameResources::Impl {
                 }
             }
         }
-        if(scoped&&actorAssets.size()!=activeKeys.size())return fail();
-        return LoadActorDefense(allKeys)&&LoadGroundCatalog()&&LoadTargetLabels(catalogueRaces);
+        if(scoped&&prepared.assets.size()!=activeKeys.size())return fail();
+        return ReadActorDefense(manager,allKeys,prepared,failure,&cancelled)&&
+            ReadTargetLabels(manager,catalogueRaces,prepared,failure,&cancelled);
     }
-    bool LoadTargetLabels(const std::set<std::uint16_t>& catalogueRaces) {
-        std::vector<std::uint8_t> bytes;if(!AssetBytes("target-labels-es.json",bytes,actorError,128*1024))return false;
+    static bool ReadTargetLabels(AAssetManager* manager,const std::set<std::uint16_t>& catalogueRaces,
+                                 PreparedActorCatalog& prepared,std::string& failure,
+                                 const std::atomic_bool* cancelled) {
+        std::vector<std::uint8_t> bytes;if(!ReadAssetBytes(manager,"target-labels-es.json",bytes,failure,128*1024,cancelled))return false;
         rapidjson::Document data;data.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        const auto fail=[&](){actorError="Nombres originales de objetivos inválidos";targetLabels.clear();return false;};
+        const auto fail=[&](){failure="Nombres originales de objetivos inválidos";return false;};
         if(data.HasParseError()||!data.IsObject()||!data.HasMember("format")||!data["format"].IsString()||
            std::string(data["format"].GetString())!="m2target-labels-v1"||!data.HasMember("actor_manifest_sha256")||
-           !data["actor_manifest_sha256"].IsString()||data["actor_manifest_sha256"].GetString()!=actorManifestSha||
+           !data["actor_manifest_sha256"].IsString()||data["actor_manifest_sha256"].GetString()!=prepared.manifestSha||
            !data.HasMember("labels")||!data["labels"].IsArray()||data["labels"].Empty()||data["labels"].Size()>512)return fail();
-        targetLabels.clear();
         for(const auto& row:data["labels"].GetArray()){
             if(!row.IsObject()||!row.HasMember("race")||!row["race"].IsUint()||row["race"].GetUint()>65535||
                !catalogueRaces.count(std::uint16_t(row["race"].GetUint()))||!row.HasMember("name")||!row["name"].IsString()||
                !row["name"].GetStringLength()||row["name"].GetStringLength()>128||!row.HasMember("level")||!row["level"].IsUint()||row["level"].GetUint()>1000)return fail();
             const std::string name(row["name"].GetString(),row["name"].GetStringLength());
             if(std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32;})||
-               !targetLabels.emplace(std::uint16_t(row["race"].GetUint()),ActorLabel{name,row["level"].GetUint()}).second)return fail();
+               !prepared.labels.emplace(std::uint16_t(row["race"].GetUint()),ActorLabel{name,row["level"].GetUint()}).second)return fail();
         }
-        targetLabelsSha=Hash(bytes.data(),bytes.size());return true;
+        prepared.labelsSha=Hash(bytes.data(),bytes.size());return true;
+    }
+    void PublishActorCatalog(PreparedActorCatalog&& prepared){
+        actorAssets=std::move(prepared.assets);
+        actorRaces=std::move(prepared.races);
+        actorManifestSha=std::move(prepared.manifestSha);
+        targetLabels=std::move(prepared.labels);
+        targetLabelsSha=std::move(prepared.labelsSha);
+        actorDefenseSpheres=std::move(prepared.defenseSpheres);
+        playerDefenseSpheres=prepared.playerDefenseSpheres;
+        streamActorModels=prepared.streamModels;
     }
     const m2::net::GameActor* SelectedActor()const {
         const auto found=game.Actors().find(game.Target().requestedVid);
@@ -2131,6 +2161,7 @@ struct GameResources::Impl {
         streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();
         actorAssets.clear();actorRaces.clear();actorManifestSha.clear();
         targetLabels.clear();targetLabelsSha.clear();
+        actorDefenseSpheres.clear();playerDefenseSpheres={};
     }
     void ClearTerrainResources(){
         dynamicShadow.Destroy();dynamicShadowSha.clear();
@@ -2153,8 +2184,10 @@ struct GameResources::Impl {
         PreparedBuildings buildings;
         PreparedTrees trees;
         PreparedWater water;
+        PreparedActorCatalog actorCatalog;
+        PreparedGroundCatalog groundCatalog;
         std::map<std::string,std::string> resources;
-        std::string failure;
+        std::string failure,actorFailure;
         std::uint64_t cpuUs=0;
         bool ready=false;
     };
@@ -2216,6 +2249,8 @@ struct GameResources::Impl {
             ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
             ReadTrees(manager,result.scene.Center().mapName,result.trees,result.failure,&cancelled)&&
             ReadWater(manager,result.scene,result.water,result.failure,&cancelled)&&
+            ReadActorCatalog(manager,result.scene.Center().mapName,result.actorCatalog,result.actorFailure,cancelled)&&
+            ReadGroundCatalog(manager,result.groundCatalog,result.failure,cancelled)&&
             !cancelled.load(std::memory_order_relaxed);
         result.cpuUs=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count();
@@ -2241,7 +2276,9 @@ struct GameResources::Impl {
     }
     MapInstallProgress StepEntryActors(TerrainEntryUpload& upload){
         if(!upload.actorCatalogReady){
-            if(!LoadActorCatalog()||!BeginActorViews())return MapInstallProgress::Failed;
+            if(!InstallGroundCatalog(std::move(upload.prepared.groundCatalog))||!BeginActorViews())
+                return MapInstallProgress::Failed;
+            PublishActorCatalog(std::move(upload.prepared.actorCatalog));
             upload.actorCatalogReady=true;
             return streamActorModels?MapInstallProgress::Complete:MapInstallProgress::Pending;
         }
@@ -2379,6 +2416,7 @@ struct GameResources::Impl {
                 auto result=job.get();
                 terrainEntryCpuUs=result.cpuUs;
                 if(!result.ready){
+                    actorError=std::move(result.actorFailure);
                     terrainError=std::move(result.failure);
                     FailTerrainEntry();
                     return;

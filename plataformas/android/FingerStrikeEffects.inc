@@ -10,25 +10,22 @@
     };
     std::optional<FingerStrikeVisual> localFingerStrike;
     std::map<std::uint32_t,FingerStrikeVisual> remoteFingerStrikes;
-    struct ActorDefenseSphere {m2::net::SkillContactPoint offset;double radius;};
-    std::map<std::string,ActorDefenseSphere> actorDefenseSpheres;
-    std::array<ActorDefenseSphere,8> playerDefenseSpheres;
     struct FingerStrikeDefender {std::uint32_t generation;m2::net::SkillContactPoint center;};
     std::map<std::uint32_t,FingerStrikeDefender> fingerStrikeDefenders;
 
-    bool LoadActorDefense(const std::set<std::string>& modelKeys){
-        actorDefenseSpheres.clear();
+    static bool ReadActorDefense(AAssetManager* manager,const std::set<std::string>& modelKeys,
+                                 PreparedActorCatalog& prepared,std::string& failure,
+                                 const std::atomic_bool* cancelled){
         std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("actors/defense.json",bytes,actorError,32*1024))return false;
+        if(!ReadAssetBytes(manager,"actors/defense.json",bytes,failure,32*1024,cancelled))return false;
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        const auto fail=[this](){actorError="Esferas de defensa de actores incompatibles";return false;};
+        const auto fail=[&](){failure="Esferas de defensa de actores incompatibles";return false;};
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
            std::string(catalog["format"].GetString())!="m2actor-defense-v1"||
            !catalog.HasMember("actor_manifest_sha256")||!catalog["actor_manifest_sha256"].IsString()||
-           catalog["actor_manifest_sha256"].GetString()!=actorManifestSha||
+           catalog["actor_manifest_sha256"].GetString()!=prepared.manifestSha||
            !catalog.HasMember("models")||!catalog["models"].IsObject()||catalog["models"].MemberCount()>modelKeys.size())return fail();
-        std::map<std::string,ActorDefenseSphere> spheres;
         for(auto it=catalog["models"].MemberBegin();it!=catalog["models"].MemberEnd();++it){
             const std::string key=it->name.GetString();
             const auto& values=it->value;
@@ -36,18 +33,17 @@
             for(const auto& value:values.GetArray())
                 if(!value.IsNumber()||!std::isfinite(value.GetDouble())||std::abs(value.GetDouble())>=1000.)return fail();
             ActorDefenseSphere sphere{{values[0].GetDouble(),values[1].GetDouble(),values[2].GetDouble()},values[3].GetDouble()};
-            if(sphere.radius<=0||!spheres.emplace(key,sphere).second)return fail();
+            if(sphere.radius<=0||!prepared.defenseSpheres.emplace(key,sphere).second)return fail();
         }
-        if(!catalog.HasMember("players")||!catalog["players"].IsArray()||catalog["players"].Size()!=playerDefenseSpheres.size())return fail();
-        for(unsigned race=0;race<playerDefenseSpheres.size();++race){
+        if(!catalog.HasMember("players")||!catalog["players"].IsArray()||catalog["players"].Size()!=prepared.playerDefenseSpheres.size())return fail();
+        for(unsigned race=0;race<prepared.playerDefenseSpheres.size();++race){
             const auto& values=catalog["players"][race];
             if(!values.IsArray()||values.Size()!=4)return fail();
             for(const auto& value:values.GetArray())
                 if(!value.IsNumber()||!std::isfinite(value.GetDouble())||std::abs(value.GetDouble())>=1000.)return fail();
             if(values[3].GetDouble()<=0)return fail();
-            playerDefenseSpheres[race]={{values[0].GetDouble(),values[1].GetDouble(),values[2].GetDouble()},values[3].GetDouble()};
+            prepared.playerDefenseSpheres[race]={{values[0].GetDouble(),values[1].GetDouble(),values[2].GetDouble()},values[3].GetDouble()};
         }
-        actorDefenseSpheres.swap(spheres);
         return true;
     }
 
