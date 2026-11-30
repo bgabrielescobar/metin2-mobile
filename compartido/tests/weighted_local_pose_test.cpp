@@ -177,6 +177,38 @@ void CheckBranchMaskInheritance(){
     skeleton[0].parent=4;
     Check(!BuildBoneWeights(skeleton,0,{},weights,error)&&weights.empty(),"Invalid hierarchy fails");
 }
+
+void CheckBoneSocket(){
+    auto first=Fixture(2,2,true);
+    auto second=Fixture(6,6,true);
+    constexpr float diagonal=.7071067812f;
+    for(auto* clip:{&first,&second}){
+        clip->transforms[0].flags|=2;
+        clip->transforms[0].orientation={0,0,diagonal,diagonal};
+    }
+
+    BoneSocket socket;
+    std::string error;
+    Check(BindBoneSocket(first.skeleton,"tip",Translation(2),socket,error),
+          "Resolve the attachment to a named joint");
+    LocalPosePlayback playback;
+    Check(playback.Play(first,0,0,0)&&playback.Play(second,0,1,0),"Start a blend for the attachment");
+    SkeletalPose pose;
+    Check(playback.Evaluate(first,.5,pose,error),"Build the shared pose for body and accessories");
+    Matrix4 matrix;
+    Check(SampleBoneSocket(pose,socket,matrix),"Compute the socket from the mixed world matrix");
+    Near(matrix[12],-4,"The socket includes the blended root and rotated child translation");
+    Near(matrix[13],2,"The local socket offset follows the bone rotation");
+    Near(matrix[1],1,"The socket inherits orientation");
+    Near(pose.composite[1][12],-2,"Skinning applies the inverse bind separately");
+
+    auto invalid=Translation(0);
+    invalid.position[1]=std::numeric_limits<float>::quiet_NaN();
+    Check(!BindBoneSocket(first.skeleton,"tip",invalid,socket,error),"Reject a non-finite socket offset");
+    Check(!SampleBoneSocket(pose,socket,matrix)&&matrix==Matrix4{},"Failed binding clears the socket and sample output");
+    first.skeleton[0].name="tip";
+    Check(!BindBoneSocket(first.skeleton,"tip",{},socket,error),"Reject an ambiguous attachment name");
+}
 }
 int main(){
     try{
@@ -213,6 +245,7 @@ int main(){
         CheckRateChanges();
         CheckBoneMasks();
         CheckBranchMaskInheritance();
+        CheckBoneSocket();
         std::cout<<"PASS weighted local poses, sparse tracks, hierarchy, quaternion signs and input validation\n";
         return 0;
     }catch(const std::exception& error){

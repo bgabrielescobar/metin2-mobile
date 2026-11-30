@@ -15,6 +15,16 @@ struct WeightedLocalControl {
 struct SkeletalPose {
     std::vector<Matrix4> world,composite;
 };
+struct BoneSocket {
+    std::size_t index=static_cast<std::size_t>(-1);
+    Matrix4 offset{};
+};
+// Resolve once against the skeleton used to evaluate poses for this socket.
+bool BindBoneSocket(const std::vector<SkeletonBone>& skeleton,std::string_view bone,
+                    const LocalTransform& offset,BoneSocket& output,std::string& error);
+// Returns the socket in skeleton space. Apply the actor transform separately.
+// Use the same skeleton as BindBoneSocket, with identical bone order.
+bool SampleBoneSocket(const SkeletalPose& pose,const BoneSocket& socket,Matrix4& output);
 bool ValidBoneWeights(const std::vector<float>& weights,std::size_t boneCount);
 struct BoneBranchWeight {
     std::string_view bone;

@@ -9,6 +9,18 @@ bool UnitWeight(float weight){
     return std::isfinite(weight)&&weight>=0&&weight<=1;
 }
 
+enum class BoneLookup { Missing, Ambiguous, Found };
+BoneLookup FindBone(const std::vector<SkeletonBone>& skeleton,std::string_view name,std::size_t& index){
+    index=skeleton.size();
+    if(name.empty())return BoneLookup::Missing;
+    for(std::size_t i=0;i<skeleton.size();++i){
+        if(skeleton[i].name!=name)continue;
+        if(index!=skeleton.size())return BoneLookup::Ambiguous;
+        index=i;
+    }
+    return index==skeleton.size()?BoneLookup::Missing:BoneLookup::Found;
+}
+
 bool ValidTransform(const LocalTransform& t){
     if(t.flags&~7u)return false;
     for(float v:t.position)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
@@ -47,6 +59,38 @@ bool ValidBoneWeights(const std::vector<float>& weights,std::size_t boneCount){
     return boneCount<=512&&weights.size()==boneCount&&std::all_of(weights.begin(),weights.end(),UnitWeight);
 }
 
+bool BindBoneSocket(const std::vector<SkeletonBone>& skeleton,std::string_view bone,
+                    const LocalTransform& offset,BoneSocket& output,std::string& error){
+    output={};
+    error.clear();
+    if(skeleton.empty()||skeleton.size()>512||!ValidTransform(offset)){
+        error="Esqueleto o transformación inválidos para el punto de anclaje";
+        return false;
+    }
+    std::size_t index=0;
+    const auto match=FindBone(skeleton,bone,index);
+    if(match!=BoneLookup::Found){
+        error=match==BoneLookup::Ambiguous?"Nombre de anclaje ambiguo":"Hueso de anclaje ausente";
+        return false;
+    }
+    output={index,LocalTransformMatrix(offset)};
+    return true;
+}
+
+bool SampleBoneSocket(const SkeletalPose& pose,const BoneSocket& socket,Matrix4& output){
+    if(socket.index>=pose.world.size()){
+        output={};
+        return false;
+    }
+    const auto transform=ComposeAttachment(pose.world[socket.index],socket.offset);
+    if(!std::all_of(transform.begin(),transform.end(),[](float value){return std::isfinite(value);})){
+        output={};
+        return false;
+    }
+    output=transform;
+    return true;
+}
+
 bool BuildBoneWeights(const std::vector<SkeletonBone>& skeleton,float defaultWeight,
                       const std::vector<BoneBranchWeight>& overrides,
                       std::vector<float>& output,std::string& error){
@@ -61,13 +105,10 @@ bool BuildBoneWeights(const std::vector<SkeletonBone>& skeleton,float defaultWei
     for(const auto& rule:overrides){
         if(rule.bone.empty()||!UnitWeight(rule.weight))
             return fail("Nombre o peso inválido en la máscara");
-        std::size_t index=count;
-        for(std::size_t i=0;i<count;++i){
-            if(skeleton[i].name!=rule.bone)continue;
-            if(index!=count)return fail("Nombre de hueso ambiguo en la máscara");
-            index=i;
-        }
-        if(index==count)return fail("Hueso de máscara ausente en el esqueleto");
+        std::size_t index=0;
+        const auto match=FindBone(skeleton,rule.bone,index);
+        if(match==BoneLookup::Ambiguous)return fail("Nombre de hueso ambiguo en la máscara");
+        if(match==BoneLookup::Missing)return fail("Hueso de máscara ausente en el esqueleto");
         if(weights[index]>=0)return fail("Hueso de máscara repetido");
         weights[index]=rule.weight;
     }
