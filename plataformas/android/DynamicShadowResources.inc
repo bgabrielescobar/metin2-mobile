@@ -106,9 +106,17 @@
         }
     }
     void DrawDynamicShadows(const LocalRenderPose& pose){
-        if(!dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80}))return;
-        if(characterView.DrawShadow(dynamicShadow.Pass(),pose.position,pose.heading,modelSeconds,pose.tilt?&*pose.tilt:nullptr))dynamicShadow.Count(0,characterView.Stats().shadowFrame);DrawWeaponShadow(pose);DrawActorShadows();
-        const bool ok=dynamicShadow.End(qaTerrainControls);terrainView.SetDynamicShadow(ok?dynamicShadow.Texture():0,dynamicShadow.Pass().projection.texture);objectView.SetDynamicShadow(ok?dynamicShadow.Texture():0,dynamicShadow.Pass().projection.texture);
+        const auto& pass=dynamicShadow.Pass();
+        GLuint texture=0;
+        if(dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80})){
+            if(characterView.DrawShadow(pass,pose.position,pose.heading,modelSeconds,pose.tilt?&*pose.tilt:nullptr))
+                dynamicShadow.Count(0,characterView.Stats().shadowFrame);
+            DrawWeaponShadow(pose);
+            DrawActorShadows();
+            if(dynamicShadow.End(qaTerrainControls))texture=dynamicShadow.Texture();
+        }
+        terrainView.SetDynamicShadow(texture,pass.projection.texture);
+        objectView.SetDynamicShadow(texture,pass.projection.texture);
     }
     std::string DynamicShadowReport()const {
         const auto& s=dynamicShadow.Stats();std::ostringstream out;

@@ -4,9 +4,13 @@
 #include <memory>
 #include <string>
 struct DynamicShadowPass {
-    GLuint program=0;GLint camera=-1,model=-1,blend=-1,color=-1,previousBlend=-1,previousWeight=-1;
+    GLint model=-1,blend=-1,previousBlend=-1,previousWeight=-1;
     m2::world::DynamicShadowProjection projection;
     m2::world::DynamicShadowConfig config;
+    bool Active()const{return active_;}
+private:
+    friend class DynamicShadowView;
+    bool active_=false;
 };
 struct DynamicShadowStats {
     std::uint64_t frames=0,draws=0,readbacks=0,maskChanges=0,gpuBytes=0,errors=0;
@@ -23,6 +27,7 @@ public:
     bool End(bool inspect);
     void Count(unsigned kind,unsigned frame=0);
     void BudgetCull();
+    // Projection and configuration can be read at any time. Draw only between Begin and End.
     const DynamicShadowPass& Pass()const;
     const DynamicShadowStats& Stats()const;
     GLuint Texture()const;

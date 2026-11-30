@@ -595,14 +595,17 @@ bool CharacterView::Ready()const{
 const CharacterViewStats& CharacterView::Stats()const{return impl_->stats;}
 bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const m2::model::FrameSample& sample,const std::array<float,16>* attachment,const Transition& transition,bool skeletal){
     auto& a=*this;const auto buffer=a.poseBuffers.find(name);
-    if(eglGetCurrentContext()==EGL_NO_CONTEXT||!pass.program||buffer==a.poseBuffers.end()||!std::isfinite(heading)||!std::all_of(position.begin(),position.end(),[](float f){return std::isfinite(f);}))return false;
-    DrawBindings bindings;
-    glUseProgram(pass.program);glUniformMatrix4fv(pass.camera,1,GL_FALSE,pass.projection.clip.data());auto matrix=ModelMatrix(position,heading);if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());glUniform1f(pass.blend,skeletal?0.f:sample.alpha);glUniform3fv(pass.color,1,pass.config.color.data());
+    if(!pass.Active()||buffer==a.poseBuffers.end()||!std::isfinite(heading)||
+       !std::all_of(position.begin(),position.end(),[](float f){return std::isfinite(f);}))return false;
+    auto matrix=ModelMatrix(position,heading);
+    if(attachment)matrix=m2::model::ComposeAttachment(matrix,*attachment);
+    glUniformMatrix4fv(pass.model,1,GL_FALSE,matrix.data());
+    glUniform1f(pass.blend,skeletal?0.f:sample.alpha);
     glBindVertexArray(a.vao);const Transition active=skeletal?Transition{}:transition;
     if(skeletal){a.BindLocalFrame(false);++a.stats.skeletonShadowDraws;}else a.BindPose(buffer->second,sample,0,3,false);
     a.BindTransition(active,pass.previousBlend,pass.previousWeight,false);
     glDrawElements(GL_TRIANGLES,a.stats.indices,GL_UNSIGNED_INT,nullptr);
-    a.UnbindTransition(active,false);glUniform1f(pass.previousWeight,0.f);
+    a.UnbindTransition(active,false);
     if(glGetError()!=GL_NO_ERROR)return false;++a.stats.shadowDraws;a.stats.shadowFrame=sample.first;return true;
 }
 bool CharacterView::DrawShadow(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,
