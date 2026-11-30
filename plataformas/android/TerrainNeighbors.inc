@@ -1,0 +1,149 @@
+    struct PreparedNeighbors {
+        m2::world::TerrainScene::NeighborPlan plan;
+        m2::world::TerrainScene::CellMap cells;
+        TerrainView::ShadowImages shadows;
+        ActorShadowCells actorTints;
+        std::map<m2::world::TerrainScene::CellKey,m2::world::WaterCell> water;
+        std::map<std::string,std::string> resources;
+        bool ready=false;
+    };
+    struct NeighborJob {
+        m2::world::TerrainScene::CellKey target;
+        std::uint64_t revision;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<PreparedNeighbors> result;
+    };
+    std::optional<NeighborJob> neighborJob;
+    std::optional<PreparedNeighbors> preparedNeighbors;
+    std::uint64_t neighborLoads=0,neighborHits=0;
+
+    void PollNeighborLoad(){
+        if(!neighborJob||neighborJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        auto job=std::move(*neighborJob);
+        neighborJob.reset();
+        if(job.cancelled->load(std::memory_order_relaxed)||job.revision!=terrainScene.Revision())return;
+        try{
+            preparedNeighbors=job.result.get();
+        }catch(const std::exception&){
+            // Suppress further speculation for this target until it changes.
+            auto& failed=preparedNeighbors.emplace();
+            failed.plan.target=job.target;
+            failed.plan.revision=job.revision;
+        }
+    }
+    void CancelNeighborLoad(){
+        preparedNeighbors.reset();
+        if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
+        PollNeighborLoad();
+    }
+    void JoinNeighborLoad(){
+        CancelNeighborLoad();
+        neighborJob.reset();
+    }
+    static PreparedNeighbors ReadNeighborLoad(AAssetManager* manager,const TerrainPacks& packs,
+        m2::world::TerrainScene::NeighborPlan plan,const std::atomic_bool& cancelled){
+        PreparedNeighbors result;
+        std::string error;
+        const auto read=TerrainReader(packs,result.resources,&cancelled);
+        const auto shadow=TerrainShadowReader(manager,&cancelled);
+        const auto water=WaterReader(manager,&cancelled);
+        result.plan=std::move(plan);
+        if(!m2::world::TerrainScene::ReadNeighbors(read,result.plan,result.cells,error,&cancelled))return result;
+        for(const auto& [key,cell]:result.cells){
+            if(!shadow(cell,result.shadows[key],error)||
+               !ReadActorShadowCell(manager,cell,result.actorTints[key],error,&cancelled)||
+               !water(cell,result.water[key],error)){
+                result.cells.clear();result.shadows.clear();result.actorTints.clear();result.water.clear();result.resources.clear();
+                return result;
+            }
+        }
+        result.ready=true;
+        return result;
+    }
+    void AdvanceNeighborLoad(){
+        if(page!=4||game.GetState()!=m2::net::GameState::World||!terrainView.Ready()||
+           streamingPaused.load(std::memory_order_relaxed)){
+            CancelNeighborLoad();
+            return;
+        }
+        PollNeighborLoad();
+        if(!moving||!movementCellValid||!characterView.Ready()||
+           terrainView.Stats().revision!=terrainScene.Revision()||waterView.Stats().revision!=terrainScene.Revision())return;
+        constexpr float LookAhead=3000.f;
+        const auto radians=heading*(3.141592654f/180.f);
+        const auto x=std::int64_t(GlobalX())+std::lround(LookAhead*std::sin(radians));
+        const auto y=std::int64_t(GlobalY())+std::lround(LookAhead*std::cos(radians));
+        if(x<0||y<0||x>INT32_MAX||y>INT32_MAX)return;
+        m2::world::TerrainScene::NeighborPlan plan;
+        if(!terrainScene.PlanNeighbor(static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),plan))return;
+        if(preparedNeighbors&&preparedNeighbors->plan.revision==plan.revision&&preparedNeighbors->plan.target==plan.target)return;
+        if(neighborJob){
+            if(neighborJob->revision!=plan.revision||neighborJob->target!=plan.target)CancelNeighborLoad();
+            return;
+        }
+        if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
+        preparedNeighbors.reset();
+        const auto target=plan.target;
+        const auto revision=plan.revision;
+        try{
+            auto cancelled=std::make_shared<std::atomic_bool>(false);
+            auto result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),plan=std::move(plan),cancelled]() mutable {
+                    return ReadNeighborLoad(manager,packs,std::move(plan),*cancelled);
+                });
+            neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(result)});
+            ++neighborLoads;
+        }catch(const std::exception&){
+            auto& failed=preparedNeighbors.emplace();
+            failed.plan.target=target;
+            failed.plan.revision=revision;
+        }
+    }
+    bool EnsureScene(std::int32_t worldX,std::int32_t worldY){
+        const auto revision=terrainScene.Revision();
+        PollNeighborLoad();
+        std::optional<PreparedNeighbors> cached;
+        if(preparedNeighbors&&preparedNeighbors->ready){
+            m2::world::TerrainScene::NeighborPlan target;
+            if(terrainScene.PlanNeighbor(worldX,worldY,target)&&target.revision==preparedNeighbors->plan.revision&&
+               target.target==preparedNeighbors->plan.target){
+                cached=std::move(preparedNeighbors);
+                preparedNeighbors.reset();
+                if(!terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError))
+                    cached.reset();
+            }
+        }
+        if(!cached){
+            const auto& center=terrainScene.Center();
+            const auto x=std::int64_t(worldX)-center.baseX;
+            const auto y=std::int64_t(worldY)-center.baseY;
+            const auto size=m2::world::MapTerrain::CellSize;
+            if(x<0||y<0||x/size!=center.cellX||y/size!=center.cellY)CancelNeighborLoad();
+            if(!terrainScene.Update(TerrainReader(),worldX,worldY,terrainError))return false;
+        }
+        if(terrainScene.Revision()==revision)return true;
+        CancelNeighborLoad();
+        auto water=WaterReader();
+        if(cached){
+            water=[&cached](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
+                auto node=cached->water.extract({cell.cellX,cell.cellY});
+                if(node.empty()){error="Falta el agua de una celda precargada";return false;}
+                out=std::move(node.mapped());
+                return true;
+            };
+        }
+        if(!terrainView.Sync(terrainScene,terrainError,cached?&cached->shadows:nullptr)||
+           !waterView.Sync(terrainScene,water,terrainError)||
+           !SyncActorShadows(cached?&cached->actorTints:nullptr)){
+            movementCellValid=false;
+            return false;
+        }
+        if(cached){
+            records.merge(cached->resources);
+            ++neighborHits;
+        }
+        ++sceneCellChanges;
+        worldWalkTest={};worldSeamTest={};seamSearchAttempted=walkSearchAttempted=false;
+        Report();WorldReport();
+        return true;
+    }

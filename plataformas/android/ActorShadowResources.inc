@@ -11,7 +11,7 @@
                               bytes,error,m2::world::ActorShadowMapBytes,cancelled)&&
             m2::world::DecodeActorShadowMap(bytes.data(),bytes.size(),error);
     }
-    bool SyncActorShadows(){
+    bool SyncActorShadows(ActorShadowCells* prepared=nullptr){
         if(!terrainScene.Ready()){terrainError="No hay terreno para las sombras de actores";return false;}
         auto* manager=activity?activity->assetManager:nullptr;
         const auto& map=terrainScene.Center().mapName;
@@ -19,6 +19,10 @@
         for(const auto& [key,cell]:terrainScene.Cells()){
             if(const auto found=actorShadowCells.find(key);actorShadowMap==map&&found!=actorShadowCells.end()){
                 next.emplace(key,found->second);
+            }else if(prepared){
+                auto node=prepared->extract(key);
+                if(node.empty()){terrainError="Falta el tinte de una celda precargada";return false;}
+                next.insert(std::move(node));
             }else if(!ReadActorShadowCell(manager,cell,next[key],terrainError))return false;
         }
         actorShadowCells=std::move(next);actorShadowMap=map;

@@ -228,7 +228,7 @@ void main(){
     }
     void Counts(){stats.cells=std::uint32_t(cells.size());stats.vertices=stats.cells*16641;stats.indices=stats.cells*98304;stats.geometryBytes=0;stats.textureBytes=materialBytes;stats.materialLayers=materialCount;stats.anisotropy=anisotropy;
         stats.shadowCells=0;stats.shadowBytes=0;for(const auto& item:cells){stats.geometryBytes+=item.second.geometry;stats.textureBytes+=item.second.image;if(item.second.shadow){++stats.shadowCells;stats.shadowBytes+=256*256*4;}}}
-    bool Sync(const m2::world::TerrainScene& scene,std::string& error){
+    bool Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared=nullptr){
         error.clear();if(!scene.Ready()||scene.Cells().size()>9){error="Ventana de terreno inválida.";return false;}
         if(stats.revision==scene.Revision()&&!cells.empty())return true;
         std::map<Key,Cell> pending;
@@ -236,7 +236,8 @@ void main(){
             std::size_t usedBytes=stats.geometryBytes+stats.textureBytes;
             for(const auto& item:scene.Cells()){
                 if(cells.find(item.first)!=cells.end())continue;
-                if(!AddCell(item.first,item.second,pending,usedBytes,error))throw std::runtime_error(error);
+                const auto* shadow=prepared?&prepared->at(item.first):nullptr;
+                if(!AddCell(item.first,item.second,pending,usedBytes,error,shadow))throw std::runtime_error(error);
             }
         }catch(const std::exception& cause){for(auto& item:pending)Delete(item.second);error=cause.what();return false;}
         const auto uploaded=pending.size();std::uint64_t evicted=0;
@@ -322,10 +323,10 @@ bool TerrainView::CommitLoad(std::uint64_t revision,const m2::world::TerrainShad
 }
 std::size_t TerrainView::StagedCells()const{return staged_?staged_->view->cells.size():0;}
 void TerrainView::CancelLoad(){staged_.reset();}
-bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error){
+bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared){
     if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||
        impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);
-    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;return impl_->Sync(scene,error);
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;return impl_->Sync(scene,error,prepared);
 }
 bool TerrainView::SetMaterials(const std::vector<TerrainMaterial>& data,std::string& error){
     auto& a=*impl_;error.clear();if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||data.empty()||data.size()>32){error="Materiales de terreno incompatibles";return false;}State state;

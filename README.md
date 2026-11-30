@@ -1,3 +1,7 @@
+# Hito 190 · Precarga de celdas vecinas en Android
+
+La versión **1.0.150** adelanta la lectura y decodificación de terreno, agua y sombras cerca de un límite de celda. Aplica la precarga cuando coincide con el cruce real. [Alcance y estado del hito](HITO-190.md).
+
 # Hito 189 · Carga de sombras fijas en Android
 
 La versión **1.0.149** prepara en segundo plano las sombras fijas y los mapas de tinte de personajes. La sombra fija se sube con su celda inicial y la iluminación entra en servicio al publicar el terreno. [Alcance y estado del hito](HITO-189.md).

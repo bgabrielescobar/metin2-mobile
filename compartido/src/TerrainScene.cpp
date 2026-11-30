@@ -40,6 +40,20 @@ void Validate(const TerrainData& data,const TerrainData& info,TerrainScene::Cell
     }),"Geometría de celda no finita");
     Need(std::all_of(data.indices.begin(),data.indices.end(),[&](std::uint16_t i){return i<data.vertices.size();}),"Índice de celda inválido");
 }
+bool ReadCell(const ResourceReader& reader,const TerrainData& map,TerrainScene::CellKey key,
+              TerrainData& data,std::string& error,const std::atomic_bool* cancelled){
+    const auto x=std::int64_t(map.baseX)+std::int64_t(key.first)*Extent+Extent/2;
+    const auto y=std::int64_t(map.baseY)+std::int64_t(key.second)*Extent+Extent/2;
+    Need(x<=INT32_MAX&&y<=INT32_MAX,"Centro de celda desbordado");
+    return MapTerrain::Load(reader,static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),data,error,cancelled);
+}
+TerrainData UpdateSeed(const TerrainData& current,unsigned x,unsigned y,std::int32_t worldX,std::int32_t worldY){
+    auto seed=Metadata(current);
+    seed.cellX=x;seed.cellY=y;
+    seed.spawnX=float(std::int64_t(worldX)-current.baseX-std::int64_t(x)*Extent);
+    seed.spawnY=float(std::int64_t(worldY)-current.baseY-std::int64_t(y)*Extent);
+    return seed;
+}
 }
 const TerrainData& TerrainScene::Center()const{
     const auto found=cells_.find(center_);if(found!=cells_.end())return found->second;
@@ -63,16 +77,57 @@ bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::
     const auto& current=Center();unsigned x=0,y=0;
     if(!Position(current,worldX,worldY,x,y)){error="La posición requiere cargar otro mapa";return false;}
     if(CellKey{x,y}==center_)return true;
-    auto seed=Metadata(current);seed.cellX=x;seed.cellY=y;
-    seed.spawnX=float(std::int64_t(worldX)-current.baseX-std::int64_t(x)*Extent);
-    seed.spawnY=float(std::int64_t(worldY)-current.baseY-std::int64_t(y)*Extent);
-    return Build(reader,std::move(seed),true,error);
+    return Build(reader,UpdateSeed(current,x,y,worldX,worldY),true,error);
 }
-bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error,
-                         const std::atomic_bool* cancelled){
+bool TerrainScene::PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan& plan)const{
+    unsigned x=0,y=0;
+    if(!Ready()||!Position(Center(),worldX,worldY,x,y)||CellKey{x,y}==center_||
+       !cells_.count({x,y}))return false;
+    const auto residentBytes=Bytes(cells_);
+    if(residentBytes>=MaxCpuBytes)return false;
+    plan={Metadata(Center()),{x,y},{},MaxCpuBytes-residentBytes,revision_};
+    for(unsigned ny=y?y-1:0;ny<=std::min(y+1,plan.map.mapCellsY-1);++ny){
+        for(unsigned nx=x?x-1:0;nx<=std::min(x+1,plan.map.mapCellsX-1);++nx){
+            if(!cells_.count({nx,ny}))plan.missing.emplace_back(nx,ny);
+        }
+    }
+    return !plan.missing.empty();
+}
+bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan& plan,CellMap& output,
+                                 std::string& error,const std::atomic_bool* cancelled){
     error.clear();
     try{
-        Need(bool(reader),"No hay lector de recursos del mapa");
+        CellMap pending;
+        std::size_t remaining=plan.availableBytes;
+        for(const auto& key:plan.missing){
+            Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Precarga de terreno cancelada");
+            TerrainData data;
+            if(!ReadCell(reader,plan.map,key,data,error,cancelled))return false;
+            Validate(data,plan.map,key);
+            const auto bytes=Bytes(data);
+            Need(bytes<=remaining,"La precarga del terreno excede el presupuesto CPU de 64 MiB");
+            remaining-=bytes;
+            pending.emplace(key,std::move(data));
+        }
+        output=std::move(pending);
+        return true;
+    }catch(const std::exception& cause){error=cause.what();return false;}
+}
+bool TerrainScene::UpdatePrepared(const NeighborPlan& plan,CellMap&& cells,std::int32_t worldX,std::int32_t worldY,
+                                  std::string& error){
+    unsigned x=0,y=0;
+    if(!Ready()||plan.revision!=revision_||!SameMap(plan.map,Center())||
+       !Position(Center(),worldX,worldY,x,y)||plan.target!=CellKey{x,y}||plan.target==center_){
+        error="La precarga no corresponde a la ventana actual del terreno";
+        return false;
+    }
+    return Build({},UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells);
+}
+bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error,
+                         const std::atomic_bool* cancelled,CellMap* prepared){
+    error.clear();
+    try{
+        Need(bool(reader)||prepared,"No hay lector de recursos del mapa");
         Need(seed.mapCellsX>0&&seed.mapCellsY>0&&seed.mapCellsX<=64&&seed.mapCellsY<=64&&
              seed.cellX<seed.mapCellsX&&seed.cellY<seed.mapCellsY,"Centro de mapa inválido");
         const auto info=Metadata(seed);const CellKey nextCenter{seed.cellX,seed.cellY};
@@ -89,12 +144,13 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
             }
             TerrainData data;
             if(key==nextCenter&&!seed.vertices.empty())data=std::move(seed);
-            else{
-                const auto globalX=std::int64_t(info.baseX)+std::int64_t(x)*Extent+Extent/2;
-                const auto globalY=std::int64_t(info.baseY)+std::int64_t(y)*Extent+Extent/2;
-                Need(globalX<=INT32_MAX&&globalY<=INT32_MAX,"Centro de celda desbordado");
+            else if(prepared){
+                auto node=prepared->extract(key);
+                Need(!node.empty(),"Falta una celda de terreno precargada");
+                data=std::move(node.mapped());
+            }else{
                 std::string cause;
-                if(!MapTerrain::Load(reader,static_cast<std::int32_t>(globalX),static_cast<std::int32_t>(globalY),data,cause,cancelled))
+                if(!ReadCell(reader,info,key,data,cause,cancelled))
                     throw std::runtime_error("No se pudo cargar la celda vecina: "+cause);
             }
             Validate(data,info,key);pendingBytes+=Bytes(data);

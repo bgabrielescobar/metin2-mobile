@@ -15,6 +15,13 @@ class TerrainScene {
 public:
     using CellKey=std::pair<unsigned,unsigned>;
     using CellMap=std::map<CellKey,TerrainData>;
+    struct NeighborPlan {
+        TerrainData map;
+        CellKey target{};
+        std::vector<CellKey> missing;
+        std::size_t availableBytes=0;
+        std::uint64_t revision=0;
+    };
     static constexpr std::size_t MaxCells=9;
     static constexpr std::size_t MaxCpuBytes=64*1024*1024;
     // Failed loads/updates preserve the complete prior scene and revision.
@@ -24,6 +31,10 @@ public:
     // missing neighbors and evicts cells outside the new 3x3 window.
     // Update refuses a different map; Load explicitly starts a new map.
     bool Update(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error);
+    bool PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan&)const;
+    static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,CellMap&,std::string&,
+                              const std::atomic_bool* cancelled=nullptr);
+    bool UpdatePrepared(const NeighborPlan&,CellMap&&,std::int32_t worldX,std::int32_t worldY,std::string&);
     const TerrainData& Center()const;
     const CellMap& Cells()const{return cells_;}
     std::uint64_t Revision()const{return revision_;}
@@ -43,7 +54,7 @@ public:
               const std::function<bool(TerrainPoint,TerrainPoint)>& edgeFree={})const;
 private:
     bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error,
-               const std::atomic_bool* cancelled=nullptr);
+               const std::atomic_bool* cancelled=nullptr,CellMap* prepared=nullptr);
     const TerrainData* At(float mapX,float mapY,float& localX,float& localY)const;
     CellMap cells_;
     CellKey center_{};

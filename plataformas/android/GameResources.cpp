@@ -698,6 +698,9 @@ struct GameResources::Impl {
             <<",\"map_name\":"<<Quote(terrain.mapName)<<",\"cell_x\":"<<terrain.cellX<<",\"cell_y\":"<<terrain.cellY
             <<",\"vertices\":"<<terrain.vertices.size()<<",\"indices\":"<<terrain.indices.size()
             <<",\"scene_cells\":"<<terrainScene.Cells().size()<<",\"scene_revision\":"<<terrainScene.Revision()<<",\"scene_cell_changes\":"<<sceneCellChanges
+            <<",\"scene_neighbor_jobs\":"<<neighborLoads<<",\"scene_neighbor_hits\":"<<neighborHits
+            <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&preparedNeighbors->ready?"true":"false")
             <<",\"scene_gpu_cells\":"<<gpu.cells<<",\"scene_vertices\":"<<gpu.vertices<<",\"scene_indices\":"<<gpu.indices
             <<",\"terrain_material_layers\":"<<gpu.materialLayers<<",\"terrain_anisotropy\":"<<gpu.anisotropy<<",\"terrain_material_manifest\":"<<Quote(terrainMaterialsSha)
             <<",\"scene_draws\":"<<gpu.draws<<",\"scene_uploads\":"<<gpu.uploads<<",\"scene_evictions\":"<<gpu.evictions
@@ -854,6 +857,7 @@ struct GameResources::Impl {
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
         CancelTerrainEntry(false);
+        CancelNeighborLoad();neighborHits=neighborLoads=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
@@ -1854,15 +1858,6 @@ struct GameResources::Impl {
         };
     }
     m2::world::ResourceReader TerrainReader(){return TerrainReader(MapPacks(),records);}
-    bool EnsureScene(std::int32_t worldX,std::int32_t worldY) {
-        const auto revision=terrainScene.Revision();
-        if(!terrainScene.Update(TerrainReader(),worldX,worldY,terrainError))return false;
-        if(terrainScene.Revision()!=revision){
-            if(!terrainView.Sync(terrainScene,terrainError)||!waterView.Sync(terrainScene,WaterReader(),terrainError)||!SyncActorShadows()){movementCellValid=false;return false;}
-            ++sceneCellChanges;worldWalkTest={};worldSeamTest={};seamSearchAttempted=walkSearchAttempted=false;Report();WorldReport();
-        }
-        return true;
-    }
     struct TerrainEnvironment {
         std::vector<TerrainMaterial> materials;
         m2::world::SkyEnvironment sky;
@@ -2112,6 +2107,7 @@ struct GameResources::Impl {
 #include "TerrainShadowResources.inc"
 #include "ActorShadowResources.inc"
 #include "DynamicShadowResources.inc"
+#include "TerrainNeighbors.inc"
     void ClearActorResources(){
         ResetActorDecoding();
         actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();
@@ -3213,6 +3209,7 @@ struct GameResources::Impl {
     void TrimModelCaches(){
         ++modelCacheTrims;
         CancelTerrainEntry();
+        CancelNeighborLoad();
         CancelLocalWeaponLoad();
         CancelLocalBodyLoad();
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
@@ -3238,7 +3235,8 @@ struct GameResources::Impl {
                unsigned(bool(groundLoadJob||groundUpload))+
                unsigned(bool(darkSummonModelJob||darkSummonModelUpload))+
                unsigned(bool(localWeaponJob||localWeaponUpload))+
-               unsigned(bool(localBodyJob||localBodyUpload));
+               unsigned(bool(localBodyJob||localBodyUpload))+
+               unsigned(bool(neighborJob));
     }
     void StartRequestedModelPreparations(){
         const auto first=nextModelPreparation;
@@ -3324,6 +3322,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinNeighborLoad();
     impl_->JoinTerrainEntry();
     impl_->JoinLocalBodyLoad();
     impl_->JoinLocalWeaponLoad();
@@ -3335,6 +3334,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinNeighborLoad();
     a.JoinTerrainEntry();
     a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
@@ -3523,6 +3523,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinNeighborLoad();
     a.JoinTerrainEntry();
     a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
@@ -3589,6 +3590,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
         a.DrawWorld(dev);
         if(a.WorldMenuOpen())a.DrawWorldMenu(dev);
     }
+    a.AdvanceNeighborLoad();
     a.DrawEntryTransition(dev);
     a.FlushPeriodicWorldReport();
     dev.SetTexture(0,0);
