@@ -298,7 +298,6 @@ struct GameResources::Impl {
     std::chrono::steady_clock::time_point lootApproachStarted{};
     std::string lootMessage;
     struct ArmorAppearance {std::string key;std::map<std::string,std::string> skins;std::vector<bool> cutouts;};
-    std::vector<bool> armorCutouts;
     std::uint64_t armorBoneBytes=0,armorMeshBytes=0,armorRebuildUs=0;
     unsigned armorRebuiltClips=0;
     std::map<std::uint32_t,std::uint32_t> armorItems;
@@ -785,7 +784,8 @@ struct GameResources::Impl {
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void FlushPeriodicWorldReport()const{
-        const bool worldDrawn=ready&&page==4&&entryPhase!=EntryPhase::Loading&&characterView.Ready();
+        const bool worldDrawn=ready&&page==4&&entryPhase!=EntryPhase::Loading&&
+            (characterView.Ready()||restoringLocalArmor);
         if(!worldPacketReportPending&&!worldDrawn)return;
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
             WorldReport();
@@ -822,9 +822,9 @@ struct GameResources::Impl {
         enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
-        CancelLocalArmorLoad();requestedArmorShape.reset();
+        CancelLocalArmorLoad();requestedArmorShape.reset();restoringLocalArmor=false;localArmorRestores=0;
         strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();ResetNinjaBow();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
-        armorKey.clear();armorError.clear();armorCutouts.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
+        armorKey.clear();armorError.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
         armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
         ResetLocalWeaponModel();weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponHands=weaponChanges=weaponDraws=weaponFrame=0;
         inventoryOpen=inventoryMoveMode=inventoryAwaitQuote=inventoryComparing=false;inventoryDrag={};inventorySelected=-1;inventoryPressed=itemConfirm=0;inventoryPage=equipmentPage=0;confirmItem={};inventoryUiRevision=~0u;lastInventorySync={};inventoryMessage.clear();inventoryIconIds.clear();inventoryIcons.clear();
@@ -887,16 +887,11 @@ struct GameResources::Impl {
     CharacterView::TextureReader CharacterTextures(){
         return CharacterTextures(activity?activity->assetManager:nullptr,playerPc,playerPc2,records,nullptr);
     }
-    bool PrepareCharacter() {
-        if(!characterView.Load(characterModel,CharacterTextures(),modelError,armorCutouts))return false;
+    bool PrepareBaseCharacter() {
+        if(!characterView.Load(characterModel,CharacterTextures(),modelError))return false;
         for(const auto& clip:motionModels)if(!characterView.AddAnimation(clip.first,clip.second,modelError))return false;
         characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds);
         if(!characterView.SetLighting(characterLight)){modelError="Luz Character original inválida";return false;}
-        if(modelRace%4==1&&characterView.HasAnimation("run_bow")){
-            const auto appearance=armorAppearances.find({modelRace,armorShape});m2::model::SkinMesh mesh;
-            if(appearance==armorAppearances.end()||!ReadArmorMesh(appearance->second,mesh,modelError)||
-               !ConfigureLocalBowSkeleton(characterView,mesh,modelError))return false;
-        }
         return true;
     }
     static bool ReadAssetBytes(AAssetManager* manager,const std::string& path,std::vector<std::uint8_t>& bytes,
@@ -948,7 +943,7 @@ struct GameResources::Impl {
             if(clip=="idle")modelSha=Hash(bytes.data(),bytes.size());
             else if(!MotionSpeed(path,clip=="walk"?walkSpeed:runSpeed)){modelError="Metadatos originales de movimiento inválidos";return false;}
         }
-        if(!PrepareCharacter())return false;
+        if(!PrepareBaseCharacter())return false;
         LoadWeaponTracks();
         if(!LoadBattleClips())return false;
         modelStarted=lastMovement=std::chrono::steady_clock::now();return true;
@@ -2605,6 +2600,7 @@ struct GameResources::Impl {
             Text(dev,"Prueba con otra ubicación del personaje",512,385,.61f);
         }
         if(!modelError.empty()){Board(dev,{242,294,540,130});Text(dev,"No se pudo cargar el personaje",512,342,.85f);Text(dev,"Revisa el diagnóstico del modelo",512,385,.61f);}
+        else if(restoringLocalArmor){DrawLoadingSpinner(dev,512,312);Text(dev,"Recuperando personaje...",512,365,.76f);}
         if(!actorError.empty()){Board(dev,{242,294,540,130});Text(dev,"No se pudieron cargar los habitantes",512,342,.85f);Text(dev,"Revisa el diagnóstico de actores",512,385,.61f);}
         if(WorldMenuButtonsVisible()){
             MenuIconButton(dev,SettingsButtonRect(),"menu_system","Ajustes",settingsButtonPressed);
@@ -3110,7 +3106,14 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         sprite("title_right",std::string(Ui)+"pattern/titlebar_right.tga");
         a.PrepareLogin(dev);a.PrepareSelection(dev);
         if(a.page==4 && a.terrainScene.Ready() && (!a.terrainView.Load(a.terrainScene,a.terrainError)||!a.PrepareTerrainMaterials()||!a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()||!a.PrepareSky()||!a.PrepareFog()||!a.PrepareObjects()||!a.PrepareTrees()||!a.PrepareWater()))throw std::runtime_error("No se pudo recuperar el terreno");
-        if(a.page==4 && a.characterModel.vertexCount && !a.PrepareCharacter())throw std::runtime_error("No se pudo recuperar el personaje");
+        if(a.page==4&&a.characterModel.vertexCount){
+            if(a.armorKey.empty()){
+                if(!a.PrepareBaseCharacter())throw std::runtime_error("No se pudo recuperar el personaje");
+            }else{
+                a.restoringLocalArmor=true;
+                a.modelError.clear();
+            }
+        }
         if(a.page==4 && !a.actorAssets.empty() && !a.PrepareActors())throw std::runtime_error("No se pudieron recuperar los habitantes");
         if(a.page==4 && !a.groundModels.empty() && !a.groundView.SetLighting(a.characterLight))
             throw std::runtime_error("No se pudo recuperar la iluminación de los objetos del suelo");

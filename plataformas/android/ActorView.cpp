@@ -251,7 +251,7 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
              "La subida parcial ya no pertenece a esta caché.");
         auto& model=pending.model;
         const auto progress=pending.batch.Step(*pending.view,model.clips,model.idleIndex,model.images,
-                                               pending.cutouts,maxBytes,true,error);
+                                               pending.cutouts,maxBytes,error);
         pending.reservation->transferRemaining=pending.batch.RemainingBytes();
         if(progress!=UploadProgress::Complete)return progress;
         PublishModel(pending.key,std::move(pending.view),pending.model,pending.poseBytes);

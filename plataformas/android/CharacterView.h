@@ -75,9 +75,9 @@ public:
         explicit UploadBatch(std::uint64_t bytes=0):remaining_(bytes){}
         std::uint64_t RemainingBytes()const{return remaining_;}
         // Keep the same candidate and CPU sources throughout the upload.
-        // World actors can release CPU geometry and poses as they finish.
+        // Release CPU geometry and poses once each stream finishes uploading.
         UploadProgress Step(CharacterView&,ClipModels&,std::size_t idleIndex,DecodedTextures&,
-                            const std::vector<bool>& cutouts,std::size_t maxBytes,bool releaseCpu,std::string& error);
+                            const std::vector<bool>& cutouts,std::size_t maxBytes,std::string& error);
     private:
         std::uint64_t remaining_;
         std::size_t geometryOffset_=0,clip_=0,poseOffset_=0;
@@ -107,8 +107,6 @@ public:
     static bool PrepareBowSkeleton(const m2::model::SkinMesh&,BowClips,const m2::model::AnimationSet&,
                                    PreparedBowSkeleton&,std::string&,const std::atomic_bool* cancelled=nullptr);
     bool InstallBowSkeleton(PreparedBowSkeleton,std::string&);
-    bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
-                              BowClips,std::string&);
     // Reuse the active clip sample obtained with SamplePose for these seconds.
     bool SampleSkeletalAttachment(double seconds,const m2::model::FrameSample& sample,
                                   unsigned hand,m2::model::Matrix4&)const;

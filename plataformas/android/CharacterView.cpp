@@ -430,7 +430,7 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
 }
 CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& view,ClipModels& clips,
     std::size_t idleIndex,DecodedTextures& images,const std::vector<bool>& cutouts,
-    std::size_t maxBytes,bool releaseCpu,std::string& error){
+    std::size_t maxBytes,std::string& error){
     auto& idle=clips[idleIndex].second;
     constexpr std::size_t MaxBlocks=8;
     std::size_t blocks=0;
@@ -454,10 +454,8 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
         }
         if(geometryOffset_<geometryBytes)return UploadProgress::Pending;
         geometryReady_=true;
-        if(releaseCpu){
-            std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
-            std::vector<std::uint32_t>{}.swap(idle.indices);
-        }
+        std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
+        std::vector<std::uint32_t>{}.swap(idle.indices);
     }
     for(;!images.empty()&&blocks<MaxBlocks;++blocks){
         const auto next=images.begin();
@@ -492,7 +490,7 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
         poseOffset_+=bytes;
         consume(bytes);
         if(poseOffset_==size){
-            if(releaseCpu)std::vector<m2::model::PoseVertex>{}.swap(data.poses);
+            std::vector<m2::model::PoseVertex>{}.swap(data.poses);
             poseOffset_=0;
             ++clip_;
         }
@@ -656,11 +654,6 @@ bool CharacterView::InstallBowSkeleton(PreparedBowSkeleton prepared,std::string&
     a.localCurrent=a.localPrevious=nullptr;
     a.localBuffer=buffer;a.skin=std::move(prepared.skin_);a.localClips=std::move(prepared.clips_);a.localWeight=-1;a.localFrame={};
     a.localVertices=std::move(prepared.scratch_);a.localVertices.clear();a.localDirty=false;return true;
-}
-bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,BowClips clips,std::string& error){
-    PreparedBowSkeleton prepared;
-    return PrepareBowSkeleton(mesh,std::move(clips),impl_->animations,prepared,error)&&
-        InstallBowSkeleton(std::move(prepared),error);
 }
 bool CharacterView::Impl::PrepareLocalFrame(double seconds,const m2::model::FrameSample& sample){
     if(!localBuffer)return false;

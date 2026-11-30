@@ -1,3 +1,7 @@
+# Hito 181 · Memoria y recuperación de armadura en Android
+
+La versión **1.0.141** libera las poses de CPU cuando terminan de subir a la GPU. Al recrear la superficie gráfica, reconstruye la última armadura publicada en segundo plano y vuelve a subirla por bloques. [Alcance y estado del hito](HITO-181.md).
+
 # Hito 180 · Subida gráfica de armaduras por fotograma
 
 La versión **1.0.140** copia a la GPU hasta 2 MiB de geometría, texturas y poses de la armadura local por turno. Publica la apariencia completa con la animación que el personaje esté reproduciendo en ese momento. [Alcance y estado del hito](HITO-180.md).
