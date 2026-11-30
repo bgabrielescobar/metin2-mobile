@@ -1,7 +1,31 @@
+    struct PreparedDynamicShadows {
+        m2::world::DynamicShadowConfig config;
+        std::string manifestSha;
+    };
+    static bool ReadDynamicShadows(AAssetManager* manager,PreparedDynamicShadows& prepared,
+                                   std::string& failure,const std::atomic_bool* cancelled=nullptr){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"dynamic-shadows/manifest.json",bytes,failure,65536,cancelled))return false;
+        rapidjson::Document catalog;
+        catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string(catalog["format"].GetString())!="m2dynamic-shadow-v1"){
+            failure="Catálogo de sombra dinámica incompatible";
+            return false;
+        }
+        prepared.manifestSha=Hash(bytes.data(),bytes.size());
+        return ReadAssetBytes(manager,"dynamic-shadows/original.m2shadow",bytes,failure,56,cancelled)&&
+            m2::world::DecodeDynamicShadow(bytes.data(),bytes.size(),prepared.config,failure);
+    }
+    bool InstallDynamicShadows(PreparedDynamicShadows&& prepared){
+        if(!dynamicShadow.Load(prepared.config,terrainError))return false;
+        dynamicShadowSha=std::move(prepared.manifestSha);
+        return true;
+    }
     bool PrepareDynamicShadows(){
-        std::vector<std::uint8_t> bytes;if(!AssetBytes("dynamic-shadows/manifest.json",bytes,terrainError,65536))return false;const auto digest=Hash(bytes.data(),bytes.size());
-        rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2dynamic-shadow-v1"){terrainError="Catálogo de sombra dinámica incompatible";return false;}
-        m2::world::DynamicShadowConfig config;if(!AssetBytes("dynamic-shadows/original.m2shadow",bytes,terrainError,56)||!m2::world::DecodeDynamicShadow(bytes.data(),bytes.size(),config,terrainError)||!dynamicShadow.Load(config,terrainError))return false;dynamicShadowSha=digest;return true;
+        PreparedDynamicShadows prepared;
+        return ReadDynamicShadows(activity?activity->assetManager:nullptr,prepared,terrainError)&&
+            InstallDynamicShadows(std::move(prepared));
     }
     ActorFrameMotion SampleUnblendedActorFrame(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorVisual& visual){
         const auto interruptBow=[&](ActorFrameMotion frame){remoteBowLocomotion.erase(actor.vid);return frame;};

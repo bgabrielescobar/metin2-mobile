@@ -1,3 +1,7 @@
+# Hito 198 · Carga del cielo por turnos
+
+Android **1.0.158** prepara la geometría del cielo y la configuración de sombras dinámicas en segundo plano. [Alcance y estado del hito](HITO-198.md).
+
 # Hito 197 · Catálogos del mapa en segundo plano
 
 Android **1.0.157** prepara los catálogos de habitantes y botín al entrar al mapa. [Alcance y estado del hito](HITO-197.md).

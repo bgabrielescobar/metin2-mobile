@@ -6,8 +6,18 @@ struct SkyViewStats {std::uint64_t draws=0,cloudDraws=0,bytes=0;unsigned vertice
 class SkyView {
 public:
     SkyView();~SkyView();
-    bool Load(const m2::world::SkyEnvironment&,const m2::assets::DecodedTexture&,std::string&);
+    struct Geometry {
+        m2::world::SkyEnvironment environment;
+        std::vector<m2::world::SkyVertex> vertices;
+        unsigned skyVertices=0;
+    };
+    enum class LoadProgress { Pending, Complete, Failed };
+    static bool PrepareGeometry(m2::world::SkyEnvironment,Geometry&,std::string&);
+    LoadProgress StepLoad(const Geometry&,const m2::assets::DecodedTexture&,std::string&);
     bool Draw(const std::array<float,16>& worldToClip,int width,int height,double seconds);
     void Destroy();bool Ready()const;const SkyViewStats& Stats()const;
-private:struct Impl;std::unique_ptr<Impl> impl_;
+private:
+    bool UploadGeometry(const Geometry&,std::string&);
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };

@@ -1902,9 +1902,10 @@ struct GameResources::Impl {
         };
     }
     m2::world::ResourceReader TerrainReader(){return TerrainReader(MapPacks(),records);}
+    enum class MapInstallProgress { Pending, Complete, Failed };
     struct TerrainEnvironment {
         std::vector<TerrainMaterial> materials;
-        m2::world::SkyEnvironment sky;
+        SkyView::Geometry sky;
         m2::assets::DecodedTexture clouds;
         m2::world::FogEnvironment fog;
         std::string materialsSha,skySha,fogSha;
@@ -1933,8 +1934,10 @@ struct GameResources::Impl {
         std::vector<std::uint8_t> bytes;
         if(!ReadAssetBytes(manager,"skybox/manifest.json",bytes,failure,65536,cancelled))return false;
         result.skySha=Hash(bytes.data(),bytes.size());
+        m2::world::SkyEnvironment sky;
         if(!ReadAssetBytes(manager,"skybox/"+map+".m2sky",bytes,failure,1112,cancelled)||
-           !m2::world::DecodeSkyEnvironment(bytes.data(),bytes.size(),result.sky,failure)||
+           !m2::world::DecodeSkyEnvironment(bytes.data(),bytes.size(),sky,failure)||
+           !SkyView::PrepareGeometry(std::move(sky),result.sky,failure)||
            !ReadAssetBytes(manager,"skybox/clouds_zone01.tga",bytes,failure,1024*1024,cancelled)||
            !m2::assets::DecodeTexture(bytes.data(),bytes.size(),result.clouds,failure,4*1024*1024,cancelled)||
            !ReadAssetBytes(manager,"fog/manifest.json",bytes,failure,65536,cancelled))return false;
@@ -1942,13 +1945,15 @@ struct GameResources::Impl {
         return ReadAssetBytes(manager,"fog/"+map+".m2fog",bytes,failure,36,cancelled)&&
             m2::world::DecodeFogEnvironment(bytes.data(),bytes.size(),result.fog,failure);
     }
-    bool InstallTerrainEnvironment(TerrainEnvironment result){
+    MapInstallProgress StepTerrainEnvironment(TerrainEnvironment& result){
+        const auto progress=skyView.StepLoad(result.sky,result.clouds,terrainError);
+        if(progress==SkyView::LoadProgress::Pending)return MapInstallProgress::Pending;
+        if(progress==SkyView::LoadProgress::Failed)return MapInstallProgress::Failed;
         const auto& map=terrainScene.Center().mapName;
-        if(!skyView.Load(result.sky,result.clouds,terrainError))return false;
         terrainMaterialsSha=std::move(result.materialsSha);
         skySha=std::move(result.skySha);skyMap=map;skyStarted=std::chrono::steady_clock::now();
         fogSha=std::move(result.fogSha);fogMap=map;fogEnvironment=result.fog;
-        return true;
+        return MapInstallProgress::Complete;
     }
     bool PrepareTerrainEnvironment(){
         TerrainEnvironment result;
@@ -1956,7 +1961,12 @@ struct GameResources::Impl {
         TerrainView::LoadProgress progress;
         do{progress=terrainView.StepMaterials(result.materials,static_cast<unsigned>(result.materials.size()),terrainError);}
         while(progress==TerrainView::LoadProgress::Pending);
-        return progress==TerrainView::LoadProgress::Complete&&InstallTerrainEnvironment(std::move(result));
+        if(progress!=TerrainView::LoadProgress::Complete)return false;
+        skyView.Destroy();
+        MapInstallProgress environmentProgress;
+        do{environmentProgress=StepTerrainEnvironment(result);}
+        while(environmentProgress==MapInstallProgress::Pending);
+        return environmentProgress==MapInstallProgress::Complete;
     }
     struct PreparedBuildings {
         std::vector<ObjectView::PreparedMesh> meshes;
@@ -1967,7 +1977,6 @@ struct GameResources::Impl {
         std::size_t uploaded=0;
         bool started=false;
     };
-    enum class MapInstallProgress { Pending, Complete, Failed };
     static bool ReadBuildings(AAssetManager* manager,const std::string& map,PreparedBuildings& result,
                               std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
@@ -2181,6 +2190,7 @@ struct GameResources::Impl {
         TerrainLighting lighting;
         TerrainView::ShadowImages shadows;
         PreparedActorShadows actorShadows;
+        PreparedDynamicShadows dynamicShadows;
         PreparedBuildings buildings;
         PreparedTrees trees;
         PreparedWater water;
@@ -2246,6 +2256,7 @@ struct GameResources::Impl {
             ReadTerrainLighting(manager,result.scene.Center().mapName,result.lighting,result.failure,&cancelled)&&
             ReadTerrainShadows(manager,result.scene,result.shadows,result.failure,cancelled)&&
             ReadActorShadows(manager,result.scene,result.actorShadows,result.failure,&cancelled)&&
+            ReadDynamicShadows(manager,result.dynamicShadows,result.failure,&cancelled)&&
             ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
             ReadTrees(manager,result.scene.Center().mapName,result.trees,result.failure,&cancelled)&&
             ReadWater(manager,result.scene,result.water,result.failure,&cancelled)&&
@@ -2266,11 +2277,10 @@ struct GameResources::Impl {
                 PublishTerrainLighting(std::move(upload.prepared.lighting));
                 return true;
             }
-            case TerrainEntryStage::Environment: return InstallTerrainEnvironment(std::move(upload.prepared.environment));
             case TerrainEntryStage::ActorShadows:
                 PublishActorShadows(std::move(upload.prepared.actorShadows));
                 return true;
-            case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
+            case TerrainEntryStage::DynamicShadows: return InstallDynamicShadows(std::move(upload.prepared.dynamicShadows));
             default: return false;
         }
     }
@@ -2354,7 +2364,8 @@ struct GameResources::Impl {
                 const auto materials=terrainView.StepMaterials(upload.prepared.environment.materials,LayersPerTurn,terrainError);
                 if(materials==TerrainView::LoadProgress::Pending)progress=MapInstallProgress::Pending;
                 if(materials==TerrainView::LoadProgress::Failed)progress=MapInstallProgress::Failed;
-            }else if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
+            }else if(upload.stage==TerrainEntryStage::Environment)progress=StepTerrainEnvironment(upload.prepared.environment);
+            else if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
             else if(upload.stage==TerrainEntryStage::Trees)progress=StepTrees(upload.prepared.trees);
             else if(upload.stage==TerrainEntryStage::Water)progress=StepWater(upload.prepared.water);
             else if(upload.stage==TerrainEntryStage::Actors)progress=StepEntryActors(upload);
