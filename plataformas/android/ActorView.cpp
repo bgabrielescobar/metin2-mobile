@@ -68,6 +68,13 @@ bool ActorView::PrepareModel(Clips&& clips,const TextureReader& reader,PreparedM
     try{
         PreparedModel prepared;
         if(!PrepareModelData(clips,reader,prepared,error,expectedBytes,std::min<std::uint64_t>(budget,DefaultGpuBudget),cutouts,&cancelled))return false;
+        // Every clip uses idle's validated geometry. Keep only its pose stream.
+        for(auto& [name,data]:clips){
+            if(name=="idle")continue;
+            std::vector<m2::model::TexCoord>{}.swap(data.texCoords);
+            std::vector<std::uint32_t>{}.swap(data.indices);
+            std::vector<m2::model::MaterialRange>{}.swap(data.materials);
+        }
         prepared.clips=std::move(clips);
         output=std::move(prepared);
         return true;
@@ -217,6 +224,23 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
         auto& clips=model.clips;
         constexpr std::size_t MaxBlocks=8;
         std::size_t blocks=0;
+        for(;pending.geometryOffset<model.geometry&&maxBytes&&blocks<MaxBlocks;++blocks){
+            auto& idle=clips[model.idleIndex].second;
+            const auto uvBytes=idle.texCoords.size()*sizeof(m2::model::TexCoord);
+            const bool indices=pending.geometryOffset>=uvBytes;
+            const auto end=indices?model.geometry:uvBytes;
+            const auto bytes=std::min<std::size_t>(maxBytes,end-pending.geometryOffset);
+            const auto offset=indices?pending.geometryOffset-uvBytes:pending.geometryOffset;
+            const auto kind=indices?CharacterView::GeometryBuffer::Indices:CharacterView::GeometryBuffer::TexCoords;
+            if(!pending.view->UploadGeometryChunk(kind,idle,offset,bytes,error))return UploadProgress::Failed;
+            pending.geometryOffset+=bytes;
+            maxBytes-=bytes;
+            if(pending.geometryOffset==model.geometry){
+                std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
+                std::vector<std::uint32_t>{}.swap(idle.indices);
+            }
+        }
+        if(pending.geometryOffset<model.geometry)return UploadProgress::Pending;
         for(;!model.images.empty()&&blocks<MaxBlocks;++blocks){
             const auto next=model.images.begin();
             const auto& image=next->second;

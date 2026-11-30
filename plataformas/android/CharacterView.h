@@ -135,6 +135,9 @@ private:
                      std::shared_ptr<const Program>* sharedProgram=nullptr,bool deferResources=false);
     bool UploadPoseChunk(const std::string& clip,const m2::model::ModelData&,std::size_t offset,std::size_t bytes,
                          std::string& error);
+    enum class GeometryBuffer { TexCoords, Indices };
+    bool UploadGeometryChunk(GeometryBuffer,const m2::model::ModelData&,std::size_t offset,std::size_t bytes,
+                             std::string& error);
     bool UploadTextureRows(const m2::assets::DecodedTexture&,unsigned firstRow,unsigned rows,
                            unsigned& texture,std::string& error);
     bool FinishPreparedMaterials(const std::vector<m2::model::MaterialRange>&,

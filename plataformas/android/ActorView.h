@@ -44,14 +44,14 @@ public:
         PreparedModel(PreparedModel&&)=default;
         PreparedModel& operator=(PreparedModel&&)=default;
         std::size_t PoseBytes()const{return animations.PoseBytes();}
-        std::uint64_t TransferBytes()const{return PoseBytes()+textures;}
+        std::uint64_t TransferBytes()const{return geometry+PoseBytes()+textures;}
     };
     class PendingUpload {
         friend class ActorView;
         std::string key;
         PreparedModel model;
         std::unique_ptr<CharacterView> view;
-        std::size_t poseBytes=0,clip=0,offset=0;
+        std::size_t geometryOffset=0,poseBytes=0,clip=0,offset=0;
         std::map<std::string,unsigned> textures;
         std::vector<bool> cutouts;
         unsigned texture=0,textureRow=0;

@@ -329,13 +329,28 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
         if(!a.program)return false;
         if(sharedProgram)*sharedProgram=a.program;
     }
-    glGenVertexArrays(1,&a.vao);glBindVertexArray(a.vao);
-    glGenBuffers(1,&a.uv);glBindBuffer(GL_ARRAY_BUFFER,a.uv);glBufferData(GL_ARRAY_BUFFER,data.texCoords.size()*sizeof(m2::model::TexCoord),data.texCoords.data(),GL_STATIC_DRAW);
+    glGenVertexArrays(1,&a.vao);
+    glGenBuffers(1,&a.uv);
+    glGenBuffers(1,&a.indices);
+    if(!a.vao||!a.uv||!a.indices){
+        error="No se pudieron reservar los enlaces de geometría del personaje.";
+        a.Destroy();
+        return false;
+    }
+    glBindVertexArray(a.vao);
+    glBindBuffer(GL_ARRAY_BUFFER,a.uv);
     glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(m2::model::TexCoord),nullptr);
     for(unsigned attribute:{0u,1u,3u,4u})glEnableVertexAttribArray(attribute);
-    glGenBuffers(1,&a.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint32_t),data.indices.data(),GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.indices);
+    const auto uvBytes=data.texCoords.size()*sizeof(m2::model::TexCoord);
+    const auto indexBytes=data.indices.size()*sizeof(std::uint32_t);
+    if(!deferResources){
+        glBufferData(GL_ARRAY_BUFFER,uvBytes,data.texCoords.data(),GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,indexBytes,data.indices.data(),GL_STATIC_DRAW);
+        a.stats.geometryBytes=uvBytes+indexBytes;
+    }
     const auto geometryError=glGetError();
-    if(geometryError!=GL_NO_ERROR||!a.vao||!a.uv||!a.indices){
+    if(geometryError!=GL_NO_ERROR){
         error="No se pudo cargar la geometría del personaje.";
         a.Destroy();
         return false;
@@ -343,7 +358,6 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     a.animations=std::move(animations);
     a.stats.vertices=data.vertexCount;
     a.stats.indices=static_cast<std::uint32_t>(data.indices.size());
-    a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
     a.UpdateStats();
     if(deferResources)return true;
     if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
@@ -397,6 +411,27 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     }
     if(glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del personaje.";a.Destroy();return false;}
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
+    return true;
+}
+bool CharacterView::UploadGeometryChunk(GeometryBuffer kind,const m2::model::ModelData& data,std::size_t offset,
+                                        std::size_t bytes,std::string& error){
+    auto& a=*impl_;
+    const bool indices=kind==GeometryBuffer::Indices;
+    const auto total=indices?data.indices.size()*sizeof(std::uint32_t):data.texCoords.size()*sizeof(m2::model::TexCoord);
+    if(!a.program||!a.program->MatchesContext()||!a.vao||!a.uv||!a.indices||!bytes||offset>total||bytes>total-offset){
+        error="Bloque de geometría del actor inválido.";
+        return false;
+    }
+    VertexBindings bindings;
+    glBindVertexArray(a.vao);
+    const GLenum target=indices?GL_ELEMENT_ARRAY_BUFFER:GL_ARRAY_BUFFER;
+    glBindBuffer(target,indices?a.indices:a.uv);
+    if(!offset)glBufferData(target,total,nullptr,GL_STATIC_DRAW);
+    const auto* source=indices?reinterpret_cast<const unsigned char*>(data.indices.data()):
+        reinterpret_cast<const unsigned char*>(data.texCoords.data());
+    glBufferSubData(target,offset,bytes,source+offset);
+    if(glGetError()!=GL_NO_ERROR){error="No se pudo subir un bloque de geometría del actor.";return false;}
+    a.stats.geometryBytes+=bytes;
     return true;
 }
 bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,unsigned firstRow,unsigned rows,
