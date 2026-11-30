@@ -1,7 +1,9 @@
 #include <m2/model/Skinning.h>
+#include <m2/model/LocalPosePlayback.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
@@ -15,6 +17,7 @@ using Matrix = std::array<float,16>;
 using Palette = std::vector<Matrix>;
 using Clock = std::chrono::steady_clock;
 constexpr unsigned BoneCount=64, VertexCount=12000, Frames=240, Rounds=7;
+constexpr Matrix Identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
 
 SkinMesh Mesh(const std::array<std::uint8_t,4>& weights){
     SkinMesh mesh;
@@ -99,6 +102,91 @@ void RunCase(const std::array<std::uint8_t,4>& weights,const std::vector<Palette
              <<preparedUs<<" us/frame, reduction "<<100*(1-preparedUs/directUs)
              <<"%, checksum "<<cachedChecksum<<'\n';
 }
+
+LocalPoseAnimation Clip(float amplitude){
+    LocalPoseAnimation clip;
+    clip.frames=16;
+    clip.fps=15;
+    clip.duration=1;
+    for(unsigned i=0;i<BoneCount;++i){
+        const int parent=i==0?-1:i<4?0:static_cast<int>(i%4);
+        clip.skeleton.push_back({parent,"joint_"+std::to_string(i),Identity,{},true});
+    }
+    for(unsigned frame=0;frame<clip.frames;++frame){
+        for(unsigned bone=0;bone<BoneCount;++bone){
+            LocalTransform transform;
+            const float phase=float(frame)/float(clip.frames-1);
+            const float angle=amplitude*std::sin(phase*6.2831853f)*float(bone%7)/7;
+            transform.flags=3;
+            transform.position={angle*.5f,0,0};
+            transform.orientation={0,0,std::sin(angle*.5f),std::cos(angle*.5f)};
+            clip.transforms.push_back(transform);
+        }
+    }
+    return clip;
+}
+
+struct PipelineMeasurement {
+    double blendUs=0;
+    double deformUs=0;
+    double totalUs=0;
+    double checksum=0;
+};
+
+PipelineMeasurement MeasurePipeline(const std::array<LocalPoseAnimation,3>& clips,
+                                    const PreparedSkinMesh& prepared,bool layered){
+    LocalPosePlayback playback;
+    if(!playback.Play(clips[0],0,0,1)||
+       (layered&&(!playback.Play(clips[1],.25,8,.75)||!playback.Play(clips[2],.5,8,1.25))))
+        throw std::runtime_error("Could not set up the synthetic timeline");
+
+    SkeletalPose pose;
+    std::vector<PoseVertex> vertices;
+    vertices.reserve(VertexCount);
+    std::string error;
+    PipelineMeasurement result;
+    for(unsigned frame=0;frame<Frames;++frame){
+        const auto begin=Clock::now();
+        if(!playback.Evaluate(clips[0],1+frame/60.,pose,error))throw std::runtime_error(error);
+        const auto blended=Clock::now();
+        if(!prepared.Deform(pose.composite,vertices,error)||vertices.size()!=VertexCount)
+            throw std::runtime_error("Pipeline deformation failed: "+error);
+        const auto end=Clock::now();
+        result.blendUs+=std::chrono::duration<double,std::micro>(blended-begin).count();
+        result.deformUs+=std::chrono::duration<double,std::micro>(end-blended).count();
+        const auto& vertex=vertices[(frame*37)%vertices.size()];
+        result.checksum+=vertex.x+vertex.y+vertex.z+vertex.nz;
+    }
+    result.blendUs/=Frames;
+    result.deformUs/=Frames;
+    result.totalUs=result.blendUs+result.deformUs;
+    return result;
+}
+
+void RunPipeline(){
+    const std::array<LocalPoseAnimation,3> clips{Clip(.3f),Clip(-.5f),Clip(.15f)};
+    const auto mesh=Mesh({0,128,0,127});
+    PreparedSkinMesh prepared;
+    std::string error;
+    if(!prepared.Prepare(mesh,error))throw std::runtime_error(error);
+    double baselineChecksum=0;
+    for(bool layered:{false,true}){
+        const double expected=MeasurePipeline(clips,prepared,layered).checksum;
+        std::array<double,Rounds> blend{},deform{},total{};
+        for(unsigned i=0;i<Rounds;++i){
+            const auto result=MeasurePipeline(clips,prepared,layered);
+            if(!std::isfinite(result.checksum)||result.checksum!=expected)
+                throw std::runtime_error("The same timeline produced different vertices");
+            blend[i]=result.blendUs;
+            deform[i]=result.deformUs;
+            total[i]=result.totalUs;
+        }
+        if(!layered)baselineChecksum=expected;
+        else if(expected==baselineChecksum)throw std::runtime_error("Layered case did not change the result");
+        std::cout<<(layered?3:1)<<" controls: pose "<<Median(blend)<<" us/frame, deformation "
+                 <<Median(deform)<<" us/frame, total "<<Median(total)<<" us/frame\n";
+    }
+}
 }
 
 int main(){
@@ -110,6 +198,7 @@ int main(){
         RunCase({255,0,0,0},poses);
         RunCase({0,128,0,127},poses);
         RunCase({64,64,64,63},poses);
+        RunPipeline();
         return 0;
     }catch(const std::exception& error){
         std::cerr<<error.what()<<'\n';
