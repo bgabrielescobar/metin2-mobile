@@ -46,7 +46,6 @@ struct WaterView::Impl {
         }
         stats.geometryBytes=std::size_t(stats.vertices)*sizeof(m2::world::WaterVertex);
         stats.revision=scene.Revision();
-        map=scene.Center().mapName;
     }
     void Release(Mesh& m){glDeleteVertexArrays(1,&m.vao);glDeleteBuffers(1,&m.buffer);m.vao=m.buffer=0;}
     std::size_t NeighborBytes()const{
@@ -152,6 +151,7 @@ bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string&
         error="Ventana inicial de agua incompleta";
         return false;
     }
+    a.map=scene.Center().mapName;
     a.Publish(scene);
     return true;
 }
@@ -172,28 +172,44 @@ bool WaterView::StageNeighbor(const m2::world::TerrainData& cell,const m2::world
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 void WaterView::CancelNeighbors(){impl_->CancelNeighbors();}
-bool WaterView::Sync(const m2::world::TerrainScene& scene,const CellReader& read,std::string& error){
-    auto& a=*impl_;error.clear();if(!a.OwnsContext()||!Ready()||!scene.Ready()||a.map!=scene.Center().mapName){error="Escena de agua incompatible";return false;}
-    if(a.stats.revision==scene.Revision()&&!a.meshes.empty())return true;State state;std::map<Key,Impl::Mesh> staged;
+bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,const CellReader& read,std::string& error){
+    auto& a=*impl_;
+    error.clear();
+    if(!a.OwnsContext()||!Ready()||window.empty()||window.size()>m2::world::TerrainScene::MaxCells){
+        error="Escena de agua incompatible";
+        return false;
+    }
+    State state;
     try{
-        std::size_t wanted=0,staging=a.NeighborBytes();for(const auto& [key,cell]:scene.Cells()){
+        std::size_t wanted=0,staging=a.NeighborBytes();
+        for(const auto& [key,cell]:window){
+            Need(cell->mapName==a.map,"Celda de agua de otro mapa");
             const auto existing=a.meshes.find(key);if(existing!=a.meshes.end()){wanted+=existing->second.vertices*sizeof(m2::world::WaterVertex);continue;}
             const auto neighbor=a.neighbors.find(key);
             if(neighbor!=a.neighbors.end()){wanted+=neighbor->second.vertices*sizeof(m2::world::WaterVertex);continue;}
-            m2::world::WaterCell data;if(!read||!read(cell,data,error))throw std::runtime_error(error);
+            m2::world::WaterCell data;if(!read||!read(*cell,data,error))return false;
             const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);wanted+=bytes;staging+=bytes;
             Need(wanted+a.stats.textureBytes<=GpuBudget&&a.stats.geometryBytes+staging+a.stats.textureBytes<=StagingBudget,"Agua fuera del presupuesto GPU");
-            a.AddMesh(std::move(data),staged[key]);
+            a.AddMesh(std::move(data),a.neighbors[key]);
         }
         Need(wanted+a.stats.textureBytes<=GpuBudget,"Ventana de agua fuera del presupuesto GPU");
-        for(const auto& item:scene.Cells()){
-            if(auto node=a.neighbors.extract(item.first);!node.empty())staged.insert(std::move(node));
+        return true;
+    }catch(const std::exception& e){error=e.what();return false;}
+}
+void WaterView::PublishWindow(const m2::world::TerrainScene& scene){
+    auto& a=*impl_;
+    for(const auto& item:scene.Cells()){
+        if(auto node=a.neighbors.extract(item.first);!node.empty()){
+            a.meshes.insert(std::move(node));
+            ++a.stats.uploads;
         }
-        a.CancelNeighbors();
-        for(auto it=a.meshes.begin();it!=a.meshes.end();)if(!scene.Cells().count(it->first)){a.Release(it->second);it=a.meshes.erase(it);++a.stats.evictions;}else ++it;
-        a.stats.uploads+=staged.size();a.meshes.merge(staged);
-        a.Publish(scene);return true;
-    }catch(const std::exception& e){for(auto& [key,m]:staged)a.Release(m);error=e.what();return false;}
+    }
+    a.CancelNeighbors();
+    for(auto it=a.meshes.begin();it!=a.meshes.end();){
+        if(scene.Cells().count(it->first)){++it;continue;}
+        a.Release(it->second);it=a.meshes.erase(it);++a.stats.evictions;
+    }
+    a.Publish(scene);
 }
 bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment& fog,float split,m2::world::WaterPose pose){
     auto& a=*impl_;a.stats.visible=a.stats.culled=0;if(!Ready()||width<=0||height<=0||!m2::world::ValidFog(fog)||!std::isfinite(split)||split<=0||pose.frame>=FrameCount||!std::isfinite(pose.height)||pose.height< -15||pose.height>0)return false;

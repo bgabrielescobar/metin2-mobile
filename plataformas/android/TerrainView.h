@@ -27,7 +27,10 @@ public:
     bool Load(const m2::world::TerrainData&,std::string& error);
     bool Load(const m2::world::TerrainScene&,std::string& error);
     using ShadowImages=std::map<m2::world::TerrainScene::CellKey,m2::assets::DecodedTexture>;
-    bool Sync(const m2::world::TerrainScene&,std::string& error,const ShadowImages* prepared=nullptr);
+    // Prepare against a candidate window. Publish after the scene commits,
+    // or call CancelNeighbors to release all staged cells on failure.
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,std::string& error,const ShadowImages* prepared);
+    void PublishWindow(const m2::world::TerrainScene&);
     bool StageNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,std::string&);
     void CancelNeighbors();
     enum class LoadProgress { Pending, Complete, Failed };

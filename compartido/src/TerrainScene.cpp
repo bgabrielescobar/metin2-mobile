@@ -72,12 +72,13 @@ bool TerrainScene::Load(const ResourceReader& reader,std::int32_t worldX,std::in
     TerrainData seed;if(!MapTerrain::Load(reader,worldX,worldY,seed,error,cancelled))return false;
     return Build(reader,std::move(seed),false,error,cancelled);
 }
-bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error){
+bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error,
+                         const WindowCheck& check){
     error.clear();if(!Ready()){error="No hay un mapa cargado";return false;}
     const auto& current=Center();unsigned x=0,y=0;
     if(!Position(current,worldX,worldY,x,y)){error="La posición requiere cargar otro mapa";return false;}
     if(CellKey{x,y}==center_)return true;
-    return Build(reader,UpdateSeed(current,x,y,worldX,worldY),true,error);
+    return Build(reader,UpdateSeed(current,x,y,worldX,worldY),true,error,nullptr,nullptr,check);
 }
 bool TerrainScene::PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan& plan)const{
     unsigned x=0,y=0;
@@ -114,17 +115,17 @@ bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 bool TerrainScene::UpdatePrepared(const NeighborPlan& plan,CellMap&& cells,std::int32_t worldX,std::int32_t worldY,
-                                  std::string& error){
+                                  std::string& error,const WindowCheck& check){
     unsigned x=0,y=0;
     if(!Ready()||plan.revision!=revision_||!SameMap(plan.map,Center())||
        !Position(Center(),worldX,worldY,x,y)||plan.target!=CellKey{x,y}||plan.target==center_){
         error="La precarga no corresponde a la ventana actual del terreno";
         return false;
     }
-    return Build({},UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells);
+    return Build({},UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells,check);
 }
 bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error,
-                         const std::atomic_bool* cancelled,CellMap* prepared){
+                         const std::atomic_bool* cancelled,CellMap* prepared,const WindowCheck& check){
     error.clear();
     try{
         Need(bool(reader)||prepared,"No hay lector de recursos del mapa");
@@ -165,6 +166,12 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
         const auto& centerData=pending.find(nextCenter)!=pending.end()?pending.at(nextCenter):cells_.at(nextCenter);
         float spawnHeight=0;Need(TerrainHeight(centerData,spawnX,spawnY,spawnHeight),"Posición del centro de celda inválida");
         Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada");
+        if(check){
+            CellRefs window;
+            for(const auto& [key,data]:pending)window.emplace(key,&data);
+            for(const auto& key:retained)window.emplace(key,&cells_.at(key));
+            if(!check(window,error))return false;
+        }
         // All I/O, validation and allocating work completes before these
         // non-allocating node transfers. Failure therefore preserves cells_.
         for(const auto& key:retained)pending.insert(cells_.extract(key));

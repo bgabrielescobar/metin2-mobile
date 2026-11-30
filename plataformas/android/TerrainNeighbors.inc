@@ -17,7 +17,7 @@
     };
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
-    std::uint64_t neighborLoads=0,neighborHits=0,neighborGpuHits=0;
+    std::uint64_t neighborLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
         if(!neighborJob||neighborJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
@@ -133,8 +133,6 @@
                target.target==preparedNeighbors->plan.target){
                 cached=std::move(preparedNeighbors);
                 preparedNeighbors.reset();
-                if(!terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError))
-                    cached.reset();
             }
         }
         if(!cached){
@@ -143,9 +141,7 @@
             const auto y=std::int64_t(worldY)-center.baseY;
             const auto size=m2::world::MapTerrain::CellSize;
             if(x<0||y<0||x/size!=center.cellX||y/size!=center.cellY)CancelNeighborLoad();
-            if(!terrainScene.Update(TerrainReader(),worldX,worldY,terrainError))return false;
         }
-        if(terrainScene.Revision()==revision)return true;
         auto water=WaterReader();
         if(cached){
             water=[&cached](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
@@ -155,13 +151,27 @@
                 return true;
             };
         }
-        const bool synced=terrainView.Sync(terrainScene,terrainError,cached?&cached->shadows:nullptr)&&
-            waterView.Sync(terrainScene,water,terrainError)&&SyncActorShadows(cached?&cached->actorTints:nullptr);
-        CancelNeighborLoad();
-        if(!synced){
-            movementCellValid=false;
+        ActorShadowCells nextTints;
+        bool checkedWindow=false;
+        const auto check=[&](const m2::world::TerrainScene::CellRefs& window,std::string& error){
+            checkedWindow=true;
+            return PrepareActorShadowWindow(window,nextTints,cached?&cached->actorTints:nullptr,error)&&
+                terrainView.PrepareWindow(window,error,cached?&cached->shadows:nullptr)&&
+                waterView.PrepareWindow(window,water,error);
+        };
+        const bool updated=cached?
+            terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError,check):
+            terrainScene.Update(TerrainReader(),worldX,worldY,terrainError,check);
+        if(!updated){
+            CancelNeighborLoad();
+            if(checkedWindow)++neighborRejectedWindows;
             return false;
         }
+        if(terrainScene.Revision()==revision)return true;
+        terrainView.PublishWindow(terrainScene);
+        waterView.PublishWindow(terrainScene);
+        PublishActorShadowWindow(nextTints);
+        CancelNeighborLoad();
         if(cached){
             records.merge(cached->resources);
             ++neighborHits;

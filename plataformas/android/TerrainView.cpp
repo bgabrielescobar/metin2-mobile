@@ -240,25 +240,37 @@ void main(){
         if(OwnsContext())for(auto& entry:neighbors)Delete(entry.second);
         neighbors.clear();
     }
-    bool Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared=nullptr){
-        error.clear();if(!scene.Ready()||scene.Cells().size()>9){error="Ventana de terreno inválida.";return false;}
-        if(stats.revision==scene.Revision()&&!cells.empty())return true;
-        std::map<Key,Cell> pending;
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,const ShadowImages* prepared){
+        error.clear();
+        if(!OwnsContext()||window.empty()||window.size()>m2::world::TerrainScene::MaxCells){
+            error="Ventana de terreno inválida.";
+            return false;
+        }
         try{
             std::size_t usedBytes=stats.geometryBytes+stats.textureBytes+NeighborBytes();
-            for(const auto& item:scene.Cells()){
-                if(cells.count(item.first)||neighbors.count(item.first))continue;
-                const auto* shadow=prepared?&prepared->at(item.first):nullptr;
-                if(!AddCell(item.first,item.second,pending,usedBytes,error,shadow))throw std::runtime_error(error);
+            for(const auto& [key,cell]:window){
+                if(cell->mapName!=mapName||cell->baseX!=baseX||cell->baseY!=baseY)
+                    throw std::runtime_error("Celda de otro mapa.");
+                if(cells.count(key)||neighbors.count(key))continue;
+                const auto* shadow=prepared?&prepared->at(key):nullptr;
+                if(!AddCell(key,*cell,neighbors,usedBytes,error,shadow))return false;
             }
-        }catch(const std::exception& cause){for(auto& item:pending)Delete(item.second);error=cause.what();return false;}
+            return true;
+        }catch(const std::exception& cause){error=cause.what();return false;}
+    }
+    void PublishWindow(const m2::world::TerrainScene& scene){
         for(const auto& item:scene.Cells()){
-            if(auto node=neighbors.extract(item.first);!node.empty())pending.insert(std::move(node));
+            if(auto node=neighbors.extract(item.first);!node.empty()){
+                cells.insert(std::move(node));
+                ++stats.uploads;
+            }
         }
         CancelNeighbors();
-        const auto uploaded=pending.size();std::uint64_t evicted=0;
-        for(auto it=cells.begin();it!=cells.end();){if(scene.Cells().find(it->first)==scene.Cells().end()){Delete(it->second);it=cells.erase(it);++evicted;}else ++it;}
-        cells.merge(pending);stats.uploads+=uploaded;stats.evictions+=evicted;stats.revision=scene.Revision();Counts();return true;
+        for(auto it=cells.begin();it!=cells.end();){
+            if(scene.Cells().count(it->first)){++it;continue;}
+            Delete(it->second);it=cells.erase(it);++stats.evictions;
+        }
+        stats.revision=scene.Revision();Counts();
     }
 };
 struct TerrainView::StagedLoad {
@@ -282,7 +294,10 @@ bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
     error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;
     if(!scene.Ready()){error="No hay terreno cargado.";return false;}
     auto next=std::make_unique<Impl>();next->SetScene(scene);
-    if(!next->Initialize(error)||!next->Sync(scene,error))return false;
+    m2::world::TerrainScene::CellRefs window;
+    for(const auto& [key,cell]:scene.Cells())window.emplace(key,&cell);
+    if(!next->Initialize(error)||!next->PrepareWindow(window,error,nullptr))return false;
+    next->PublishWindow(scene);
     impl_.swap(next);return true;
 }
 TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,ShadowImages& shadows,std::string& error){
@@ -356,11 +371,15 @@ bool TerrainView::StageNeighbor(const m2::world::TerrainData& cell,const m2::ass
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 void TerrainView::CancelNeighbors(){impl_->CancelNeighbors();}
-bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared){
-    if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||
-       impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);
-    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;return impl_->Sync(scene,error,prepared);
+bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,const ShadowImages* prepared){
+    if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal){
+        error="No hay contexto gráfico para el terreno.";
+        return false;
+    }
+    State state;
+    return impl_->PrepareWindow(window,error,prepared);
 }
+void TerrainView::PublishWindow(const m2::world::TerrainScene& scene){impl_->PublishWindow(scene);}
 bool TerrainView::SetMaterials(const std::vector<TerrainMaterial>& data,std::string& error){
     auto& a=*impl_;error.clear();if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||data.empty()||data.size()>32){error="Materiales de terreno incompatibles";return false;}State state;
     for(const auto& m:data)if(m.image.width!=256||m.image.height!=256||m.image.rgba.size()!=256*256*4||!std::all_of(m.uv.begin(),m.uv.end(),[](float f){return std::isfinite(f)&&std::abs(f)<=10000;})||m.uv[0]<=0||m.uv[0]>64||m.uv[1]<=0||m.uv[1]>64){error="Textura o escala del terreno inválida";return false;}

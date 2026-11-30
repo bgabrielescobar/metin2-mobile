@@ -11,22 +11,24 @@
                               bytes,error,m2::world::ActorShadowMapBytes,cancelled)&&
             m2::world::DecodeActorShadowMap(bytes.data(),bytes.size(),error);
     }
-    bool SyncActorShadows(ActorShadowCells* prepared=nullptr){
-        if(!terrainScene.Ready()){terrainError="No hay terreno para las sombras de actores";return false;}
+    bool PrepareActorShadowWindow(const m2::world::TerrainScene::CellRefs& window,ActorShadowCells& next,
+                                  ActorShadowCells* prepared,std::string& error){
         auto* manager=activity?activity->assetManager:nullptr;
-        const auto& map=terrainScene.Center().mapName;
-        ActorShadowCells next;
-        for(const auto& [key,cell]:terrainScene.Cells()){
-            if(const auto found=actorShadowCells.find(key);actorShadowMap==map&&found!=actorShadowCells.end()){
-                next.emplace(key,found->second);
-            }else if(prepared){
+        for(const auto& [key,cell]:window){
+            if(actorShadowMap==cell->mapName&&actorShadowCells.count(key))continue;
+            if(prepared){
                 auto node=prepared->extract(key);
-                if(node.empty()){terrainError="Falta el tinte de una celda precargada";return false;}
+                if(node.empty()){error="Falta el tinte de una celda precargada";return false;}
                 next.insert(std::move(node));
-            }else if(!ReadActorShadowCell(manager,cell,next[key],terrainError))return false;
+            }else if(!ReadActorShadowCell(manager,*cell,next[key],error))return false;
         }
-        actorShadowCells=std::move(next);actorShadowMap=map;
         return true;
+    }
+    void PublishActorShadowWindow(ActorShadowCells& next){
+        for(const auto& [key,cell]:terrainScene.Cells()){
+            if(!next.count(key))next.insert(actorShadowCells.extract(key));
+        }
+        actorShadowCells.swap(next);
     }
     static bool ReadActorShadows(AAssetManager* manager,const m2::world::TerrainScene& scene,
                                  PreparedActorShadows& prepared,std::string& error,

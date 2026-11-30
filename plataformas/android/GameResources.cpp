@@ -700,6 +700,7 @@ struct GameResources::Impl {
             <<",\"scene_cells\":"<<terrainScene.Cells().size()<<",\"scene_revision\":"<<terrainScene.Revision()<<",\"scene_cell_changes\":"<<sceneCellChanges
             <<",\"scene_neighbor_jobs\":"<<neighborLoads<<",\"scene_neighbor_hits\":"<<neighborHits
             <<",\"scene_neighbor_gpu_hits\":"<<neighborGpuHits
+            <<",\"scene_neighbor_rejected_windows\":"<<neighborRejectedWindows
             <<",\"scene_neighbor_cells_uploaded\":"<<(preparedNeighbors?preparedNeighbors->uploaded:0)
             <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&preparedNeighbors->ready?"true":"false")
@@ -859,7 +860,7 @@ struct GameResources::Impl {
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
         CancelTerrainEntry(false);
-        CancelNeighborLoad();neighborHits=neighborLoads=neighborGpuHits=0;
+        CancelNeighborLoad();neighborHits=neighborLoads=neighborGpuHits=neighborRejectedWindows=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();

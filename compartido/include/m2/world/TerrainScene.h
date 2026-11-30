@@ -15,6 +15,10 @@ class TerrainScene {
 public:
     using CellKey=std::pair<unsigned,unsigned>;
     using CellMap=std::map<CellKey,TerrainData>;
+    using CellRefs=std::map<CellKey,const TerrainData*>;
+    // Called after CPU validation, before any live cells are moved. References
+    // are borrowed for this call only. A false result prevents publication.
+    using WindowCheck=std::function<bool(const CellRefs&,std::string&)>;
     struct NeighborPlan {
         TerrainData map;
         CellKey target{};
@@ -30,11 +34,13 @@ public:
     // Same-center calls do not read resources. Crossing a cell loads only
     // missing neighbors and evicts cells outside the new 3x3 window.
     // Update refuses a different map; Load explicitly starts a new map.
-    bool Update(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error);
+    bool Update(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error,
+                const WindowCheck& check={});
     bool PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan&)const;
     static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,CellMap&,std::string&,
                               const std::atomic_bool* cancelled=nullptr);
-    bool UpdatePrepared(const NeighborPlan&,CellMap&&,std::int32_t worldX,std::int32_t worldY,std::string&);
+    bool UpdatePrepared(const NeighborPlan&,CellMap&&,std::int32_t worldX,std::int32_t worldY,std::string&,
+                        const WindowCheck& check={});
     const TerrainData& Center()const;
     const CellMap& Cells()const{return cells_;}
     std::uint64_t Revision()const{return revision_;}
@@ -54,7 +60,7 @@ public:
               const std::function<bool(TerrainPoint,TerrainPoint)>& edgeFree={})const;
 private:
     bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error,
-               const std::atomic_bool* cancelled=nullptr,CellMap* prepared=nullptr);
+               const std::atomic_bool* cancelled=nullptr,CellMap* prepared=nullptr,const WindowCheck& check={});
     const TerrainData* At(float mapX,float mapY,float& localX,float& localY)const;
     CellMap cells_;
     CellKey center_{};

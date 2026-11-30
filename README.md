@@ -1,3 +1,7 @@
+# Hito 192 · Publicación conjunta de celdas en Android
+
+La versión **1.0.152** publica juntos el terreno, el agua, las sombras y los datos de paso al cruzar entre celdas. Si falla la preparación, conserva la ventana anterior. [Alcance y estado del hito](HITO-192.md).
+
 # Hito 191 · Subida anticipada de celdas vecinas en Android
 
 La versión **1.0.151** sube por turnos el terreno, el agua y las sombras de las celdas precargadas. Activa las celdas gráficas cuando el personaje cruza a la ventana correspondiente. [Alcance y estado del hito](HITO-191.md).

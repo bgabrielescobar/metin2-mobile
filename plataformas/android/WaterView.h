@@ -25,7 +25,9 @@ public:
     bool PublishInitial(const m2::world::TerrainScene&,std::string&);
     bool StageNeighbor(const m2::world::TerrainData&,const m2::world::WaterCell&,std::string&);
     void CancelNeighbors();
-    bool Sync(const m2::world::TerrainScene&,const CellReader&,std::string&);
+    // As with terrain, staged cells stay separate until the scene commits.
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,const CellReader&,std::string&);
+    void PublishWindow(const m2::world::TerrainScene&);
     bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose);
     bool Ready()const;void Destroy();const WaterViewStats& Stats()const;
 private:struct Impl;std::unique_ptr<Impl> impl_;
