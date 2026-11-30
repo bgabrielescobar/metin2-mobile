@@ -1,7 +1,6 @@
 #include "CharacterView.h"
 #include "DynamicShadowView.h"
 #include <m2/assets/TextureDecoder.h>
-#include <m2/model/AnimationSet.h>
 #include <m2/model/AttachmentPose.h>
 #include <m2/model/BowLocomotion.h>
 #include "FogShader.h"
@@ -123,6 +122,26 @@ struct CharacterView::Impl {
                     const m2::model::FrameSample&,int width,int height,const std::array<float,16>* attachment,
                     const std::array<float,3>& tint,const Transition&,bool skeletal=false);
     bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&,bool skeletal=false);
+    // The caller owns the GL state scope and has validated this clip.
+    bool UploadPoseBuffer(const std::string& name,const m2::model::ModelData& data,std::string& error){
+        const auto [entry,inserted]=poseBuffers.emplace(name,0);
+        if(!inserted){error="El clip ya tiene un buffer de poses.";return false;}
+        GLuint poses=0;
+        glGenBuffers(1,&poses);
+        if(poses){
+            glBindBuffer(GL_ARRAY_BUFFER,poses);
+            glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
+        }
+        const auto status=glGetError();
+        if(!poses||status!=GL_NO_ERROR){
+            if(poses)glDeleteBuffers(1,&poses);
+            poseBuffers.erase(entry);
+            error="No se pudo cargar la animación en el presupuesto gráfico.";
+            return false;
+        }
+        entry->second=poses;
+        return true;
+    }
     void UpdateStats(){
         stats.motion=animations.Current();stats.motionChanges=animations.Changes();
         stats.animations=static_cast<std::uint32_t>(animations.Count());stats.poseBytes=animations.PoseBytes();
@@ -154,11 +173,12 @@ bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& r
     return LoadDecoded(data,decode,error,alphaCutouts);
 }
 bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
-                                std::string& error,const std::vector<bool>& alphaCutouts){
+                                std::string& error,const std::vector<bool>& alphaCutouts,
+                                m2::model::AnimationSet animations,const ClipModels& clips){
     auto& a=*impl_;a.Destroy();error.clear();
     if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
-    m2::model::AnimationSet animations;if(!animations.Reset(data,error))return false;
+    if(!animations.Count()&&!animations.Reset(data,error))return false;
     a.textures.reserve(data.materials.size());
     a.materials.reserve(data.materials.size());
     State state;
@@ -215,15 +235,17 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
     glGenVertexArrays(1,&a.vao);glBindVertexArray(a.vao);
     glGenBuffers(1,&a.uv);glBindBuffer(GL_ARRAY_BUFFER,a.uv);glBufferData(GL_ARRAY_BUFFER,data.texCoords.size()*sizeof(m2::model::TexCoord),data.texCoords.data(),GL_STATIC_DRAW);
     glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(m2::model::TexCoord),nullptr);
-    GLuint poses=0;glGenBuffers(1,&poses);a.poseBuffers.emplace("idle",poses);glBindBuffer(GL_ARRAY_BUFFER,poses);
-    glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
     for(unsigned attribute:{0u,1u,3u,4u})glEnableVertexAttribArray(attribute);
     glGenBuffers(1,&a.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint32_t),data.indices.data(),GL_STATIC_DRAW);
     const auto geometryError=glGetError();
-    if(geometryError!=GL_NO_ERROR||!a.vao||!a.uv||!a.indices||!poses){
+    if(geometryError!=GL_NO_ERROR||!a.vao||!a.uv||!a.indices){
         error="No se pudo cargar la geometría del personaje.";
         a.Destroy();
         return false;
+    }
+    if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
+    for(const auto& [name,clip]:clips){
+        if(name!="idle"&&!a.UploadPoseBuffer(name,clip,error)){a.Destroy();return false;}
     }
     std::map<std::string,GLuint> cache;
     constexpr std::size_t TextureBudget=64u*1024u*1024u;
@@ -282,17 +304,8 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     // Validate with a candidate so failed validation or GPU allocation leaves
     // both the resident collection and current playback unchanged.
     auto next=a.animations;if(!next.Add(name,data,error))return false;
-    const auto [entry,inserted]=a.poseBuffers.emplace(name,0);
-    if(!inserted){error="El clip ya tiene un buffer de poses.";return false;}
-    State state;GLuint poses=0;glGenBuffers(1,&poses);glBindBuffer(GL_ARRAY_BUFFER,poses);
-    glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
-    if(!poses || glGetError()!=GL_NO_ERROR){
-        if(poses)glDeleteBuffers(1,&poses);
-        a.poseBuffers.erase(entry);
-        error="No se pudo cargar la animación en el presupuesto gráfico.";
-        return false;
-    }
-    entry->second=poses;
+    State state;
+    if(!a.UploadPoseBuffer(name,data,error))return false;
     a.animations=std::move(next);a.UpdateStats();return true;
 }
 bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,

@@ -1,4 +1,5 @@
 #pragma once
+#include <m2/model/AnimationSet.h>
 #include <m2/model/ModelData.h>
 #include <m2/model/ActorPoseBlend.h>
 #include <m2/model/LocalPose.h>
@@ -9,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 struct DynamicShadowPass;
 class ActorView;
@@ -82,8 +84,12 @@ public:
 private:
     friend class ActorView;
     using DecodedTextureReader=std::function<bool(const std::string&,m2::assets::DecodedTexture&,std::string&)>;
+    using ClipModels=std::vector<std::pair<std::string,m2::model::ModelData>>;
+    // ActorView can supply a registry validated against this exact model and
+    // clip list. Without one, the regular single-model path validates idle.
     bool LoadDecoded(const m2::model::ModelData&,const DecodedTextureReader&,std::string& error,
-                     const std::vector<bool>& alphaCutouts);
+                     const std::vector<bool>& alphaCutouts,
+                     m2::model::AnimationSet animations=m2::model::AnimationSet{},const ClipModels& clips={});
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -25,7 +25,7 @@ struct ActorViewStats {
 // Except for CPU preparation, methods belong to the native rendering thread.
 class ActorView {
 public:
-    using Clips=std::vector<std::pair<std::string,m2::model::ModelData>>;
+    using Clips=CharacterView::ClipModels;
     using TextureReader=CharacterView::TextureReader;
     static constexpr std::size_t DefaultGpuBudget=64u*1024u*1024u;
     static constexpr std::size_t MaxTextureBytes=16u*1024u*1024u;
@@ -33,7 +33,8 @@ public:
         friend class ActorView;
         Clips clips;
         std::size_t idleIndex=0;
-        std::uint64_t geometry=0,poses=0,textures=0;
+        std::uint64_t geometry=0,textures=0;
+        m2::model::AnimationSet animations;
         std::map<std::string,ActorClipDrawStats> counters;
         std::map<std::string,m2::assets::DecodedTexture> images;
     public:

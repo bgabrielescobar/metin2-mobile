@@ -1,9 +1,6 @@
 #include "ActorView.h"
-#include <m2/assets/TextureDecoder.h>
-#include <m2/model/AnimationSet.h>
 #include <EGL/egl.h>
 #include <algorithm>
-#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -83,15 +80,13 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
     const auto& idle=idleClip->second;
     prepared.idleIndex=static_cast<std::size_t>(idleClip-clips.begin());
     Need(cutouts.empty()||cutouts.size()==idle.materials.size(),"Opacidad de material incompatible.");
-    m2::model::AnimationSet timing;
-    if(!timing.Reset(idle,error))return false;
+    if(!prepared.animations.Reset(idle,error))return false;
     for(const auto& [name,data]:clips){
         Need(prepared.counters.emplace(name,ActorClipDrawStats{}).second,"Animación de actor duplicada.");
-        if(name!="idle"&&!timing.Add(name,data,error))return false;
+        if(name!="idle"&&!prepared.animations.Add(name,data,error))return false;
     }
     prepared.geometry=idle.texCoords.size()*sizeof(m2::model::TexCoord)+idle.indices.size()*sizeof(std::uint32_t);
-    prepared.poses=timing.PoseBytes();
-    const auto meshBytes=prepared.geometry+prepared.poses;
+    const auto meshBytes=prepared.geometry+prepared.animations.PoseBytes();
     const auto limit=expectedBytes?std::min(budget,expectedBytes):budget;
     Need(meshBytes<=limit,"Los modelos de actores exceden el presupuesto GPU.");
     const auto remaining=limit-meshBytes;
@@ -122,7 +117,7 @@ bool ActorView::AddPreparedModel(const std::string& key,PreparedModel prepared,s
     try{
         if(!CanAddModel(key,error,&keep,retryable))return false;
         Need(!prepared.clips.empty(),"No hay datos preparados del actor.");
-        Need(prepared.geometry+prepared.poses+prepared.textures<=impl_->budget,
+        Need(prepared.geometry+prepared.animations.PoseBytes()+prepared.textures<=impl_->budget,
              "El tamaño del actor excede el presupuesto GPU.");
         return UploadModel(key,prepared.clips,prepared,error,{},&keep,retryable);
     }catch(const std::exception& cause){error=cause.what();return false;}
@@ -130,7 +125,8 @@ bool ActorView::AddPreparedModel(const std::string& key,PreparedModel prepared,s
 bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedModel& prepared,std::string& error,
                             const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable){
     auto& a=*impl_;
-    const auto geometry=prepared.geometry,poses=prepared.poses,textures=prepared.textures;
+    const auto geometry=prepared.geometry,textures=prepared.textures;
+    const auto poses=prepared.animations.PoseBytes();
     const auto cached=[&images=prepared.images](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
         const auto found=images.find(name);
         if(found==images.end()){failure="Textura de actor fuera del catálogo validado.";return false;}
@@ -144,9 +140,9 @@ bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedMo
         error="No hay espacio gráfico para este modelo de actor.";
         return false;
     }
-    if(!candidate->LoadDecoded(clips[prepared.idleIndex].second,cached,error,cutouts))return false;
+    if(!candidate->LoadDecoded(clips[prepared.idleIndex].second,cached,error,cutouts,
+                               std::move(prepared.animations),clips))return false;
     Need(candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
-    for(const auto& clip:clips)if(clip.first!="idle"&&!candidate->AddAnimation(clip.first,clip.second,error))return false;
     const auto& gpu=candidate->Stats();
     Need(gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
          "Los datos GPU del actor no coinciden con el presupuesto validado.");
