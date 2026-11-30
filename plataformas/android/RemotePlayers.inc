@@ -14,8 +14,17 @@
         std::future<RemotePlayerResult> result;
     };
     std::optional<RemotePlayerJob> remotePlayerJob;
+    struct RemotePlayerUpload {
+        unsigned race;
+        std::unique_ptr<ActorView::PendingUpload> model;
+        ActorAsset asset;
+        RemoteHandTracks hands;
+        std::shared_ptr<const RemoteSkillCatalog> skills;
+    };
+    std::optional<RemotePlayerUpload> remotePlayerUpload;
     std::array<std::chrono::steady_clock::time_point,8> remotePlayerRetry{};
     std::uint64_t remotePlayerLoads=0,remotePlayerFailures=0,remotePlayerDiscarded=0;
+    std::uint64_t remotePlayerSliced=0;
     std::string remotePlayerError;
     void ReapCancelledPlayerModel(){
         if(remotePlayerJob&&remotePlayerJob->cancelled->load(std::memory_order_relaxed)&&
@@ -23,6 +32,7 @@
             remotePlayerJob.reset();
     }
     void JoinRemotePlayer(){
+        remotePlayerUpload.reset();
         if(!remotePlayerJob)return;
         remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
         remotePlayerJob.reset();
@@ -30,7 +40,9 @@
     void ResetPlayerModels(){
         if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
         ReapCancelledPlayerModel();
+        remotePlayerUpload.reset();
         remotePlayerLoads=remotePlayerFailures=remotePlayerDiscarded=0;
+        remotePlayerSliced=0;
         remotePlayerRetry={};
         remotePlayerError.clear();
         playerView.Destroy();playerAssets={};failedPlayerAssets={};ResetRemoteEquipment();
@@ -102,13 +114,38 @@
         ++remotePlayerFailures;
         remotePlayerError=PlayerModelKey(race)+": "+(error.empty()?"No se pudo preparar el modelo.":error);
     }
+    void PublishRemotePlayer(unsigned race,ActorAsset&& asset,RemoteHandTracks&& hands,
+                             std::shared_ptr<const RemoteSkillCatalog>&& skills){
+        remoteHands[race]=std::move(hands);
+        remoteSkillClips[race]=std::move(skills);
+        playerAssets[race]=std::move(asset);
+        remotePlayerRetry[race]={};
+        ++remotePlayerLoads;
+    }
+    void AdvanceRemotePlayerUpload(bool wanted){
+        if(!wanted){
+            ++remotePlayerDiscarded;
+            remotePlayerUpload.reset();
+            return;
+        }
+        auto& upload=*remotePlayerUpload;
+        std::string error;
+        const auto progress=StepStreamedModel(ModelUpload::Player,playerView,*upload.model,error);
+        if(progress==ActorView::UploadProgress::Pending)return;
+        if(progress==ActorView::UploadProgress::Complete)
+            PublishRemotePlayer(upload.race,std::move(upload.asset),std::move(upload.hands),std::move(upload.skills));
+        else FailRemotePlayer(upload.race,error);
+        remotePlayerUpload.reset();
+    }
     void LoadVisiblePlayerModel(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         if(remotePlayerJob&&remotePlayerJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ReapCancelledPlayerModel();
-        if(remotePlayerJob&&DeferModelUpload(ModelUpload::Player))return;
+        if((remotePlayerJob||remotePlayerUpload)&&DeferModelUpload(ModelUpload::Player))return;
         // A remote base model and remote equipment share the CPU preparation slot.
-        if(!remotePlayerJob&&remoteEquipmentJob)return;
+        if(!remotePlayerJob&&!remotePlayerUpload&&remoteEquipmentJob)return;
+        const auto pendingRace=remotePlayerUpload?std::optional<unsigned>{remotePlayerUpload->race}:
+                               remotePlayerJob?std::optional<unsigned>{remotePlayerJob->race}:std::nullopt;
         unsigned candidate=playerAssets.size();
         float best=5500.f;
         bool wanted=false;
@@ -120,9 +157,9 @@
             if(now<remotePlayerRetry[actor.race])continue;
             const auto& [pose,x,y,distance]=ActorFramePlacement(item);
             if(distance>=5500.f)continue;
-            const bool pending=remotePlayerJob&&remotePlayerJob->race==actor.race;
+            const bool pending=pendingRace&&*pendingRace==actor.race;
             const float priority=actor.vid==selectedVid?-1.f:distance;
-            if(!pending&&(remotePlayerJob||priority>=best))continue;
+            if(!pending&&(pendingRace||priority>=best))continue;
             const auto& ground=ActorFrameGround(item);
             if(!ground)continue;
             const m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},{-90,-90,-15},{90,90,250},pose.rotation,true};
@@ -130,6 +167,10 @@
             if(pending){wanted=true;break;}
             best=priority;
             candidate=actor.race;
+        }
+        if(remotePlayerUpload){
+            AdvanceRemotePlayerUpload(wanted);
+            return;
         }
         if(!remotePlayerJob&&candidate==playerAssets.size())return;
         std::set<std::string> keep;
@@ -144,15 +185,22 @@
                 auto result=job.result.get();
                 for(auto& [key,record]:result.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
+                if(result.ready&&result.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                    auto pending=BeginStreamedModel(ModelUpload::Player,playerView,PlayerModelKey(job.race),
+                        std::move(result.model),result.error,keep,&retryable);
+                    if(pending){
+                        remotePlayerUpload.emplace(RemotePlayerUpload{job.race,std::move(pending),std::move(result.asset),
+                            std::move(result.hands),std::move(result.skills)});
+                        ++remotePlayerSliced;
+                    }else FailRemotePlayer(job.race,result.error,retryable);
+                    return;
+                }
                 if(!result.ready||!UploadStreamedModel(ModelUpload::Player,playerView,PlayerModelKey(job.race),
                                                       std::move(result.model),result.error,keep,&retryable)){
                     FailRemotePlayer(job.race,result.error,retryable);
                     return;
                 }
-                remoteHands[job.race]=std::move(result.hands);
-                remoteSkillClips[job.race]=std::move(result.skills);
-                playerAssets[job.race]=std::move(result.asset);
-                ++remotePlayerLoads;
+                PublishRemotePlayer(job.race,std::move(result.asset),std::move(result.hands),std::move(result.skills));
             }catch(const std::exception& cause){
                 FailRemotePlayer(job.race,cause.what());
             }

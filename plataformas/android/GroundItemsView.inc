@@ -16,7 +16,9 @@
         float x,y,z,distance;
     };
     std::optional<GroundLoadJob> groundLoadJob;
+    std::unique_ptr<ActorView::PendingUpload> groundUpload;
     std::uint64_t groundLoads=0,groundLoadDiscarded=0;
+    std::uint64_t groundUploadSliced=0;
 
     void ReapCancelledGroundLoad(){
         if(groundLoadJob&&groundLoadJob->cancelled->load(std::memory_order_relaxed)&&
@@ -24,6 +26,7 @@
             groundLoadJob.reset();
     }
     void JoinGroundLoad(){
+        groundUpload.reset();
         if(!groundLoadJob)return;
         groundLoadJob->cancelled->store(true,std::memory_order_relaxed);
         groundLoadJob.reset();
@@ -31,9 +34,10 @@
     void ResetGroundModels(){
         if(groundLoadJob)groundLoadJob->cancelled->store(true,std::memory_order_relaxed);
         ReapCancelledGroundLoad();
+        groundUpload.reset();
         groundView.Destroy();groundUnavailable.clear();groundRetry.clear();groundError.clear();
         groundVisible=groundCulled=groundUnsupported=groundBudgetCulls=groundLoadFailures=0;
-        groundLoads=groundLoadDiscarded=0;
+        groundLoads=groundLoadDiscarded=groundUploadSliced=0;
     }
     void ClearGroundView(){
         ResetGroundModels();
@@ -97,10 +101,14 @@
         if(retryable)groundRetry[key]=std::chrono::steady_clock::now()+std::chrono::seconds(2);
         else groundUnavailable.insert(key);
     }
+    void PublishGroundModel(const std::string& key){
+        ++groundLoads;
+        groundRetry.erase(key);
+    }
     void UpdateGroundLoads(const std::vector<GroundCandidate>& candidates){
         if(groundLoadJob&&groundLoadJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ReapCancelledGroundLoad();
-        if(groundLoadJob&&DeferModelUpload(ModelUpload::Ground))return;
+        if((groundLoadJob||groundUpload)&&DeferModelUpload(ModelUpload::Ground))return;
         std::set<std::string> keep;
         unsigned residentDraws=0;
         const auto now=std::chrono::steady_clock::now();
@@ -112,6 +120,17 @@
                 if(++residentDraws==MaxGroundDraws)break;
                 continue;
             }
+            if(groundUpload){
+                if(groundUpload->Key()!=viewKey)continue;
+                std::string error;
+                const auto progress=StepStreamedModel(ModelUpload::Ground,groundView,*groundUpload,error);
+                if(progress!=ActorView::UploadProgress::Pending){
+                    groundUpload.reset();
+                    if(progress==ActorView::UploadProgress::Complete)PublishGroundModel(key);
+                    else FailGroundLoad(key,error,false);
+                }
+                return;
+            }
             if(groundLoadJob){
                 if(groundLoadJob->key!=key)continue;
                 auto job=std::move(*groundLoadJob);
@@ -119,10 +138,14 @@
                 try{
                     auto result=job.result.get();
                     bool retryable=false;
-                    if(result.ready&&UploadStreamedModel(ModelUpload::Ground,groundView,viewKey,
-                                                         std::move(result.model),result.error,keep,&retryable)){
-                        ++groundLoads;
-                        groundRetry.erase(key);
+                    if(result.ready&&result.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                        groundUpload=BeginStreamedModel(ModelUpload::Ground,groundView,viewKey,std::move(result.model),
+                            result.error,keep,&retryable);
+                        if(groundUpload)++groundUploadSliced;
+                        else FailGroundLoad(key,result.error,retryable);
+                    }else if(result.ready&&UploadStreamedModel(ModelUpload::Ground,groundView,viewKey,
+                                                               std::move(result.model),result.error,keep,&retryable)){
+                        PublishGroundModel(key);
                     }else FailGroundLoad(key,result.error,retryable);
                 }catch(const std::exception& cause){
                     FailGroundLoad(key,cause.what(),true);
@@ -146,8 +169,9 @@
             }
             return;
         }
-        if(groundLoadJob){
+        if(groundLoadJob||groundUpload){
             groundLoadJob.reset();
+            groundUpload.reset();
             ++groundLoadDiscarded;
         }
     }
@@ -199,6 +223,7 @@
            <<",\"ground_culled\":"<<groundCulled<<",\"ground_budget_culls\":"<<groundBudgetCulls<<",\"ground_unsupported\":"<<groundUnsupported
            <<",\"ground_load_failures\":"<<groundLoadFailures<<",\"ground_gpu_bytes\":"<<groundView.Stats().totalBytes
            <<",\"ground_load_pending\":"<<(groundLoadJob&&!groundLoadJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+           <<",\"ground_upload_pending\":"<<(groundUpload?"true":"false")<<",\"ground_upload_sliced\":"<<groundUploadSliced
            <<",\"ground_loads\":"<<groundLoads<<",\"ground_load_discarded\":"<<groundLoadDiscarded
            <<",\"ground_model_evictions\":"<<groundView.Stats().evictions
            <<",\"ground_catalog_models\":"<<groundModels.size()<<",\"ground_catalog_items\":"<<groundCatalog.size()<<",\"ground_manifest_sha256\":"<<Quote(groundManifestSha)

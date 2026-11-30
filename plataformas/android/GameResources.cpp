@@ -627,6 +627,8 @@ struct GameResources::Impl {
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"remote_player_pending\":"<<(remotePlayerJob&&!remotePlayerJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"remote_player_upload_pending\":"<<(remotePlayerUpload?"true":"false")
+            <<",\"remote_player_upload_sliced\":"<<remotePlayerSliced
             <<",\"remote_player_loads\":"<<remotePlayerLoads<<",\"remote_player_failures\":"<<remotePlayerFailures
             <<",\"remote_player_discarded\":"<<remotePlayerDiscarded<<",\"remote_player_gpu_bytes\":"<<playerView.Stats().totalBytes
             <<",\"remote_player_error\":"<<Quote(remotePlayerError)
