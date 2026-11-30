@@ -77,6 +77,9 @@ bool AnimationSet::Reset(const ModelData& idle,std::string& error){
     next.clips_.emplace("idle",clip);next.poseBytes_=clip.poseBytes;next.current_="idle";
     *this=std::move(next);return true;
 }
+bool AnimationSet::MatchesTopology(std::size_t vertices,const std::vector<std::uint32_t>& indices)const{
+    return geometry_&&vertices==geometry_->vertexCount&&indices==geometry_->indices;
+}
 bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string& error){
     error.clear();
     if(!geometry_ || clips_.empty() || clips_.size()>=MaxClips || !ClipName(name) || clips_.find(name)!=clips_.end()){
@@ -84,7 +87,7 @@ bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string
     }
     if(!Validate(data,error))return false;
     const auto& geometry=*geometry_;
-    bool same=data.vertexCount==geometry.vertexCount && data.indices==geometry.indices &&
+    bool same=MatchesTopology(data.vertexCount,data.indices) &&
         data.texCoords.size()==geometry.texCoords.size() && data.materials.size()==geometry.materials.size();
     for(std::size_t i=0;same && i<data.texCoords.size();++i)
         same=data.texCoords[i].u==geometry.texCoords[i].u && data.texCoords[i].v==geometry.texCoords[i].v;

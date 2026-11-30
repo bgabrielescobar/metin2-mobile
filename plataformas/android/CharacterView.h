@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 struct DynamicShadowPass;
+class ActorView;
+namespace m2::assets { struct DecodedTexture; }
 
 struct CharacterViewStats {
     std::uint32_t vertices=0,indices=0,materials=0,frames=0;
@@ -78,6 +80,10 @@ public:
     void Swap(CharacterView& other);
     const CharacterViewStats& Stats()const;
 private:
+    friend class ActorView;
+    using DecodedTextureReader=std::function<bool(const std::string&,m2::assets::DecodedTexture&,std::string&)>;
+    bool LoadDecoded(const m2::model::ModelData&,const DecodedTextureReader&,std::string& error,
+                     const std::vector<bool>& alphaCutouts);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

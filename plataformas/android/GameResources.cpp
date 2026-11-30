@@ -232,6 +232,7 @@ struct GameResources::Impl {
     std::array<bool,8> failedPlayerAssets{};
     bool streamActorModels=false;
     std::set<std::string> unavailableActorModels;
+    std::map<std::string,std::chrono::steady_clock::time_point> actorModelRetries;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
     std::map<std::uint32_t,ActorClock> actorClocks;
@@ -540,7 +541,8 @@ struct GameResources::Impl {
             <<",\"actor_idle_draws\":"<<actorIdleDraws<<",\"actor_walk_draws\":"<<actorWalkDraws<<",\"actor_run_draws\":"<<actorRunDraws
             <<",\"actor_enemy_walk_draws\":"<<enemyWalkDraws<<",\"actor_enemy_run_draws\":"<<enemyRunDraws
             <<",\"actor_animation_changes\":"<<ActorFrameChanges()
-            <<",\"actor_gpu_bytes\":"<<actorView.Stats().totalBytes<<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
+            <<",\"actor_gpu_bytes\":"<<actorView.Stats().totalBytes<<",\"actor_model_evictions\":"<<actorView.Stats().evictions
+            <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"target_selected\":"<<(SelectedActor()?"true":"false")<<",\"target_kind\":"<<Quote(TargetKind())
             <<",\"target_server_confirmed\":"<<(SelectedActor()&&game.Target().vid==game.Target().requestedVid?"true":"false")
@@ -630,7 +632,7 @@ struct GameResources::Impl {
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
         pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
         camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
-        actorView.Destroy();darkSummonView.Destroy();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
+        actorView.Destroy();darkSummonView.Destroy();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
         enemyWalkDraws=enemyRunDraws=0;
@@ -769,7 +771,7 @@ struct GameResources::Impl {
         return true;
     }
     bool PrepareActors() {
-        actorView.Destroy();ResetPlayerModels();unavailableActorModels.clear();actorError.clear();
+        actorView.Destroy();ResetPlayerModels();unavailableActorModels.clear();actorModelRetries.clear();actorError.clear();
         playerView.SetLighting(characterLight);remoteGearView.SetLighting(characterLight);
         if(!actorView.SetLighting(characterLight)){actorError="Luz Character original inválida";return false;}
         ResetDarkSummonModels();
@@ -1172,7 +1174,12 @@ struct GameResources::Impl {
             requests.push_back({race->second,priority,asset.gpuBytes});
         }
         const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget);
-        const auto next=std::find_if(plan.begin(),plan.end(),[this](const auto& key){return !actorView.HasModel(key);});
+        const auto now=std::chrono::steady_clock::now();
+        const auto next=std::find_if(plan.begin(),plan.end(),[this,now](const auto& key){
+            if(actorView.HasModel(key))return false;
+            const auto retry=actorModelRetries.find(key);
+            return retry==actorModelRetries.end()||now>=retry->second;
+        });
         if(next==plan.end())return;
         const std::set<std::string> keep(plan.begin(),plan.end());
         const auto& asset=actorAssets.at(*next);
@@ -1180,11 +1187,17 @@ struct GameResources::Impl {
         // passes, so both body and shadow use the same resident models.
         std::string failure;
         ActorView::Clips clips;
-        if(!ReadActorClips(asset,clips,failure)||!actorView.MakeRoom(asset.gpuBytes,keep)||
-           !actorView.AddModel(*next,clips,ActorTextures(),failure,asset.gpuBytes)){
+        bool retryable=false;
+        if(!ReadActorClips(asset,clips,failure)||
+           !actorView.AddModel(*next,clips,ActorTextures(),failure,asset.gpuBytes,{},&keep,&retryable)){
             actorError=*next+": "+(failure.empty()?"No se pudo reservar memoria gráfica.":failure);
+            if(retryable){
+                actorModelRetries[*next]=now+std::chrono::seconds(2);
+                return;
+            }
             unavailableActorModels.insert(*next);
         }
+        actorModelRetries.erase(*next);
     }
 #include "RemotePlayers.inc"
 #include "RemoteEquipment.inc"

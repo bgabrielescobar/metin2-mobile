@@ -23,7 +23,7 @@ void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisab
 // touched here, including the entry VAO's EBO and the active texture unit.
 struct State {
     GLint program=0,vao=0,array=0,element=0,active=0,texture=0,sampler=0;
-    GLint viewport[4]{},scissor[4]{},depthFunction=0,cullMode=0,frontFace=0,unpack=0;
+    GLint viewport[4]{},scissor[4]{},depthFunction=0,cullMode=0,frontFace=0;
     GLint srcRGB=0,dstRGB=0,srcAlpha=0,dstAlpha=0,equationRGB=0,equationAlpha=0;
     GLboolean depth=0,blend=0,cull=0,scissorTest=0,stencil=0,discard=0,offset=0,depthMask=0,colorMask[4]{};
     GLfloat depthRange[2]{};
@@ -34,7 +34,7 @@ struct State {
         glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);glGetIntegerv(GL_SAMPLER_BINDING,&sampler);
         glGetIntegerv(GL_VIEWPORT,viewport);glGetIntegerv(GL_SCISSOR_BOX,scissor);
         glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);glGetIntegerv(GL_CULL_FACE_MODE,&cullMode);glGetIntegerv(GL_FRONT_FACE,&frontFace);
-        glGetIntegerv(GL_UNPACK_ALIGNMENT,&unpack);glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
+        glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
         glGetFloatv(GL_DEPTH_RANGE,depthRange);
         glGetIntegerv(GL_BLEND_SRC_RGB,&srcRGB);glGetIntegerv(GL_BLEND_DST_RGB,&dstRGB);
         glGetIntegerv(GL_BLEND_SRC_ALPHA,&srcAlpha);glGetIntegerv(GL_BLEND_DST_ALPHA,&dstAlpha);
@@ -47,10 +47,34 @@ struct State {
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,sampler);glActiveTexture(active);
         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
         glDepthFunc(depthFunction);glDepthMask(depthMask);glDepthRangef(depthRange[0],depthRange[1]);
-        glCullFace(cullMode);glFrontFace(frontFace);glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);glPixelStorei(GL_UNPACK_ALIGNMENT,unpack);
+        glCullFace(cullMode);glFrontFace(frontFace);glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);
         glBlendFuncSeparate(srcRGB,dstRGB,srcAlpha,dstAlpha);glBlendEquationSeparate(equationRGB,equationAlpha);
         Enabled(GL_DEPTH_TEST,depth);Enabled(GL_BLEND,blend);Enabled(GL_CULL_FACE,cull);Enabled(GL_SCISSOR_TEST,scissorTest);
         Enabled(GL_STENCIL_TEST,stencil);Enabled(GL_RASTERIZER_DISCARD,discard);Enabled(GL_POLYGON_OFFSET_FILL,offset);
+    }
+};
+// CPU pointers must remain CPU pointers even when another pass uses a PBO.
+// Only texture uploads touch unpack state, so drawing poses avoids these queries.
+struct TextureUnpackState {
+    GLint buffer=0,alignment=0,rowLength=0,skipRows=0,skipPixels=0;
+    TextureUnpackState(){
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&buffer);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH,&rowLength);
+        glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skipRows);
+        glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skipPixels);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS,0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);
+    }
+    ~TextureUnpackState(){
+        glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,rowLength);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS,skipRows);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS,skipPixels);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,buffer);
     }
 };
 GLuint Shader(GLenum type,const char* source,std::string& error){
@@ -74,7 +98,6 @@ struct CharacterView::Impl {
     std::map<std::string,GLuint> poseBuffers;
     m2::model::PreparedSkinMesh skin;
     std::map<std::string,m2::model::LocalPoseAnimation> localClips;
-    std::vector<std::uint32_t> meshIndices;
     GLuint localBuffer=0;
     m2::model::LocalFramePose localFrame;
     std::vector<m2::model::PoseVertex> localVertices;
@@ -116,17 +139,28 @@ struct CharacterView::Impl {
         program=vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();animations=m2::model::AnimationSet{};
         stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;transitionClock=-1;
         localCurrent=localPrevious=nullptr;
-        skin={};localClips.clear();meshIndices.clear();localBuffer=0;localFrame={};localVertices.clear();localWeight=-1;localDirty=false;
+        skin={};localClips.clear();localBuffer=0;localFrame={};localVertices.clear();localWeight=-1;localDirty=false;
     }
 };
 CharacterView::CharacterView():impl_(new Impl){}
 void CharacterView::Swap(CharacterView& other){impl_.swap(other.impl_);}
 CharacterView::~CharacterView(){impl_->Destroy();}
 bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& read,std::string& error,const std::vector<bool>& alphaCutouts){
+    const auto decode=[&read](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
+        std::vector<std::uint8_t> bytes;
+        return read&&read(name,bytes,failure)&&
+               m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,failure,16u*1024u*1024u);
+    };
+    return LoadDecoded(data,decode,error,alphaCutouts);
+}
+bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
+                                std::string& error,const std::vector<bool>& alphaCutouts){
     auto& a=*impl_;a.Destroy();error.clear();
     if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
     m2::model::AnimationSet animations;if(!animations.Reset(data,error))return false;
+    a.textures.reserve(data.materials.size());
+    a.materials.reserve(data.materials.size());
     State state;
     const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+m2lightgl::Vertex+R"(
 layout(location=0) in vec3 positionA;
@@ -166,7 +200,14 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
 )";
     const auto vs=Shader(GL_VERTEX_SHADER,vertex.c_str(),error);if(!vs)return false;
     const auto fs=Shader(GL_FRAGMENT_SHADER,fragment.c_str(),error);if(!fs){glDeleteShader(vs);return false;}
-    a.program=glCreateProgram();glAttachShader(a.program,vs);glAttachShader(a.program,fs);glLinkProgram(a.program);glDeleteShader(vs);glDeleteShader(fs);
+    a.program=glCreateProgram();
+    if(!a.program){
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        error="No se pudo reservar el programa gráfico del personaje.";
+        return false;
+    }
+    glAttachShader(a.program,vs);glAttachShader(a.program,fs);glLinkProgram(a.program);glDeleteShader(vs);glDeleteShader(fs);
     GLint okay=0;glGetProgramiv(a.program,GL_LINK_STATUS,&okay);if(!okay){error="No se pudo enlazar el shader del personaje.";a.Destroy();return false;}
     a.camera=glGetUniformLocation(a.program,"camera");a.model=glGetUniformLocation(a.program,"model");a.blend=glGetUniformLocation(a.program,"frameBlend");a.diffuse=glGetUniformLocation(a.program,"diffuse");
     a.previousBlend=glGetUniformLocation(a.program,"previousBlend");a.previousWeight=glGetUniformLocation(a.program,"previousWeight");
@@ -178,10 +219,17 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
     glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
     for(unsigned attribute:{0u,1u,3u,4u})glEnableVertexAttribArray(attribute);
     glGenBuffers(1,&a.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint32_t),data.indices.data(),GL_STATIC_DRAW);
+    const auto geometryError=glGetError();
+    if(geometryError!=GL_NO_ERROR||!a.vao||!a.uv||!a.indices||!poses){
+        error="No se pudo cargar la geometría del personaje.";
+        a.Destroy();
+        return false;
+    }
     std::map<std::string,GLuint> cache;
     constexpr std::size_t TextureBudget=64u*1024u*1024u;
     std::size_t textureBytes=0;
     GLint textureLimit=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&textureLimit);
+    TextureUnpackState unpack;
     for(const auto& material:data.materials){
         if(material.firstIndex>data.indices.size() || material.indexCount>data.indices.size()-material.firstIndex){error="Material del personaje fuera de límites.";a.Destroy();return false;}
         auto found=cache.find(material.texture);GLuint texture=0;
@@ -189,21 +237,35 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
         else {
             m2::assets::DecodedTexture image;
             if(material.texture.empty()){image.width=image.height=1;image.rgba={255,255,255,255};}
-            else {
-                std::vector<std::uint8_t> bytes;
-                if(!read || !read(material.texture,bytes,error) || !m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,16*1024*1024)){
-                    if(error.empty())error="No se pudo leer la textura original del personaje.";a.Destroy();return false;
-                }
+            else if(!read||!read(material.texture,image,error)){
+                if(error.empty())error="No se pudo leer la textura del personaje.";
+                a.Destroy();
+                return false;
             }
-            if(textureLimit<=0 || image.width>static_cast<unsigned>(textureLimit) || image.height>static_cast<unsigned>(textureLimit) ||
+            if(textureLimit<=0||!image.width||!image.height||image.width>static_cast<unsigned>(textureLimit)||
+               image.height>static_cast<unsigned>(textureLimit)||image.rgba.size()>16u*1024u*1024u||
+               std::uint64_t(image.width)*image.height*4!=image.rgba.size()||
                image.rgba.size()>TextureBudget-textureBytes){
                 error="Las texturas del personaje exceden los límites gráficos.";a.Destroy();return false;
             }
-            textureBytes+=image.rgba.size();
-            glGenTextures(1,&texture);a.textures.push_back(texture);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+            glGenTextures(1,&texture);
+            if(!texture){
+                error="No se pudo reservar una textura del personaje.";
+                a.Destroy();
+                return false;
+            }
+            a.textures.push_back(texture);
+            glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());cache[material.texture]=texture;
+            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
+            if(glGetError()!=GL_NO_ERROR){
+                error="Falló la subida de una textura del personaje a la GPU.";
+                a.Destroy();
+                return false;
+            }
+            textureBytes+=image.rgba.size();
+            cache.emplace(material.texture,texture);
         }
         const bool cutout=alphaCutouts.empty()||alphaCutouts[a.materials.size()];
         a.materials.push_back({material.firstIndex,material.indexCount,texture,cutout});
@@ -212,7 +274,6 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
     a.animations=std::move(animations);a.stats.vertices=data.vertexCount;a.stats.indices=static_cast<std::uint32_t>(data.indices.size());
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
     a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
-    a.meshIndices=data.indices;
     a.UpdateStats();return true;
 }
 bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelData& data,std::string& error){
@@ -237,7 +298,12 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
 bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,
                                         const std::map<std::string,m2::model::LocalPoseAnimation>& clips,std::string& error){
     auto& a=*impl_;error.clear();
-    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||mesh.vertices.size()!=a.stats.vertices||mesh.indices!=a.meshIndices||clips.size()!=m2::model::BowSkeletonClips.size()){error="Malla local de arco incompatible";return false;}
+    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||
+       !a.animations.MatchesTopology(mesh.vertices.size(),mesh.indices)||
+       clips.size()!=m2::model::BowSkeletonClips.size()){
+        error="Malla local de arco incompatible";
+        return false;
+    }
     m2::model::PreparedSkinMesh prepared;
     if(!prepared.Prepare(mesh,error))return false;
     std::vector<m2::model::PoseVertex> vertices;

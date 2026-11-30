@@ -1,12 +1,14 @@
 #include "ActorView.h"
 #include <m2/assets/TextureDecoder.h>
 #include <m2/model/AnimationSet.h>
+#include <EGL/egl.h>
 #include <algorithm>
 #include <limits>
 #include <set>
 #include <stdexcept>
 
 namespace {
+constexpr std::size_t MaxResidentModels=256;
 bool Key(const std::string& name){
     return !name.empty()&&name.size()<=64&&name.front()>='a'&&name.front()<='z'&&
         std::all_of(name.begin(),name.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_';});
@@ -30,14 +32,27 @@ bool ActorView::HasAnimation(const std::string& key,const std::string& clip)cons
     const auto found=impl_->models.find(key);return found!=impl_->models.end()&&found->second->HasAnimation(clip);
 }
 bool ActorView::AddModel(const std::string& key,const Clips& clips,const TextureReader& reader,std::string& error,std::uint64_t expectedBytes,
-                         const std::vector<bool>& cutouts,const std::set<std::string>* keep){
+                         const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable){
     auto& a=*impl_;error.clear();
+    if(retryable)*retryable=false;
     try{
-        Need(Key(key)&&a.models.find(key)==a.models.end()&&a.models.size()<256,"Nombre o cantidad de modelos de actor inválidos.");
+        Need(Key(key)&&a.models.find(key)==a.models.end()&&(keep||a.models.size()<MaxResidentModels),
+             "Nombre o cantidad de modelos de actor inválidos.");
+        if(eglGetCurrentContext()==EGL_NO_CONTEXT){
+            if(retryable)*retryable=true;
+            error="No hay contexto gráfico para cargar el actor.";
+            return false;
+        }
         Need(!clips.empty()&&clips.size()<=m2::model::AnimationSet::MaxClips,"Cantidad de animaciones de actor inválida.");
-        const m2::model::ModelData* idle=nullptr;std::set<std::string> names;
-        for(const auto& clip:clips){Need(names.insert(clip.first).second,"Animación de actor duplicada.");if(clip.first=="idle")idle=&clip.second;}
+        const m2::model::ModelData* idle=nullptr;
+        std::map<std::string,ActorClipDrawStats> counters;
+        for(const auto& clip:clips){
+            Need(counters.emplace(clip.first,ActorClipDrawStats{}).second,"Animación de actor duplicada.");
+            if(clip.first=="idle")idle=&clip.second;
+        }
         Need(idle,"El actor necesita su reposo original.");
+        Need(a.lightingReady,"Falta la luz Character original del actor.");
+        Need(cutouts.empty()||cutouts.size()==idle->materials.size(),"Opacidad de material incompatible.");
         m2::model::AnimationSet timing;
         if(!timing.Reset(*idle,error))return false;
         for(const auto& clip:clips)if(clip.first!="idle"&&!timing.Add(clip.first,clip.second,error))return false;
@@ -47,61 +62,88 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
         Need(occupied<=a.budget&&geometry+poses<=a.budget-occupied,"Los modelos de actores exceden el presupuesto GPU.");
         const std::uint64_t remaining=a.budget-occupied-geometry-poses;
         std::uint64_t textures=0,encodedBytes=0;
-        std::map<std::string,std::vector<std::uint8_t>> encoded;
+        std::map<std::string,m2::assets::DecodedTexture> decoded;
         std::set<std::string> measured;
-        // Measure before any GL allocation. Retain compressed bytes so the
-        // actual upload sees exactly the data whose decoded size was measured.
+        // Retain the measured RGBA data and release each texture after upload.
+        // The decoded footprint is bounded by the checked model budget.
         for(const auto& material:idle->materials)if(measured.insert(material.texture).second){
             if(material.texture.empty()){
                 Need(textures<=remaining&&4<=remaining-textures,"Las texturas de actores exceden el presupuesto GPU.");textures+=4;continue;
             }
             Need(bool(reader),"No hay lector de texturas de actor.");
-            auto& bytes=encoded[material.texture];
+            std::vector<std::uint8_t> bytes;
             if(!reader(material.texture,bytes,error)){if(error.empty())error="No se pudo leer la textura original del actor.";return false;}
             Need(bytes.size()<=16u*1024u*1024u&&encodedBytes+bytes.size()<=DefaultGpuBudget,"Datos de texturas de actor demasiado grandes.");
             encodedBytes+=bytes.size();m2::assets::DecodedTexture image;
             if(!m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,16u*1024u*1024u))return false;
             Need(textures<=remaining&&image.rgba.size()<=remaining-textures,"Las texturas de actores exceden el presupuesto GPU.");textures+=image.rgba.size();
+            decoded.emplace(material.texture,std::move(image));
         }
         Need(!expectedBytes||expectedBytes==geometry+poses+textures,"Tamaño gráfico del modelo distinto del catálogo.");
-        const auto cached=[&encoded](const std::string& name,std::vector<std::uint8_t>& bytes,std::string& failure){
-            const auto found=encoded.find(name);if(found==encoded.end()){failure="Textura de actor fuera del catálogo validado.";return false;}bytes=found->second;return true;
+        const auto cached=[&decoded](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
+            const auto found=decoded.find(name);
+            if(found==decoded.end()){failure="Textura de actor fuera del catálogo validado.";return false;}
+            image=std::move(found->second);
+            decoded.erase(found);
+            return true;
         };
         auto candidate=std::make_unique<CharacterView>();
         if(keep&&!MakeRoom(geometry+poses+textures,*keep)){
-            error="No hay espacio para más equipo de jugadores";return false;
+            if(retryable)*retryable=true;
+            error="No hay espacio gráfico para este modelo de actor.";
+            return false;
         }
-        if(!candidate->Load(*idle,cached,error,cutouts))return false;
-        Need(a.lightingReady&&candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
+        if(!candidate->LoadDecoded(*idle,cached,error,cutouts))return false;
+        Need(candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
         for(const auto& clip:clips)if(clip.first!="idle"&&!candidate->AddAnimation(clip.first,clip.second,error))return false;
         const auto& gpu=candidate->Stats();
         Need(gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
              "Los datos GPU del actor no coinciden con el presupuesto validado.");
-        // Prepare all allocating state before committing the candidate model.
-        auto nextStats=a.stats;
-        auto& counters=nextStats.clips[key];for(const auto& clip:clips)counters.emplace(clip.first,ActorClipDrawStats{});
-        ++nextStats.models;nextStats.animations+=std::uint32_t(clips.size());nextStats.poseBytes+=poses;
-        nextStats.textureBytes+=textures;nextStats.geometryBytes+=geometry;nextStats.totalBytes+=poses+textures+geometry;
-        a.models.emplace(key,std::move(candidate));a.stats=std::move(nextStats);return true;
+        const auto model=a.models.emplace(key,std::move(candidate));
+        Need(model.second,"Modelo de actor duplicado al publicar.");
+        try{
+            Need(a.stats.clips.emplace(key,std::move(counters)).second,"Contadores de actor duplicados.");
+        }catch(...){
+            a.models.erase(model.first);
+            throw;
+        }
+        ++a.stats.models;
+        a.stats.animations+=std::uint32_t(clips.size());
+        a.stats.poseBytes+=poses;
+        a.stats.textureBytes+=textures;
+        a.stats.geometryBytes+=geometry;
+        a.stats.totalBytes+=poses+textures+geometry;
+        return true;
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels){
     auto& a=*impl_;
     if(bytes>a.budget)return false;
     const auto maximum=a.budget-bytes;
-    for(auto it=a.models.begin();it!=a.models.end()&&a.stats.totalBytes>maximum;){
-        if(protectedModels.count(it->first)){++it;continue;}
+    auto remaining=a.stats.totalBytes;
+    auto modelsRemaining=a.models.size();
+    std::vector<decltype(a.models.begin())> evictions;
+    for(auto it=a.models.begin();it!=a.models.end()&&(remaining>maximum||modelsRemaining>=MaxResidentModels);++it){
+        if(protectedModels.count(it->first))continue;
+        const auto& stats=it->second->Stats();
+        remaining-=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
+        --modelsRemaining;
+        evictions.push_back(it);
+    }
+    if(remaining>maximum||modelsRemaining>=MaxResidentModels)return false;
+    for(const auto it:evictions){
         const auto& stats=it->second->Stats();
         --a.stats.models;
+        ++a.stats.evictions;
         a.stats.animations-=stats.animations;
         a.stats.poseBytes-=stats.poseBytes;
         a.stats.textureBytes-=stats.textureBytes;
         a.stats.geometryBytes-=stats.geometryBytes;
         a.stats.totalBytes-=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
         a.stats.clips.erase(it->first);
-        it=a.models.erase(it);
+        a.models.erase(it);
     }
-    return a.stats.totalBytes<=maximum;
+    return true;
 }
 bool ActorView::Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
                      const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,const std::array<float,3>& tint,const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){

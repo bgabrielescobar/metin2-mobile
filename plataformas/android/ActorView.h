@@ -14,6 +14,7 @@ struct ActorViewStats {
     std::uint32_t models=0,animations=0;
     std::uint64_t draws=0,fogDraws=0,lightingDraws=0,poseBytes=0,textureBytes=0,geometryBytes=0,totalBytes=0;
     std::uint64_t shadowDraws=0;
+    std::uint64_t evictions=0;
     // Asset keys and clip names only; no actor identifiers or player names.
     std::map<std::string,std::map<std::string,ActorClipDrawStats>> clips;
 };
@@ -31,10 +32,11 @@ public:
     ActorView(const ActorView&)=delete;
     ActorView& operator=(const ActorView&)=delete;
     // Requires one idle clip. Other clips must share geometry and materials.
-    // A failure preserves every previously loaded model and its draw counters.
+    // With keep, room is reserved after CPU validation and may evict unprotected
+    // models before upload. An impossible reservation leaves all models resident.
+    // retryable is set when the context or protected residents block this load.
     bool AddModel(const std::string& key,const Clips&,const TextureReader&,std::string& error,std::uint64_t expectedBytes=0,
-                  const std::vector<bool>& cutouts={},const std::set<std::string>* keep=nullptr);
-    bool MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels);
+                  const std::vector<bool>& cutouts={},const std::set<std::string>* keep=nullptr,bool* retryable=nullptr);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     bool Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
@@ -51,6 +53,7 @@ public:
     void Destroy();
     void Clear(){Destroy();}
 private:
+    bool MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
