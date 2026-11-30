@@ -75,13 +75,17 @@ CollisionShape TransformCollision(const AttributeShape& a,const WorldObject& obj
     s.minimum=Sub(s.center,extent);s.maximum=Add(s.center,extent);return s;
 }
 void WorldCollision::Clear(){shapes_.clear();triangles_.clear();index_.clear();heightIndex_.clear();entries_=0;ready_=false;}
-bool WorldCollision::Build(const std::vector<WorldObject>& objects,const std::map<std::uint32_t,AttributeData>& attributes,std::string& error){
+bool WorldCollision::Build(const std::vector<WorldObject>& objects,const std::map<std::uint32_t,AttributeData>& attributes,
+                           std::string& error,const std::atomic_bool* cancelled){
     error.clear();try{WorldCollision next;Need(objects.size()<=8192,"Demasiados objetos de colisión");
-        for(const auto& object:objects){auto it=attributes.find(object.property);Need(it!=attributes.end(),"Falta atributo de edificio");const auto m=WorldObjectMatrix(object);
+        for(const auto& object:objects){
+            Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Preparación de colisiones cancelada");
+            auto it=attributes.find(object.property);Need(it!=attributes.end(),"Falta atributo de edificio");const auto m=WorldObjectMatrix(object);
             for(const auto& a:it->second.shapes){Need(next.shapes_.size()<65536,"Demasiadas colisiones");auto s=TransformCollision(a,object);Need(Valid(s.minimum)&&Valid(s.maximum),"Colisión transformada inválida");IndexBounds(next.index_,s.minimum,s.maximum,unsigned(next.shapes_.size()),next.entries_);next.shapes_.push_back(s);}
             const auto& h=it->second.heights;Need(h.size()%3==0,"Triángulo de altura incompleto");
             for(std::size_t i=0;i<h.size();i+=3){Need(next.triangles_.size()<131072,"Demasiadas alturas");Triangle t{Point(m,h[i]),Point(m,h[i+1]),Point(m,h[i+2])};V lo,hi;for(unsigned j=0;j<3;++j){lo[j]=std::min({t.a[j],t.b[j],t.c[j]});hi[j]=std::max({t.a[j],t.b[j],t.c[j]});}Need(Valid(lo)&&Valid(hi),"Altura transformada inválida");IndexBounds(next.heightIndex_,lo,hi,unsigned(next.triangles_.size()),next.entries_);next.triangles_.push_back(t);}
         }
+        Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Preparación de colisiones cancelada");
         next.ready_=true;*this=std::move(next);return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }

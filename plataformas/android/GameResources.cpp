@@ -1914,36 +1914,120 @@ struct GameResources::Impl {
         return ReadTerrainEnvironment(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,result,terrainError)&&
             InstallTerrainEnvironment(std::move(result));
     }
-    bool PrepareObjects() {
-        const auto& map=terrainScene.Center().mapName;std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("world-objects/manifest.json",bytes,terrainError,4*1024*1024))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2world-objects-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())||!d.HasMember("models")||!d["models"].IsObject()){terrainError="Catálogo de edificios incompatible";return false;}
-        const auto& scene=d["maps"][map.c_str()];
-        if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||scene["models"].Empty()||scene["models"].Size()>512){terrainError="Escena de edificios incompatible";return false;}
-        if(!objectView.Begin(terrainError))return false;
-        if(!objectView.SetLighting(backgroundLight)){terrainError="Luz Background original inválida";return false;}
-        const auto read=[this](const std::string& name,std::vector<std::uint8_t>& data,std::string& failure){return AssetBytes("world-objects/"+name,data,failure,16*1024*1024);};
-        for(const auto& id:scene["models"].GetArray()){
-            if(!id.IsUint()||id.GetUint()==0){terrainError="Propiedad de edificio inválida";return false;}
-            const auto key=std::to_string(id.GetUint());if(!d["models"].HasMember(key.c_str())){terrainError="Falta modelo de edificio";return false;}
-            const auto& row=d["models"][key.c_str()];
-            if(!row.IsObject()||!row.HasMember("blend")||!row["blend"].IsArray()||row["blend"].Empty()||row["blend"].Size()>128){terrainError="Material de edificio incompatible";return false;}
-            std::vector<bool> blend;for(const auto& v:row["blend"].GetArray()){if(!v.IsBool()){terrainError="Opacidad de edificio inválida";return false;}blend.push_back(v.GetBool());}
-            m2::model::ModelData mesh;if(!AssetBytes("world-objects/models/"+key+".m2model",bytes,terrainError,16*1024*1024)||!m2::model::DecodeModel(bytes.data(),bytes.size(),mesh,terrainError)||!objectView.AddMesh(id.GetUint(),mesh,blend,read,terrainError))return false;
-        }
-        std::map<std::uint32_t,m2::world::AttributeData> attributes;
-        for(const auto& id:scene["models"].GetArray()){
-            m2::world::AttributeData attribute;
-            if(!AssetBytes("world-collision/models/"+std::to_string(id.GetUint())+".mdatr",bytes,terrainError,8*1024*1024)||!m2::world::DecodeAttribute(bytes.data(),bytes.size(),attribute,terrainError))return false;
-            attributes.emplace(id.GetUint(),std::move(attribute));
-        }
+    struct PreparedBuildings {
+        std::vector<ObjectView::PreparedMesh> meshes;
+        CharacterView::DecodedTextures images;
         std::vector<m2::world::WorldObject> objects;
-        if(!AssetBytes("world-objects/"+map+".m2objects",bytes,terrainError,12+8192*32)||!m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),objects,terrainError)||!objectView.SetObjects(objects,terrainError))return false;
-        if(!worldCollision.Build(objects,attributes,terrainError)||!AssetBytes("world-collision/manifest.json",bytes,terrainError,1024*1024))return false;
-        rapidjson::Document collision;collision.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        if(collision.HasParseError()||!collision.IsObject()||!collision.HasMember("world_manifest_sha256")||!collision["world_manifest_sha256"].IsString()||collision["world_manifest_sha256"].GetString()!=digest){terrainError="Colisiones de otra versión de edificios";return false;}
-        collisionSha=Hash(bytes.data(),bytes.size());objectsSha=digest;objectsMap=map;return true;
+        m2::world::WorldCollision collision;
+        std::string manifestSha,collisionSha;
+        std::size_t uploaded=0;
+        bool started=false;
+    };
+    enum class BuildingProgress { Pending, Complete, Failed };
+    static bool ReadBuildings(AAssetManager* manager,const std::string& map,PreparedBuildings& result,
+                              std::string& failure,const std::atomic_bool* cancelled=nullptr){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"world-objects/manifest.json",bytes,failure,4*1024*1024,cancelled))return false;
+        result.manifestSha=Hash(bytes.data(),bytes.size());
+        rapidjson::Document catalog;
+        catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string_view(catalog["format"].GetString())!="m2world-objects-v1"||
+           !catalog.HasMember("maps")||!catalog["maps"].IsObject()||!catalog["maps"].HasMember(map.c_str())||
+           !catalog.HasMember("models")||!catalog["models"].IsObject()){
+            failure="Catálogo de edificios incompatible";
+            return false;
+        }
+        const auto& scene=catalog["maps"][map.c_str()];
+        if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||
+           scene["models"].Empty()||scene["models"].Size()>512){
+            failure="Escena de edificios incompatible";
+            return false;
+        }
+        if(!ReadAssetBytes(manager,"world-collision/manifest.json",bytes,failure,1024*1024,cancelled))return false;
+        rapidjson::Document collision;
+        collision.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(collision.HasParseError()||!collision.IsObject()||!collision.HasMember("world_manifest_sha256")||
+           !collision["world_manifest_sha256"].IsString()||collision["world_manifest_sha256"].GetString()!=result.manifestSha){
+            failure="Colisiones de otra versión de edificios";
+            return false;
+        }
+        result.collisionSha=Hash(bytes.data(),bytes.size());
+        const auto readTexture=[manager,cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
+            return ReadAssetBytes(manager,"world-objects/"+name,data,error,16*1024*1024,cancelled);
+        };
+        std::map<std::uint32_t,m2::world::AttributeData> attributes;
+        std::size_t gpuBytes=0;
+        result.meshes.reserve(scene["models"].Size());
+        for(const auto& id:scene["models"].GetArray()){
+            if(!id.IsUint()||!id.GetUint()||attributes.count(id.GetUint())){
+                failure="Propiedad de edificio inválida o duplicada";
+                return false;
+            }
+            const auto key=std::to_string(id.GetUint());
+            const auto& models=catalog["models"];
+            if(!models.HasMember(key.c_str())){failure="Falta modelo de edificio";return false;}
+            const auto& row=models[key.c_str()];
+            if(!row.IsObject()||!row.HasMember("blend")||!row["blend"].IsArray()||
+               row["blend"].Empty()||row["blend"].Size()>128){
+                failure="Material de edificio incompatible";
+                return false;
+            }
+            std::vector<bool> blend;
+            for(const auto& value:row["blend"].GetArray()){
+                if(!value.IsBool()){failure="Opacidad de edificio inválida";return false;}
+                blend.push_back(value.GetBool());
+            }
+            m2::model::ModelData mesh;
+            if(!ReadAssetBytes(manager,"world-objects/models/"+key+".m2model",bytes,failure,16*1024*1024,cancelled)||
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),mesh,failure,m2::model::DefaultModelByteLimit,cancelled)||
+               !ObjectView::PrepareMesh(id.GetUint(),std::move(mesh),std::move(blend),readTexture,
+                                        result.images,gpuBytes,result.meshes.emplace_back(),failure,cancelled))return false;
+            if(!ReadAssetBytes(manager,"world-collision/models/"+key+".mdatr",bytes,failure,8*1024*1024,cancelled)||
+               !m2::world::DecodeAttribute(bytes.data(),bytes.size(),attributes[id.GetUint()],failure))return false;
+        }
+        return ReadAssetBytes(manager,"world-objects/"+map+".m2objects",bytes,failure,12+8192*32,cancelled)&&
+            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
+            result.collision.Build(result.objects,attributes,failure,cancelled);
+    }
+    BuildingProgress StepBuildings(PreparedBuildings& prepared){
+        if(!prepared.started){
+            if(!objectView.Begin(terrainError))return BuildingProgress::Failed;
+            if(!objectView.SetLighting(backgroundLight)){
+                terrainError="Luz Background original inválida";
+                return BuildingProgress::Failed;
+            }
+            prepared.started=true;
+            return BuildingProgress::Pending;
+        }
+        if(prepared.uploaded==prepared.meshes.size()){
+            if(!objectView.SetObjects(prepared.objects,terrainError))return BuildingProgress::Failed;
+            worldCollision=std::move(prepared.collision);
+            objectsSha=std::move(prepared.manifestSha);
+            collisionSha=std::move(prepared.collisionSha);
+            objectsMap=terrainScene.Center().mapName;
+            return BuildingProgress::Complete;
+        }
+        constexpr unsigned MaxMeshesPerFrame=4;
+        std::size_t bytes=0;
+        for(unsigned count=0;count<MaxMeshesPerFrame&&prepared.uploaded<prepared.meshes.size();++count){
+            auto& mesh=prepared.meshes[prepared.uploaded];
+            const auto next=mesh.uploadBytes;
+            // A complete mesh and its textures are one unit on this path.
+            if(count&&(bytes>=StreamedTransferBytesPerTurn||next>StreamedTransferBytesPerTurn-bytes))break;
+            if(!objectView.AddPreparedMesh(mesh,prepared.images,terrainError))return BuildingProgress::Failed;
+            mesh={};
+            ++prepared.uploaded;
+            bytes+=next;
+        }
+        return BuildingProgress::Pending;
+    }
+    bool PrepareObjects(){
+        PreparedBuildings prepared;
+        if(!ReadBuildings(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,prepared,terrainError))return false;
+        BuildingProgress status;
+        do{status=StepBuildings(prepared);}while(status==BuildingProgress::Pending);
+        return status==BuildingProgress::Complete;
     }
     bool PrepareTrees() {
         const auto& map=terrainScene.Center().mapName;std::vector<std::uint8_t> bytes;
@@ -1990,6 +2074,7 @@ struct GameResources::Impl {
     struct TerrainEntryResult {
         m2::world::TerrainScene scene;
         TerrainEnvironment environment;
+        PreparedBuildings buildings;
         std::map<std::string,std::string> resources;
         std::string failure;
         std::uint64_t cpuUs=0;
@@ -2046,6 +2131,7 @@ struct GameResources::Impl {
         const auto read=TerrainReader(packs,result.resources,&cancelled);
         result.ready=result.scene.Load(read,x,y,result.failure,&cancelled)&&
             ReadTerrainEnvironment(manager,result.scene.Center().mapName,result.environment,result.failure,&cancelled)&&
+            ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
             !cancelled.load(std::memory_order_relaxed);
         result.cpuUs=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count();
@@ -2062,7 +2148,6 @@ struct GameResources::Impl {
             case TerrainEntryStage::TerrainShadows: return PrepareTerrainShadows();
             case TerrainEntryStage::ActorShadows: return PrepareActorShadows();
             case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
-            case TerrainEntryStage::Buildings: return PrepareObjects();
             case TerrainEntryStage::Trees: return PrepareTrees();
             case TerrainEntryStage::Water: return PrepareWater();
             case TerrainEntryStage::Actors: return LoadActors();
@@ -2095,15 +2180,18 @@ struct GameResources::Impl {
         try{
             auto& upload=*terrainEntryUpload;
             const auto started=std::chrono::steady_clock::now();
-            const bool installed=InstallTerrainEntryStage(upload);
+            auto progress=BuildingProgress::Complete;
+            if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
+            else if(!InstallTerrainEntryStage(upload))progress=BuildingProgress::Failed;
             const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-started).count());
             terrainEntryPublishUs+=elapsed;
             terrainEntryInstallPeakUs=std::max(terrainEntryInstallPeakUs,elapsed);
-            if(!installed){
+            if(progress==BuildingProgress::Failed){
                 FailTerrainEntry();
                 return;
             }
+            if(progress==BuildingProgress::Pending)return;
             if(upload.stage!=TerrainEntryStage::Actors){
                 upload.stage=static_cast<TerrainEntryStage>(static_cast<unsigned>(upload.stage)+1);
                 return;

@@ -1,5 +1,6 @@
 #pragma once
 #include <m2/world/WorldObjects.h>
+#include <atomic>
 #include <map>
 
 namespace m2::world {
@@ -25,7 +26,8 @@ struct CollisionHit {float fraction=1;std::uint32_t property=0;};
 // All coordinates are render/world-local X,-Y,Z. Index is CPU-only and shared.
 class WorldCollision {
 public:
-    bool Build(const std::vector<WorldObject>&,const std::map<std::uint32_t,AttributeData>&,std::string&);
+    bool Build(const std::vector<WorldObject>&,const std::map<std::uint32_t,AttributeData>&,std::string&,
+               const std::atomic_bool* cancelled=nullptr);
     void Clear();
     bool Ready()const{return ready_;}
     std::size_t Shapes()const{return shapes_.size();}

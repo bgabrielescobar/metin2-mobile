@@ -1,3 +1,7 @@
+# Hito 186 · Carga de edificios y colisiones en Android
+
+La versión **1.0.146** prepara en segundo plano las mallas, las texturas y el índice de colisiones de los edificios. La subida de los modelos se reparte entre fotogramas. [Alcance y estado del hito](HITO-186.md).
+
 # Hito 185 · Instalación del mapa por etapas
 
 La versión **1.0.145** reparte entre fotogramas la instalación de los materiales, las sombras, los edificios, los árboles, el agua y los actores tras subir las celdas del terreno. [Alcance y estado del hito](HITO-185.md).

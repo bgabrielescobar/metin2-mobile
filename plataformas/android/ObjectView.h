@@ -11,9 +11,24 @@ struct ObjectViewStats {
 class ObjectView {
 public:
     static constexpr std::size_t GpuBudget=48u*1024u*1024u;
+    struct PreparedMesh {
+        struct Vertex {float x,y,z,nx,ny,nz,u,v;};
+        std::uint32_t property=0;
+        std::array<float,3> minimum{},maximum{};
+        std::vector<Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        std::vector<m2::model::MaterialRange> materials;
+        std::vector<bool> blend;
+        // Includes textures first referenced by this mesh in catalogue order.
+        std::size_t uploadBytes=0;
+        std::size_t GeometryBytes()const;
+    };
     ObjectView();~ObjectView();
+    static bool PrepareMesh(std::uint32_t,m2::model::ModelData&&,std::vector<bool>&& blend,
+                            const CharacterView::TextureReader&,CharacterView::DecodedTextures&,std::size_t& gpuBytes,
+                            PreparedMesh&,std::string&,const std::atomic_bool* cancelled);
     bool Begin(std::string&);
-    bool AddMesh(std::uint32_t,const m2::model::ModelData&,const std::vector<bool>& blend,const CharacterView::TextureReader&,std::string&);
+    bool AddPreparedMesh(const PreparedMesh&,CharacterView::DecodedTextures&,std::string&);
     bool SetObjects(const std::vector<m2::world::WorldObject>&,std::string&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
     void SetDynamicShadow(std::uint32_t texture,const std::array<float,16>& matrix);
