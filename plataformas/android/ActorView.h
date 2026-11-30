@@ -53,6 +53,7 @@ public:
         std::unique_ptr<CharacterView> view;
         std::size_t poseBytes=0,clip=0,offset=0;
         std::map<std::string,unsigned> textures;
+        std::vector<bool> cutouts;
         unsigned texture=0,textureRow=0;
         bool materialsReady=false;
     public:
@@ -77,7 +78,7 @@ public:
                           const std::set<std::string>& keep,bool* retryable,const std::vector<bool>& cutouts={});
     std::uint64_t AvailableModelBytes(const std::set<std::string>& keep)const;
     std::unique_ptr<PendingUpload> BeginPreparedUpload(const std::string& key,PreparedModel&&,
-        const std::set<std::string>& keep,std::string& error,bool* retryable);
+        const std::set<std::string>& keep,std::string& error,bool* retryable,const std::vector<bool>& cutouts);
     UploadProgress StepPreparedUpload(PendingUpload&,std::size_t maxBytes,std::string& error);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;

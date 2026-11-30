@@ -435,12 +435,14 @@ bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,un
     return true;
 }
 bool CharacterView::FinishPreparedMaterials(const std::vector<m2::model::MaterialRange>& materials,
-                                            const std::map<std::string,unsigned>& textures,std::string& error){
+                                            const std::map<std::string,unsigned>& textures,const std::vector<bool>& cutouts,
+                                            std::string& error){
     auto& a=*impl_;
     for(const auto& material:materials){
         const auto texture=textures.find(material.texture);
         if(texture==textures.end()||!texture->second){error="Falta una textura del material del actor.";return false;}
-        a.materials.push_back({material.firstIndex,material.indexCount,texture->second,true});
+        const bool cutout=cutouts.empty()||cutouts[a.materials.size()];
+        a.materials.push_back({material.firstIndex,material.indexCount,texture->second,cutout});
     }
     a.stats.materials=static_cast<std::uint32_t>(a.materials.size());
     return true;

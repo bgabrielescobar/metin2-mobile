@@ -138,7 +138,8 @@ private:
     bool UploadTextureRows(const m2::assets::DecodedTexture&,unsigned firstRow,unsigned rows,
                            unsigned& texture,std::string& error);
     bool FinishPreparedMaterials(const std::vector<m2::model::MaterialRange>&,
-                                 const std::map<std::string,unsigned>& textures,std::string& error);
+                                 const std::map<std::string,unsigned>& textures,const std::vector<bool>& cutouts,
+                                 std::string& error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

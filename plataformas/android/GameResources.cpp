@@ -257,7 +257,7 @@ struct GameResources::Impl {
     std::optional<ActorDecodeJob> actorDecodeJob;
     std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
     std::uint64_t actorDecodePreemptions=0;
-    static constexpr std::size_t ActorTransferBytesPerFrame=2u*1024u*1024u;
+    static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
     enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Count };
@@ -631,6 +631,8 @@ struct GameResources::Impl {
             <<",\"remote_player_discarded\":"<<remotePlayerDiscarded<<",\"remote_player_gpu_bytes\":"<<playerView.Stats().totalBytes
             <<",\"remote_player_error\":"<<Quote(remotePlayerError)
             <<",\"remote_equipment_pending\":"<<(remoteEquipmentJob&&!remoteEquipmentJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"remote_equipment_upload_pending\":"<<(remoteEquipmentUpload?"true":"false")
+            <<",\"remote_equipment_upload_sliced\":"<<remoteEquipmentSliced
             <<",\"remote_equipment_loads\":"<<remoteEquipmentLoads<<",\"remote_equipment_failures\":"<<remoteEquipmentFailures
             <<",\"remote_equipment_discarded\":"<<remoteEquipmentDiscarded<<",\"remote_equipment_gpu_bytes\":"<<remoteGearView.Stats().totalBytes
             <<",\"remote_equipment_error\":"<<Quote(remoteEquipmentError)
@@ -1403,10 +1405,8 @@ struct GameResources::Impl {
                 pendingActorUpload.reset();
                 return;
             }
-            const auto started=BeginModelUpload(ModelUpload::Actor);
             std::string failure;
-            const auto progress=actorView.StepPreparedUpload(*pendingActorUpload,ActorTransferBytesPerFrame,failure);
-            FinishModelUpload(ModelUpload::Actor,started);
+            const auto progress=StepStreamedModel(ModelUpload::Actor,actorView,*pendingActorUpload,failure);
             if(progress==ActorView::UploadProgress::Pending)return;
             if(progress==ActorView::UploadProgress::Failed)FailActorLoad(key,failure,false,now);
             else actorModelRetries.erase(key);
@@ -1426,10 +1426,9 @@ struct GameResources::Impl {
                 const std::set<std::string> keep(plan.begin(),plan.end());
                 for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
-                if(decoded.ready&&decoded.model.TransferBytes()>ActorTransferBytesPerFrame){
-                    const auto started=BeginModelUpload(ModelUpload::Actor);
-                    pendingActorUpload=actorView.BeginPreparedUpload(job.key,std::move(decoded.model),keep,decoded.failure,&retryable);
-                    FinishModelUpload(ModelUpload::Actor,started);
+                if(decoded.ready&&decoded.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                    pendingActorUpload=BeginStreamedModel(ModelUpload::Actor,actorView,job.key,
+                        std::move(decoded.model),decoded.failure,keep,&retryable);
                     if(pendingActorUpload)++actorUploadSlicedModels;
                     else FailActorLoad(job.key,decoded.failure,retryable,now);
                     return;
@@ -2643,6 +2642,20 @@ struct GameResources::Impl {
         const bool uploaded=view.AddPreparedModel(key,std::move(model),error,keep,retryable,cutouts);
         FinishModelUpload(kind,started);
         return uploaded;
+    }
+    std::unique_ptr<ActorView::PendingUpload> BeginStreamedModel(ModelUpload kind,ActorView& view,const std::string& key,
+        ActorView::PreparedModel&& model,std::string& error,const std::set<std::string>& keep,bool* retryable,
+        const std::vector<bool>& cutouts={}){
+        const auto started=BeginModelUpload(kind);
+        auto pending=view.BeginPreparedUpload(key,std::move(model),keep,error,retryable,cutouts);
+        FinishModelUpload(kind,started);
+        return pending;
+    }
+    ActorView::UploadProgress StepStreamedModel(ModelUpload kind,ActorView& view,ActorView::PendingUpload& model,std::string& error){
+        const auto started=BeginModelUpload(kind);
+        const auto progress=view.StepPreparedUpload(model,StreamedTransferBytesPerTurn,error);
+        FinishModelUpload(kind,started);
+        return progress;
     }
     void UpdateStreamedModels(const std::vector<GroundCandidate>& ground){
         modelUploadUsed=false;

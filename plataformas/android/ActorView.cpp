@@ -193,19 +193,20 @@ void ActorView::PublishModel(const std::string& key,std::unique_ptr<CharacterVie
     a.stats.totalBytes+=poses+textures+geometry;
 }
 std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const std::string& key,PreparedModel&& prepared,
-    const std::set<std::string>& keep,std::string& error,bool* retryable){
+    const std::set<std::string>& keep,std::string& error,bool* retryable,const std::vector<bool>& cutouts){
     try{
         if(!CanAddModel(key,error,&keep,retryable))return {};
         Need(!prepared.clips.empty(),"No hay datos preparados del actor.");
         auto pending=std::make_unique<PendingUpload>();
         pending->key=key;
         pending->poseBytes=prepared.PoseBytes();
+        pending->cutouts=cutouts;
         pending->model=std::move(prepared);
         auto& model=pending->model;
         const auto& materials=model.clips[model.idleIndex].second.materials;
         if(std::any_of(materials.begin(),materials.end(),[](const auto& material){return material.texture.empty();}))
             model.images.emplace("",m2::assets::DecodedTexture{1,1,{255,255,255,255}});
-        pending->view=UploadModelResources(model.clips,model,error,{},&keep,retryable,true);
+        pending->view=UploadModelResources(model.clips,model,error,pending->cutouts,&keep,retryable,true);
         if(!pending->view)return {};
         return pending;
     }catch(const std::exception& cause){error=cause.what();return {};}
@@ -237,7 +238,7 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
         if(!model.images.empty())return UploadProgress::Pending;
         if(!pending.materialsReady){
             const auto& materials=clips[model.idleIndex].second.materials;
-            if(!pending.view->FinishPreparedMaterials(materials,pending.textures,error))return UploadProgress::Failed;
+            if(!pending.view->FinishPreparedMaterials(materials,pending.textures,pending.cutouts,error))return UploadProgress::Failed;
             pending.materialsReady=true;
         }
         for(;maxBytes&&pending.clip<clips.size()&&blocks<MaxBlocks;++blocks){

@@ -28,7 +28,13 @@
         std::future<RemoteEquipmentResult> result;
     };
     std::optional<RemoteEquipmentJob> remoteEquipmentJob;
+    struct RemoteEquipmentUpload {
+        std::unique_ptr<ActorView::PendingUpload> model;
+        std::optional<ActorAsset> armor;
+    };
+    std::optional<RemoteEquipmentUpload> remoteEquipmentUpload;
     std::uint64_t remoteEquipmentLoads=0,remoteEquipmentFailures=0,remoteEquipmentDiscarded=0;
+    std::uint64_t remoteEquipmentSliced=0;
     std::string remoteEquipmentError;
 
     void ReapCancelledEquipment(){
@@ -37,6 +43,7 @@
             remoteEquipmentJob.reset();
     }
     void JoinRemoteEquipment(){
+        remoteEquipmentUpload.reset();
         if(!remoteEquipmentJob)return;
         remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
         remoteEquipmentJob.reset();
@@ -45,10 +52,12 @@
     void ResetRemoteEquipment(){
         if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
         ReapCancelledEquipment();
+        remoteEquipmentUpload.reset();
         remoteGearView.Destroy();
         remoteArmorAssets.clear();
         remoteEquipmentRetry.clear();
         remoteEquipmentLoads=remoteEquipmentFailures=remoteEquipmentDiscarded=0;
+        remoteEquipmentSliced=0;
         remoteEquipmentError.clear();
         remoteHands={};
         remoteSkillClips={};
@@ -241,13 +250,44 @@
         }
         remoteEquipmentJob.emplace(std::move(job));
     }
+    void PublishRemoteEquipment(const std::string& key,std::optional<ActorAsset> armor){
+        if(armor)remoteArmorAssets.insert_or_assign(key,std::move(*armor));
+        remoteEquipmentRetry.erase(key);
+        ++remoteEquipmentLoads;
+    }
+    void PruneRemoteArmorAssets(){
+        for(auto it=remoteArmorAssets.begin();it!=remoteArmorAssets.end();){
+            if(!remoteGearView.HasModel(it->first))it=remoteArmorAssets.erase(it);
+            else ++it;
+        }
+    }
+    void AdvanceRemoteEquipmentUpload(const std::vector<RemoteEquipmentRequest>& requests,
+                                       std::chrono::steady_clock::time_point now){
+        auto& upload=*remoteEquipmentUpload;
+        const auto& key=upload.model->Key();
+        if(std::none_of(requests.begin(),requests.end(),[&key](const auto& request){return request.key==key;})){
+            ++remoteEquipmentDiscarded;
+            remoteEquipmentUpload.reset();
+            return;
+        }
+        std::string error;
+        const auto progress=StepStreamedModel(ModelUpload::Equipment,remoteGearView,*upload.model,error);
+        if(progress==ActorView::UploadProgress::Pending)return;
+        try{
+            if(progress==ActorView::UploadProgress::Complete)PublishRemoteEquipment(key,std::move(upload.armor));
+            else RetryRemoteEquipment(key,now,error);
+        }catch(const std::exception& cause){
+            RetryRemoteEquipment(key,now,cause.what());
+        }
+        remoteEquipmentUpload.reset();
+    }
     void LoadVisiblePlayerEquipment(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
-        if(remotePlayerJob)return;
+        if(remotePlayerJob&&!remoteEquipmentUpload)return;
         if(remoteEquipmentJob&&remoteEquipmentJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
             return;
         ReapCancelledEquipment();
-        if(remoteEquipmentJob&&DeferModelUpload(ModelUpload::Equipment))return;
+        if((remoteEquipmentJob||remoteEquipmentUpload)&&DeferModelUpload(ModelUpload::Equipment))return;
         std::vector<std::pair<float,const m2::net::GameActor*>> candidates;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
@@ -282,6 +322,10 @@
             auto key=RemoteWeaponKey(weapon->second);
             if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,nullptr,&file->second});
         }
+        if(remoteEquipmentUpload){
+            AdvanceRemoteEquipmentUpload(requests,now);
+            return;
+        }
         std::set<std::string> keep;
         if(remoteEquipmentJob){
             auto job=std::move(*remoteEquipmentJob);
@@ -299,19 +343,21 @@
             }
             try{
                 auto result=job.result.get();
-                if(result.ready&&UploadStreamedModel(ModelUpload::Equipment,remoteGearView,job.key,
-                                                     std::move(result.model),result.error,keep,nullptr,result.cutouts)){
-                    remoteEquipmentRetry.erase(job.key);
-                    if(result.armor)remoteArmorAssets.insert_or_assign(job.key,std::move(*result.armor));
-                    ++remoteEquipmentLoads;
+                if(result.ready&&result.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                    auto model=BeginStreamedModel(ModelUpload::Equipment,remoteGearView,job.key,std::move(result.model),
+                                                  result.error,keep,nullptr,result.cutouts);
+                    if(model){
+                        remoteEquipmentUpload.emplace(RemoteEquipmentUpload{std::move(model),std::move(result.armor)});
+                        ++remoteEquipmentSliced;
+                    }else RetryRemoteEquipment(job.key,now,result.error);
+                }else if(result.ready&&UploadStreamedModel(ModelUpload::Equipment,remoteGearView,job.key,
+                                                          std::move(result.model),result.error,keep,nullptr,result.cutouts)){
+                    PublishRemoteEquipment(job.key,std::move(result.armor));
                 }else RetryRemoteEquipment(job.key,now,result.error);
             }catch(const std::exception& cause){
                 RetryRemoteEquipment(job.key,now,cause.what());
             }
-            for(auto it=remoteArmorAssets.begin();it!=remoteArmorAssets.end();){
-                if(!remoteGearView.HasModel(it->first))it=remoteArmorAssets.erase(it);
-                else ++it;
-            }
+            PruneRemoteArmorAssets();
             return;
         }
         for(const auto& request:requests){
