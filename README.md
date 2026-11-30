@@ -1,3 +1,7 @@
+# Hito 185 · Instalación del mapa por etapas
+
+La versión **1.0.145** reparte entre fotogramas la instalación de los materiales, las sombras, los edificios, los árboles, el agua y los actores tras subir las celdas del terreno. [Alcance y estado del hito](HITO-185.md).
+
 # Hito 184 · Subida del terreno inicial por celda
 
 La versión **1.0.144** sube a la GPU una celda del terreno inicial por fotograma. La escena se publica después de completar todas las celdas. [Alcance y estado del hito](HITO-184.md).

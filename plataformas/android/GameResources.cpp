@@ -616,9 +616,12 @@ struct GameResources::Impl {
             <<",\"points_ready\":"<<(world.pointsReady?"true":"false")<<",\"terrain_loaded\":"<<(terrainView.Ready()?"true":"false")
             <<",\"terrain_entry_pending\":"<<((terrainEntryUpload||
                 (terrainEntryJob&&!terrainEntryJob->cancelled->load(std::memory_order_relaxed)))?"true":"false")
-            <<",\"terrain_entry_cells_uploaded\":"<<terrainView.StagedCells()
-            <<",\"terrain_entry_cells_total\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.scene.Cells().size():0)
+            <<",\"terrain_entry_cells_uploaded\":"<<(terrainEntryUpload&&terrainScene.Ready()?gpu.cells:terrainView.StagedCells())
+            <<",\"terrain_entry_cells_total\":"<<(terrainEntryUpload?
+                (terrainScene.Ready()?terrainScene.Cells().size():terrainEntryUpload->prepared.scene.Cells().size()):0)
+            <<",\"terrain_entry_stage\":"<<Quote(TerrainEntryStageName())
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
+            <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
             <<",\"trees_ready\":"<<(treeView.Ready()?"true":"false")<<",\"trees_map\":"<<Quote(treesMap)<<",\"trees_manifest_sha256\":"<<Quote(treesSha)
@@ -839,22 +842,20 @@ struct GameResources::Impl {
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
         pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
         camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
-        ResetActorDecoding();
-        actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
+        ClearActorResources();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
         enemyWalkDraws=enemyRunDraws=0;
         actorPlacements.clear();
         pickCandidates.clear();worldTargetTest={};targetProbeKind="none";targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=false;
-        targetLabels.clear();targetLabelsSha.clear();targetName.clear();targetLevel=0;
+        targetName.clear();targetLevel=0;
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
-        dynamicShadow.Destroy();dynamicShadowSha.clear();actorShadowCells.clear();actorShadowSha.clear();actorShadowMap.clear();actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;waterView.Destroy();waterAnimation.Reset();waterSha.clear();waterMap.clear();terrainShadowSha.clear();terrainShadowMap.clear();waterFogSplit=19200;treeView.Destroy();treesSha.clear();treesMap.clear();treeCollision.Clear();objectView.Destroy();objectsSha.clear();objectsMap.clear();worldCollision.Clear();collisionSha.clear();collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
-        fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
-        skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
-        CancelTerrainEntry();
-        terrainView.Destroy();terrainScene.Clear();terrainAttempted=false;terrainError.clear();
-        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=0;
+        CancelTerrainEntry(false);
+        ClearTerrainResources();
+        collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
+        terrainAttempted=false;terrainError.clear();
+        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
@@ -1967,6 +1968,25 @@ struct GameResources::Impl {
 #include "TerrainShadowResources.inc"
 #include "ActorShadowResources.inc"
 #include "DynamicShadowResources.inc"
+    void ClearActorResources(){
+        ResetActorDecoding();
+        actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();
+        streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();
+        actorAssets.clear();actorRaces.clear();actorManifestSha.clear();
+        targetLabels.clear();targetLabelsSha.clear();
+    }
+    void ClearTerrainResources(){
+        dynamicShadow.Destroy();dynamicShadowSha.clear();
+        actorShadowCells.clear();actorShadowSha.clear();actorShadowMap.clear();
+        actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;
+        waterView.Destroy();waterAnimation.Reset();waterSha.clear();waterMap.clear();waterFogSplit=19200;
+        treeView.Destroy();treesSha.clear();treesMap.clear();treeCollision.Clear();
+        objectView.Destroy();objectsSha.clear();objectsMap.clear();worldCollision.Clear();collisionSha.clear();
+        fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
+        skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
+        terrainView.Destroy();terrainScene.Clear();
+        terrainMaterialsSha.clear();terrainShadowSha.clear();terrainShadowMap.clear();
+    }
     struct TerrainEntryResult {
         m2::world::TerrainScene scene;
         TerrainEnvironment environment;
@@ -1985,15 +2005,29 @@ struct GameResources::Impl {
         std::shared_ptr<std::atomic_bool> cancelled;
         std::future<TerrainEntryResult> result;
     };
+    enum class TerrainEntryStage {
+        Cells, Terrain, Environment, TerrainShadows, ActorShadows, DynamicShadows, Buildings, Trees, Water, Actors, Count
+    };
     struct TerrainEntryUpload {
         TerrainEntryTarget target;
         TerrainEntryResult prepared;
-        bool cellsReady=false;
+        TerrainEntryStage stage=TerrainEntryStage::Cells;
     };
     std::optional<TerrainEntryJob> terrainEntryJob;
     std::optional<TerrainEntryUpload> terrainEntryUpload;
-    std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0;
-    void CancelTerrainEntry(){
+    std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0,terrainEntryInstallPeakUs=0;
+    const char* TerrainEntryStageName()const{
+        if(!terrainEntryUpload)return terrainEntryJob?"preparing":"idle";
+        constexpr std::array<const char*,static_cast<std::size_t>(TerrainEntryStage::Count)> names{
+            "cells","terrain","environment","terrain_shadows","actor_shadows","dynamic_shadows","buildings","trees","water","actors"};
+        return names[static_cast<std::size_t>(terrainEntryUpload->stage)];
+    }
+    void CancelTerrainEntry(bool clearInstalled=true){
+        if(clearInstalled&&terrainEntryUpload){
+            const auto stage=terrainEntryUpload->stage;
+            if(stage==TerrainEntryStage::Actors)ClearActorResources();
+            if(stage>=TerrainEntryStage::Terrain&&terrainScene.Ready())ClearTerrainResources();
+        }
         terrainView.CancelLoad();
         terrainEntryUpload.reset();
         if(!terrainEntryJob)return;
@@ -2017,18 +2051,26 @@ struct GameResources::Impl {
             std::chrono::steady_clock::now()-started).count();
         return result;
     }
-    bool InstallTerrainEntry(TerrainEntryResult& result){
-        terrainScene.Swap(result.scene);
-        if(!terrainView.CommitLoad(terrainScene.Revision(),terrainError)){
-            terrainScene.Clear();
-            return false;
+    bool InstallTerrainEntryStage(TerrainEntryUpload& upload){
+        switch(upload.stage){
+            case TerrainEntryStage::Terrain:
+                terrainScene.Swap(upload.prepared.scene);
+                if(terrainView.CommitLoad(terrainScene.Revision(),terrainError))return true;
+                terrainScene.Clear();
+                return false;
+            case TerrainEntryStage::Environment: return InstallTerrainEnvironment(std::move(upload.prepared.environment));
+            case TerrainEntryStage::TerrainShadows: return PrepareTerrainShadows();
+            case TerrainEntryStage::ActorShadows: return PrepareActorShadows();
+            case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
+            case TerrainEntryStage::Buildings: return PrepareObjects();
+            case TerrainEntryStage::Trees: return PrepareTrees();
+            case TerrainEntryStage::Water: return PrepareWater();
+            case TerrainEntryStage::Actors: return LoadActors();
+            default: return false;
         }
-        records.merge(result.resources);
-        return InstallTerrainEnvironment(std::move(result.environment))&&
-            PrepareTerrainShadows()&&PrepareActorShadows()&&PrepareDynamicShadows()&&
-            PrepareObjects()&&PrepareTrees()&&PrepareWater()&&LoadActors();
     }
     void FailTerrainEntry(){
+        if(terrainError.empty()&&actorError.empty()&&!groundError.empty())terrainError=groundError;
         CancelTerrainEntry();
         terrainAttempted=true;
         if(terrainError.empty()&&actorError.empty())terrainError="No se pudo preparar el mapa.";
@@ -2047,19 +2089,27 @@ struct GameResources::Impl {
             FailTerrainEntry();
             return;
         }
-        upload.cellsReady=progress==TerrainView::LoadProgress::Complete;
+        if(progress==TerrainView::LoadProgress::Complete)upload.stage=TerrainEntryStage::Terrain;
     }
-    void FinishTerrainEntry(){
+    void AdvanceTerrainInstall(){
         try{
-            const auto installStarted=std::chrono::steady_clock::now();
-            const bool installed=InstallTerrainEntry(terrainEntryUpload->prepared);
-            terrainEntryPublishUs+=std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now()-installStarted).count();
-            terrainEntryUpload.reset();
+            auto& upload=*terrainEntryUpload;
+            const auto started=std::chrono::steady_clock::now();
+            const bool installed=InstallTerrainEntryStage(upload);
+            const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-started).count());
+            terrainEntryPublishUs+=elapsed;
+            terrainEntryInstallPeakUs=std::max(terrainEntryInstallPeakUs,elapsed);
             if(!installed){
                 FailTerrainEntry();
                 return;
             }
+            if(upload.stage!=TerrainEntryStage::Actors){
+                upload.stage=static_cast<TerrainEntryStage>(static_cast<unsigned>(upload.stage)+1);
+                return;
+            }
+            records.merge(upload.prepared.resources);
+            terrainEntryUpload.reset();
             terrainAttempted=true;
             const auto& terrain=terrainScene.Center();
             const auto& world=game.World();
@@ -2083,8 +2133,8 @@ struct GameResources::Impl {
         }
         if(terrainEntryUpload){
             if(!terrainEntryUpload->target.Matches(world))CancelTerrainEntry();
-            else if(terrainEntryUpload->cellsReady)FinishTerrainEntry();
-            else StepTerrainEntryCells();
+            else if(terrainEntryUpload->stage==TerrainEntryStage::Cells)StepTerrainEntryCells();
+            else AdvanceTerrainInstall();
             return;
         }
         if(terrainEntryJob){
@@ -2115,7 +2165,7 @@ struct GameResources::Impl {
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
         try{
-            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=0;
+            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=0;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto result=std::async(std::launch::async,
                 [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),x=world.x,y=world.y,cancelled]{
