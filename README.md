@@ -1,3 +1,7 @@
+# Hito 184 · Subida del terreno inicial por celda
+
+La versión **1.0.144** sube a la GPU una celda del terreno inicial por fotograma. La escena se publica después de completar todas las celdas. [Alcance y estado del hito](HITO-184.md).
+
 # Hito 183 · Preparación inicial del terreno en Android
 
 La versión **1.0.143** prepara en segundo plano hasta nueve celdas de terreno y sus minimapas, materiales, cielo y niebla. El cliente publica la escena solo si aún corresponde a la ubicación de entrada. [Alcance y estado del hito](HITO-183.md).

@@ -614,7 +614,11 @@ struct GameResources::Impl {
         std::ostringstream json;json<<"{\"state\":"<<Quote(m2::net::GameClient::StateName(game.GetState()))
             <<",\"secure\":"<<(game.Secure()?"true":"false")<<",\"main_character_ready\":"<<(world.mainCharacterReady?"true":"false")
             <<",\"points_ready\":"<<(world.pointsReady?"true":"false")<<",\"terrain_loaded\":"<<(terrainView.Ready()?"true":"false")
-            <<",\"terrain_entry_pending\":"<<(terrainEntryJob&&!terrainEntryJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"terrain_entry_pending\":"<<((terrainEntryUpload||
+                (terrainEntryJob&&!terrainEntryJob->cancelled->load(std::memory_order_relaxed)))?"true":"false")
+            <<",\"terrain_entry_cells_uploaded\":"<<terrainView.StagedCells()
+            <<",\"terrain_entry_cells_total\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.scene.Cells().size():0)
+            <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
             <<",\"trees_ready\":"<<(treeView.Ready()?"true":"false")<<",\"trees_map\":"<<Quote(treesMap)<<",\"trees_manifest_sha256\":"<<Quote(treesSha)
@@ -787,7 +791,7 @@ struct GameResources::Impl {
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void FlushPeriodicWorldReport()const{
-        const bool worldDrawn=ready&&page==4&&(terrainEntryJob||localBodyMode==LocalBodyMode::EnterWorld||
+        const bool worldDrawn=ready&&page==4&&(terrainEntryJob||terrainEntryUpload||localBodyMode==LocalBodyMode::EnterWorld||
             (entryPhase!=EntryPhase::Loading&&(characterView.Ready()||RecoveringLocalBody())));
         if(!worldPacketReportPending&&!worldDrawn)return;
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
@@ -850,7 +854,7 @@ struct GameResources::Impl {
         skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
         CancelTerrainEntry();
         terrainView.Destroy();terrainScene.Clear();terrainAttempted=false;terrainError.clear();
-        terrainEntryCpuUs=terrainEntryPublishUs=0;
+        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
@@ -1971,23 +1975,34 @@ struct GameResources::Impl {
         std::uint64_t cpuUs=0;
         bool ready=false;
     };
-    struct TerrainEntryJob {
+    struct TerrainEntryTarget {
         std::uint32_t vid;
         std::int32_t x,y;
+        bool Matches(const m2::net::GameWorld& world)const{return vid==world.vid&&x==world.x&&y==world.y;}
+    };
+    struct TerrainEntryJob {
+        TerrainEntryTarget target;
         std::shared_ptr<std::atomic_bool> cancelled;
         std::future<TerrainEntryResult> result;
     };
+    struct TerrainEntryUpload {
+        TerrainEntryTarget target;
+        TerrainEntryResult prepared;
+        bool cellsReady=false;
+    };
     std::optional<TerrainEntryJob> terrainEntryJob;
-    std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0;
+    std::optional<TerrainEntryUpload> terrainEntryUpload;
+    std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0;
     void CancelTerrainEntry(){
+        terrainView.CancelLoad();
+        terrainEntryUpload.reset();
         if(!terrainEntryJob)return;
         terrainEntryJob->cancelled->store(true,std::memory_order_relaxed);
         if(terrainEntryJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
             terrainEntryJob.reset();
     }
     void JoinTerrainEntry(){
-        if(!terrainEntryJob)return;
-        terrainEntryJob->cancelled->store(true,std::memory_order_relaxed);
+        CancelTerrainEntry();
         terrainEntryJob.reset();
     }
     static TerrainEntryResult PrepareTerrainEntry(AAssetManager* manager,const TerrainPacks& packs,
@@ -2004,16 +2019,60 @@ struct GameResources::Impl {
     }
     bool InstallTerrainEntry(TerrainEntryResult& result){
         terrainScene.Swap(result.scene);
+        if(!terrainView.CommitLoad(terrainScene.Revision(),terrainError)){
+            terrainScene.Clear();
+            return false;
+        }
         records.merge(result.resources);
-        return terrainView.Load(terrainScene,terrainError)&&InstallTerrainEnvironment(std::move(result.environment))&&
+        return InstallTerrainEnvironment(std::move(result.environment))&&
             PrepareTerrainShadows()&&PrepareActorShadows()&&PrepareDynamicShadows()&&
             PrepareObjects()&&PrepareTrees()&&PrepareWater()&&LoadActors();
     }
     void FailTerrainEntry(){
+        CancelTerrainEntry();
         terrainAttempted=true;
         if(terrainError.empty()&&actorError.empty())terrainError="No se pudo preparar el mapa.";
         if(game.WorldTransfer().pending)game.DeclineWorldTransfer();
         WorldReport();GameReport();Report();
+    }
+    void StepTerrainEntryCells(){
+        auto& upload=*terrainEntryUpload;
+        const auto started=std::chrono::steady_clock::now();
+        const auto progress=terrainView.StepLoad(upload.prepared.scene,terrainError);
+        const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count());
+        terrainEntryPublishUs+=elapsed;
+        terrainEntryUploadPeakUs=std::max(terrainEntryUploadPeakUs,elapsed);
+        if(progress==TerrainView::LoadProgress::Failed){
+            FailTerrainEntry();
+            return;
+        }
+        upload.cellsReady=progress==TerrainView::LoadProgress::Complete;
+    }
+    void FinishTerrainEntry(){
+        try{
+            const auto installStarted=std::chrono::steady_clock::now();
+            const bool installed=InstallTerrainEntry(terrainEntryUpload->prepared);
+            terrainEntryPublishUs+=std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-installStarted).count();
+            terrainEntryUpload.reset();
+            if(!installed){
+                FailTerrainEntry();
+                return;
+            }
+            terrainAttempted=true;
+            const auto& terrain=terrainScene.Center();
+            const auto& world=game.World();
+            const auto size=m2::world::MapTerrain::CellSize;
+            localPosition=lastTarget={terrain.cellX*size+terrain.spawnX,terrain.cellY*size+terrain.spawnY};
+            localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
+            modelRace=world.race;
+            localBodyMode=LocalBodyMode::EnterWorld;
+            WorldReport();GameReport();Report();
+        }catch(const std::exception& cause){
+            terrainError=cause.what();
+            FailTerrainEntry();
+        }
     }
     void AdvanceTerrainEntry(){
         const auto& world=game.World();
@@ -2022,14 +2081,21 @@ struct GameResources::Impl {
             CancelTerrainEntry();
             return;
         }
+        if(terrainEntryUpload){
+            if(!terrainEntryUpload->target.Matches(world))CancelTerrainEntry();
+            else if(terrainEntryUpload->cellsReady)FinishTerrainEntry();
+            else StepTerrainEntryCells();
+            return;
+        }
         if(terrainEntryJob){
             auto& pending=*terrainEntryJob;
             if(pending.cancelled->load(std::memory_order_relaxed)||
-               pending.vid!=world.vid||pending.x!=world.x||pending.y!=world.y){
+               !pending.target.Matches(world)){
                 CancelTerrainEntry();
                 return;
             }
             if(pending.result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            const auto target=pending.target;
             auto job=std::move(pending.result);
             terrainEntryJob.reset();
             try{
@@ -2040,22 +2106,7 @@ struct GameResources::Impl {
                     FailTerrainEntry();
                     return;
                 }
-                const auto started=std::chrono::steady_clock::now();
-                const bool installed=InstallTerrainEntry(result);
-                terrainEntryPublishUs=std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now()-started).count();
-                if(!installed){
-                    FailTerrainEntry();
-                    return;
-                }
-                terrainAttempted=true;
-                const auto& terrain=terrainScene.Center();
-                const auto size=m2::world::MapTerrain::CellSize;
-                localPosition=lastTarget={terrain.cellX*size+terrain.spawnX,terrain.cellY*size+terrain.spawnY};
-                localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
-                modelRace=world.race;
-                localBodyMode=LocalBodyMode::EnterWorld;
-                WorldReport();GameReport();Report();
+                terrainEntryUpload.emplace(TerrainEntryUpload{target,std::move(result)});
             }catch(const std::exception& cause){
                 terrainError=cause.what();
                 FailTerrainEntry();
@@ -2064,12 +2115,13 @@ struct GameResources::Impl {
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
         try{
+            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=0;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto result=std::async(std::launch::async,
                 [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),x=world.x,y=world.y,cancelled]{
                     return PrepareTerrainEntry(manager,packs,x,y,*cancelled);
                 });
-            terrainEntryJob.emplace(TerrainEntryJob{world.vid,world.x,world.y,std::move(cancelled),std::move(result)});
+            terrainEntryJob.emplace(TerrainEntryJob{{world.vid,world.x,world.y},std::move(cancelled),std::move(result)});
         }catch(const std::exception& cause){
             terrainError=cause.what();
             FailTerrainEntry();

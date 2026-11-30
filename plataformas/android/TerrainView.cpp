@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <vector>
 
 namespace {
@@ -71,6 +72,8 @@ struct TerrainView::Impl {
     using Key=std::pair<unsigned,unsigned>;
     struct Cell {GLuint vao=0,vertices=0,indices=0,texture=0,tiles=0,shadow=0;GLsizei count=0;std::size_t geometry=0,image=0;};
     static constexpr std::size_t Budget=64*1024*1024;
+    EGLContext context=EGL_NO_CONTEXT;
+    EGLDisplay display=EGL_NO_DISPLAY;
     GLuint program=0;GLint matrixLocation=-1,samplerLocation=-1;
     GLuint materialTexture=0;GLint tileLocation=-1,materialLocation=-1,materialCountLocation=-1,uvLocation=-1;
     std::size_t materialBytes=0;unsigned materialCount=0;std::vector<float> materialUvs;float anisotropy=1;
@@ -89,11 +92,19 @@ struct TerrainView::Impl {
             if(cell.vertices)glDeleteBuffers(1,&cell.vertices);if(cell.vao)glDeleteVertexArrays(1,&cell.vao);
         }cell={};
     }
-    void Destroy(){for(auto& item:cells)Delete(item.second);cells.clear();
-        if(eglGetCurrentContext()!=EGL_NO_CONTEXT){if(program)glDeleteProgram(program);if(materialTexture)glDeleteTextures(1,&materialTexture);}
+    bool OwnsContext()const{
+        return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
+    }
+    void Destroy(){
+        if(OwnsContext()){
+            for(auto& item:cells)Delete(item.second);
+            if(program)glDeleteProgram(program);if(materialTexture)glDeleteTextures(1,&materialTexture);
+        }
+        cells.clear();context=EGL_NO_CONTEXT;display=EGL_NO_DISPLAY;
         program=materialTexture=0;materialBytes=materialCount=0;materialUvs.clear();anisotropy=1;drawn=false;stats={};dynamicTexture=0;dynamicMatrix={};shadowReader={};shadowLight={};}
     ~Impl(){Destroy();}
     bool Initialize(std::string& error){
+        context=eglGetCurrentContext();display=eglGetCurrentDisplay();
         const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+R"(
 layout(location=0) in vec3 position;
 layout(location=1) in vec2 uv;
@@ -156,8 +167,7 @@ void main(){
         GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
         if(data.minimap.width>unsigned(maximum)||data.minimap.height>unsigned(maximum)){error="Textura fuera del límite del dispositivo.";return false;}return true;
     }
-    bool Upload(const m2::world::TerrainData& data,Cell& cell,std::string& error){
-        if(!Valid(data,error))return false;
+    bool UploadValidated(const m2::world::TerrainData& data,Cell& cell,std::string& error){
         std::vector<m2::world::TerrainVertex> vertices;
         const auto* source=data.vertices.data();
         if(mapLocal){vertices=data.vertices;for(auto& v:vertices){v.x+=float(data.cellX*25600);v.y-=float(data.cellY*25600);}source=vertices.data();}
@@ -175,9 +185,32 @@ void main(){
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,data.minimap.width,data.minimap.height,0,GL_RGBA,GL_UNSIGNED_BYTE,data.minimap.rgba.data());
         glGenTextures(1,&cell.tiles);glBindTexture(GL_TEXTURE_2D,cell.tiles);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);glTexImage2D(GL_TEXTURE_2D,0,GL_R8UI,258,258,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,data.tiles.data());
-        if(!cell.vao||!cell.vertices||!cell.indices||!cell.texture||glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del terreno.";Delete(cell);return false;}
+        if(!cell.vao||!cell.vertices||!cell.indices||!cell.texture||!cell.tiles||glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del terreno.";Delete(cell);return false;}
         if(shadowReader&&!ShadowTexture(data,shadowReader,cell.shadow,error)){Delete(cell);return false;}
         cell.count=GLsizei(data.indices.size());cell.geometry=data.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint16_t);cell.image=data.minimap.rgba.size()+data.tiles.size()+(cell.shadow?256*256*4:0);return true;
+    }
+    bool AddCell(const Key& key,const m2::world::TerrainData& data,std::map<Key,Cell>& target,
+                 std::size_t& usedBytes,std::string& error){
+        if(!Valid(data,error))return false;
+        const auto bytes=data.vertices.size()*sizeof(m2::world::TerrainVertex)+
+            data.indices.size()*sizeof(std::uint16_t)+data.minimap.rgba.size()+
+            data.tiles.size()+(shadowReader?256*256*4:0);
+        if(usedBytes>Budget||bytes>Budget-usedBytes){
+            error="El terreno excede el presupuesto GPU de 64 MiB.";
+            return false;
+        }
+        auto inserted=target.try_emplace(key);
+        if(!inserted.second){error="La celda del terreno ya está cargada.";return false;}
+        if(!UploadValidated(data,inserted.first->second,error))return false;
+        usedBytes+=bytes;
+        return true;
+    }
+    void SetScene(const m2::world::TerrainScene& scene){
+        mapLocal=true;
+        const auto& center=scene.Center();
+        mapName=center.mapName;baseX=center.baseX;baseY=center.baseY;
+        const auto size=m2::world::MapTerrain::CellSize;
+        spawn=focus={center.cellX*size+center.spawnX,-(center.cellY*size+center.spawnY),center.spawnHeight};
     }
     static bool ShadowTexture(const m2::world::TerrainData& data,const ShadowReader& reader,GLuint& texture,std::string& error){
         m2::assets::DecodedTexture image;if(!reader||!reader(data,image,error))return false;
@@ -193,15 +226,10 @@ void main(){
         if(stats.revision==scene.Revision()&&!cells.empty())return true;
         std::map<Key,Cell> pending;
         try{
-            std::size_t pendingBytes=0;
+            std::size_t usedBytes=stats.geometryBytes+stats.textureBytes;
             for(const auto& item:scene.Cells()){
                 if(cells.find(item.first)!=cells.end())continue;
-                if(!Valid(item.second,error))throw std::runtime_error(error);
-                const std::size_t bytes=item.second.vertices.size()*sizeof(m2::world::TerrainVertex)+item.second.indices.size()*2+item.second.minimap.rgba.size()+item.second.tiles.size()+(shadowReader?256*256*4:0);
-                if(stats.geometryBytes+stats.textureBytes+pendingBytes+bytes>Budget)throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
-                auto inserted=pending.emplace(item.first,Cell{});
-                if(!Upload(item.second,inserted.first->second,error))throw std::runtime_error(error);
-                pendingBytes+=bytes;
+                if(!AddCell(item.first,item.second,pending,usedBytes,error))throw std::runtime_error(error);
             }
         }catch(const std::exception& cause){for(auto& item:pending)Delete(item.second);error=cause.what();return false;}
         const auto uploaded=pending.size();std::uint64_t evicted=0;
@@ -209,26 +237,79 @@ void main(){
         cells.merge(pending);stats.uploads+=uploaded;stats.evictions+=evicted;stats.revision=scene.Revision();Counts();return true;
     }
 };
+struct TerrainView::StagedLoad {
+    const m2::world::TerrainScene* source=nullptr;
+    std::uint64_t revision=0;
+    std::size_t total=0;
+    std::unique_ptr<Impl> view;
+};
 TerrainView::TerrainView():impl_(new Impl){}
 TerrainView::~TerrainView()=default;
 bool TerrainView::Load(const m2::world::TerrainData& data,std::string& error){
+    CancelLoad();
     error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;
     auto next=std::make_unique<Impl>();if(!next->Initialize(error))return false;
     auto inserted=next->cells.emplace(Impl::Key{data.cellX,data.cellY},Impl::Cell{});
-    if(!next->Upload(data,inserted.first->second,error))return false;
+    if(!Impl::Valid(data,error)||!next->UploadValidated(data,inserted.first->second,error))return false;
     next->spawn=next->focus={data.spawnX,-data.spawnY,data.spawnHeight};next->stats.uploads=1;next->Counts();impl_.swap(next);return true;
 }
 bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
+    CancelLoad();
     error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;
     if(!scene.Ready()){error="No hay terreno cargado.";return false;}
-    auto next=std::make_unique<Impl>();next->mapLocal=true;const auto& center=scene.Center();
-    next->mapName=center.mapName;next->baseX=center.baseX;next->baseY=center.baseY;
+    auto next=std::make_unique<Impl>();next->SetScene(scene);
     if(!next->Initialize(error)||!next->Sync(scene,error))return false;
-    next->spawn=next->focus={center.cellX*25600+center.spawnX,-(center.cellY*25600+center.spawnY),center.spawnHeight};
     impl_.swap(next);return true;
 }
+TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,std::string& error){
+    error.clear();
+    try{
+        if(eglGetCurrentContext()==EGL_NO_CONTEXT||!scene.Ready()||scene.Cells().size()>m2::world::TerrainScene::MaxCells)
+            throw std::runtime_error("No hay una escena gráfica válida para cargar el terreno.");
+        State state;
+        if(!staged_){
+            auto pending=std::make_unique<StagedLoad>();
+            pending->source=&scene;
+            pending->revision=scene.Revision();
+            pending->total=scene.Cells().size();
+            pending->view=std::make_unique<Impl>();
+            pending->view->SetScene(scene);
+            if(!pending->view->Initialize(error))return LoadProgress::Failed;
+            staged_=std::move(pending);
+            return LoadProgress::Pending;
+        }
+        auto& next=*staged_->view;
+        if(staged_->source!=&scene||staged_->revision!=scene.Revision()||!next.OwnsContext())
+            throw std::runtime_error("Cambió la escena durante la subida de terreno.");
+        if(next.cells.size()==staged_->total)return LoadProgress::Complete;
+        const auto cell=std::next(scene.Cells().begin(),next.cells.size());
+        std::size_t usedBytes=next.stats.geometryBytes+next.stats.textureBytes;
+        if(impl_->OwnsContext())usedBytes+=impl_->stats.geometryBytes+impl_->stats.textureBytes;
+        if(!next.AddCell(cell->first,cell->second,next.cells,usedBytes,error))throw std::runtime_error(error);
+        ++next.stats.uploads;
+        next.Counts();
+        return next.cells.size()==staged_->total?LoadProgress::Complete:LoadProgress::Pending;
+    }catch(const std::exception& cause){
+        CancelLoad();
+        error=cause.what();
+        return LoadProgress::Failed;
+    }
+}
+bool TerrainView::CommitLoad(std::uint64_t revision,std::string& error){
+    if(!staged_||StagedCells()!=staged_->total||!staged_->view->OwnsContext()){
+        error="Faltan celdas para publicar el terreno.";
+        return false;
+    }
+    staged_->view->stats.revision=revision;
+    impl_.swap(staged_->view);
+    CancelLoad();
+    return true;
+}
+std::size_t TerrainView::StagedCells()const{return staged_?staged_->view->cells.size():0;}
+void TerrainView::CancelLoad(){staged_.reset();}
 bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error){
-    if(!Ready()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);
+    if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||
+       impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el terreno.";return false;}State state;return impl_->Sync(scene,error);
 }
 bool TerrainView::SetMaterials(const std::vector<TerrainMaterial>& data,std::string& error){
@@ -269,7 +350,7 @@ bool TerrainView::SetShadows(const m2::world::TerrainScene& scene,const m2::worl
     for(auto& [key,texture]:pending){a.cells.at(key).shadow=texture;a.cells.at(key).image+=256*256*4;}a.shadowLight=light;a.shadowReader=reader;a.Counts();return true;
 }
 void TerrainView::SetFog(const m2::world::FogEnvironment& f){if(m2::world::ValidFog(f))impl_->fog=f;}
-void TerrainView::Destroy(){impl_->Destroy();impl_->fog={};}
+void TerrainView::Destroy(){CancelLoad();impl_->Destroy();impl_->fog={};}
 bool TerrainView::Ready()const{return impl_->program&&!impl_->cells.empty();}
 const TerrainViewStats& TerrainView::Stats()const{return impl_->stats;}
 const std::array<float,16>& TerrainView::WorldToClip()const{return impl_->transform;}

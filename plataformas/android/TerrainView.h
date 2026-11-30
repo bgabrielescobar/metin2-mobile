@@ -27,6 +27,12 @@ public:
     bool Load(const m2::world::TerrainData&,std::string& error);
     bool Load(const m2::world::TerrainScene&,std::string& error);
     bool Sync(const m2::world::TerrainScene&,std::string& error);
+    enum class LoadProgress { Pending, Complete, Failed };
+    // Keep the same CPU scene until committing or cancelling this upload.
+    LoadProgress StepLoad(const m2::world::TerrainScene&,std::string& error);
+    bool CommitLoad(std::uint64_t revision,std::string& error);
+    std::size_t StagedCells()const;
+    void CancelLoad();
     bool SetMaterials(const std::vector<TerrainMaterial>&,std::string& error);
     using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     bool SetShadows(const m2::world::TerrainScene&,const m2::world::TerrainShadowLight&,const ShadowReader&,std::string&);
@@ -46,5 +52,7 @@ public:
     bool ProjectSpawn(float& x,float& y) const;
 private:
     struct Impl;
+    struct StagedLoad;
     std::unique_ptr<Impl> impl_;
+    std::unique_ptr<StagedLoad> staged_;
 };
