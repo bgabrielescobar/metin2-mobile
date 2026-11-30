@@ -230,7 +230,8 @@ struct GameResources::Impl {
         bool declaredBounds=false;
     };
     struct ActorDecodeResult {
-        ActorView::Clips clips;
+        ActorView::PreparedModel model;
+        std::map<std::string,std::string> records;
         std::string failure;
         std::uint64_t elapsedUs=0;
         bool ready=false;
@@ -767,14 +768,19 @@ struct GameResources::Impl {
         if(!LoadBattleClips())return false;
         modelStarted=lastModelReport=lastMovement=std::chrono::steady_clock::now();return true;
     }
-    ActorView::TextureReader ActorTextures() {
-        return [this](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
+    static ActorView::TextureReader ActorTextures(AAssetManager* manager,const PackReader& npcPack,
+                                                   const PackReader& monsterPack,std::map<std::string,std::string>& records,
+                                                   const std::atomic_bool* cancelled=nullptr) {
+        return [manager,&npcPack,&monsterPack,&records,cancelled](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             if(entry.rfind("season1/npc/",0)==0)
-                return AssetBytes("actors/textures/"+entry,bytes,failure,16*1024*1024);
+                return ReadAssetBytes(manager,"actors/textures/"+entry,bytes,failure,ActorView::MaxTextureBytes,cancelled);
             const bool npc=entry.rfind("ymir work/npc/",0)==0,monster=entry.rfind("ymir work/monster/",0)==0;
             if(!npc&&!monster){failure="Textura fuera del catálogo original de actores";return false;}
-            auto& source=npc?npcPack:monsterPack;const std::string pack=npc?"NPC.pck":"Monster.pck",canonical="d:/"+entry;
+            const auto& source=npc?npcPack:monsterPack;
+            const std::string pack=npc?"NPC.pck":"Monster.pck",canonical="d:/"+entry;
             if(!source.Read(canonical,bytes,&failure))return false;
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             records[pack+":"+canonical]="{\"entry\":"+Quote(canonical)+",\"pack\":"+Quote(pack)+",\"resource_bytes\":"+
                 std::to_string(bytes.size())+",\"resource_sha256\":"+Quote(Hash(bytes.data(),bytes.size()))+"}";
             return true;
@@ -820,7 +826,7 @@ struct GameResources::Impl {
         if(!actorView.SetLighting(characterLight)){actorError="Luz Character original inválida";return false;}
         ResetDarkSummonModels();
         if(streamActorModels)return true;
-        const auto reader=ActorTextures();
+        const auto reader=ActorTextures(activity?activity->assetManager:nullptr,npcPack,monsterPack,records);
         for(const auto& [key,asset]:actorAssets){
             ActorView::Clips clips;
             if(!ReadActorClips(asset,clips,actorError)||
@@ -1232,10 +1238,10 @@ struct GameResources::Impl {
                     return;
                 }
                 const std::set<std::string> keep(plan.begin(),plan.end());
-                const auto& asset=actorAssets.at(job.key);
+                for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
                 if(!decoded.ready||
-                   !actorView.AddModel(job.key,decoded.clips,ActorTextures(),decoded.failure,asset.gpuBytes,{},&keep,&retryable)){
+                   !actorView.AddPreparedModel(job.key,std::move(decoded.model),decoded.failure,keep,&retryable)){
                     actorError=job.key+": "+(decoded.failure.empty()?"No se pudo cargar el modelo.":decoded.failure);
                     if(retryable){
                         actorModelRetries[job.key]=now+std::chrono::seconds(2);
@@ -1261,13 +1267,19 @@ struct GameResources::Impl {
             ActorDecodeJob job;
             job.key=*next;
             job.cancelled=std::make_shared<std::atomic_bool>(false);
-            // Copy catalog metadata and share only the asset manager handle.
-            // Each worker opens its own AAsset. The GL view and packs stay on the render thread.
+            // Each worker owns its AAsset handles and diagnostic records.
+            // PackReader permits concurrent reads. Init and Term join before reopening or closing packs.
             job.result=std::async(std::launch::async,
-                [manager=activity?activity->assetManager:nullptr,asset=actorAssets.at(*next),cancelled=job.cancelled]{
+                [manager=activity?activity->assetManager:nullptr,asset=actorAssets.at(*next),cancelled=job.cancelled,
+                 npc=&npcPack,monster=&monsterPack]{
                     ActorDecodeResult decoded;
                     const auto started=std::chrono::steady_clock::now();
-                    decoded.ready=ReadActorClips(manager,asset,decoded.clips,decoded.failure,cancelled.get());
+                    ActorView::Clips clips;
+                    if(ReadActorClips(manager,asset,clips,decoded.failure,cancelled.get())&&
+                       !cancelled->load(std::memory_order_relaxed)){
+                        const auto reader=ActorTextures(manager,*npc,*monster,decoded.records,cancelled.get());
+                        decoded.ready=ActorView::PrepareModel(std::move(clips),reader,decoded.model,decoded.failure,asset.gpuBytes);
+                    }
                     decoded.elapsedUs=std::chrono::duration_cast<std::chrono::microseconds>(
                         std::chrono::steady_clock::now()-started).count();
                     return decoded;
@@ -2443,7 +2455,9 @@ struct GameResources::Impl {
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){impl_->ResetActorDecoding();}
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
-    auto& a=*impl_;a.activity=activity;a.directory=activity->internalDataPath?activity->internalDataPath:"";
+    auto& a=*impl_;
+    a.ResetActorDecoding();
+    a.activity=activity;a.directory=activity->internalDataPath?activity->internalDataPath:"";
     a.error.clear();a.ready=false;a.textures.clear();a.sprites.clear();a.records.clear();a.packs.clear();a.exitPressed=false;
     ++a.initializations;
     a.Report();

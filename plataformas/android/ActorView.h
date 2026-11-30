@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterView.h"
+#include <m2/assets/TextureDecoder.h>
 #include <map>
 #include <memory>
 #include <set>
@@ -21,12 +22,25 @@ struct ActorViewStats {
 
 // One resident mesh/pose/texture set per original model, shared by all of its
 // visible actors. The caller owns actor lifetimes, culling and clip clocks.
-// Like CharacterView, all methods are owned by the native rendering thread.
+// Except for CPU preparation, methods belong to the native rendering thread.
 class ActorView {
 public:
     using Clips=std::vector<std::pair<std::string,m2::model::ModelData>>;
     using TextureReader=CharacterView::TextureReader;
     static constexpr std::size_t DefaultGpuBudget=64u*1024u*1024u;
+    static constexpr std::size_t MaxTextureBytes=16u*1024u*1024u;
+    class PreparedModel {
+        friend class ActorView;
+        Clips clips;
+        std::size_t idleIndex=0;
+        std::uint64_t geometry=0,poses=0,textures=0;
+        std::map<std::string,ActorClipDrawStats> counters;
+        std::map<std::string,m2::assets::DecodedTexture> images;
+    public:
+        PreparedModel()=default;
+        PreparedModel(PreparedModel&&)=default;
+        PreparedModel& operator=(PreparedModel&&)=default;
+    };
     explicit ActorView(std::size_t gpuBudget=DefaultGpuBudget);
     ~ActorView();
     ActorView(const ActorView&)=delete;
@@ -37,6 +51,10 @@ public:
     // retryable is set when the context or protected residents block this load.
     bool AddModel(const std::string& key,const Clips&,const TextureReader&,std::string& error,std::uint64_t expectedBytes=0,
                   const std::vector<bool>& cutouts={},const std::set<std::string>* keep=nullptr,bool* retryable=nullptr);
+    // Prepare on a worker with a thread-safe reader, then publish on the GL thread.
+    static bool PrepareModel(Clips&&,const TextureReader&,PreparedModel&,std::string& error,std::uint64_t expectedBytes);
+    bool AddPreparedModel(const std::string& key,PreparedModel,std::string& error,
+                          const std::set<std::string>& keep,bool* retryable);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     bool Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
@@ -53,6 +71,11 @@ public:
     void Destroy();
     void Clear(){Destroy();}
 private:
+    static bool PrepareModelData(const Clips&,const TextureReader&,PreparedModel&,std::string& error,
+                                 std::uint64_t expectedBytes,std::uint64_t budget,const std::vector<bool>& cutouts);
+    bool CanAddModel(const std::string& key,std::string& error,const std::set<std::string>* keep,bool* retryable)const;
+    bool UploadModel(const std::string& key,const Clips&,PreparedModel&,std::string& error,
+                     const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable);
     bool MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels);
     struct Impl;
     std::unique_ptr<Impl> impl_;
