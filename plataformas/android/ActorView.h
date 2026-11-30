@@ -1,6 +1,7 @@
 #pragma once
 #include "CharacterView.h"
 #include <m2/assets/TextureDecoder.h>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <set>
@@ -54,7 +55,8 @@ public:
     bool AddModel(const std::string& key,const Clips&,const TextureReader&,std::string& error,std::uint64_t expectedBytes=0,
                   const std::vector<bool>& cutouts={},const std::set<std::string>* keep=nullptr,bool* retryable=nullptr);
     // Prepare on a worker with a thread-safe reader, then publish on the GL thread.
-    static bool PrepareModel(Clips&&,const TextureReader&,PreparedModel&,std::string& error,std::uint64_t expectedBytes);
+    static bool PrepareModel(Clips&&,const TextureReader&,PreparedModel&,std::string& error,
+                             std::uint64_t expectedBytes,const std::atomic_bool& cancelled);
     bool AddPreparedModel(const std::string& key,PreparedModel,std::string& error,
                           const std::set<std::string>& keep,bool* retryable);
     bool HasModel(const std::string& key)const;
@@ -74,7 +76,8 @@ public:
     void Clear(){Destroy();}
 private:
     static bool PrepareModelData(const Clips&,const TextureReader&,PreparedModel&,std::string& error,
-                                 std::uint64_t expectedBytes,std::uint64_t budget,const std::vector<bool>& cutouts);
+                                 std::uint64_t expectedBytes,std::uint64_t budget,const std::vector<bool>& cutouts,
+                                 const std::atomic_bool* cancelled=nullptr);
     bool CanAddModel(const std::string& key,std::string& error,const std::set<std::string>* keep,bool* retryable)const;
     bool UploadModel(const std::string& key,const Clips&,PreparedModel&,std::string& error,
                      const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable);

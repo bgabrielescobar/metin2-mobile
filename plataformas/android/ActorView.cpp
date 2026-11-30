@@ -62,11 +62,11 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 bool ActorView::PrepareModel(Clips&& clips,const TextureReader& reader,PreparedModel& output,
-                             std::string& error,std::uint64_t expectedBytes){
+                             std::string& error,std::uint64_t expectedBytes,const std::atomic_bool& cancelled){
     error.clear();
     try{
         PreparedModel prepared;
-        if(!PrepareModelData(clips,reader,prepared,error,expectedBytes,DefaultGpuBudget,{}))return false;
+        if(!PrepareModelData(clips,reader,prepared,error,expectedBytes,DefaultGpuBudget,{},&cancelled))return false;
         prepared.clips=std::move(clips);
         output=std::move(prepared);
         return true;
@@ -74,7 +74,9 @@ bool ActorView::PrepareModel(Clips&& clips,const TextureReader& reader,PreparedM
 }
 bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,PreparedModel& prepared,
                                  std::string& error,std::uint64_t expectedBytes,std::uint64_t budget,
-                                 const std::vector<bool>& cutouts){
+                                 const std::vector<bool>& cutouts,const std::atomic_bool* cancelled){
+    const auto stopping=[cancelled]{return cancelled&&cancelled->load(std::memory_order_relaxed);};
+    if(stopping())return false;
     Need(!clips.empty()&&clips.size()<=m2::model::AnimationSet::MaxClips,"Cantidad de animaciones de actor inválida.");
     const auto idleClip=std::find_if(clips.begin(),clips.end(),[](const auto& clip){return clip.first=="idle";});
     Need(idleClip!=clips.end(),"El actor necesita su reposo original.");
@@ -83,6 +85,7 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
     Need(cutouts.empty()||cutouts.size()==idle.materials.size(),"Opacidad de material incompatible.");
     if(!prepared.animations.Reset(idle,error))return false;
     for(const auto& [name,data]:clips){
+        if(stopping())return false;
         Need(prepared.counters.emplace(name,ActorClipDrawStats{}).second,"Animación de actor duplicada.");
         if(name!="idle"&&!prepared.animations.Add(name,data,error))return false;
     }
@@ -94,6 +97,7 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
     std::uint64_t encodedBytes=0;
     std::set<std::string> measured;
     for(const auto& material:idle.materials)if(measured.insert(material.texture).second){
+        if(stopping())return false;
         const auto available=static_cast<std::size_t>(remaining-prepared.textures);
         std::size_t imageBytes=4;
         if(!material.texture.empty()){
@@ -111,7 +115,7 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
         prepared.textures+=imageBytes;
     }
     Need(!expectedBytes||expectedBytes==meshBytes+prepared.textures,"Tamaño gráfico del modelo distinto del catálogo.");
-    return true;
+    return !stopping();
 }
 bool ActorView::AddPreparedModel(const std::string& key,PreparedModel prepared,std::string& error,
                                  const std::set<std::string>& keep,bool* retryable){
