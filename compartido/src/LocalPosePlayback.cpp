@@ -15,6 +15,19 @@ bool LocalPosePlayback::Control::Finished(double now)const{
     return to==0&&now-fadeStarted>=fadeDuration;
 }
 
+double LocalPosePlayback::Control::Phase(double now)const{
+    if(rate==0)return phaseAtAnchor;
+    const double elapsed=now-clockAnchor;
+    const double duration=clip->duration;
+    const double advance=elapsed*rate;
+    if(clip->oneShot)return std::min(duration,phaseAtAnchor+advance);
+
+    // When scaling overflows, reduce wall time by one loop period first.
+    const double wrappedAdvance=std::isfinite(advance)?std::fmod(advance,duration)
+        :std::fmod(elapsed,duration/rate)*rate;
+    return std::fmod(phaseAtAnchor+wrappedAdvance,duration);
+}
+
 bool LocalPosePlayback::Play(const LocalPoseAnimation& clip,double now,double fadeSeconds,double rate){
     if(!std::isfinite(now)||now<lastChange_||!std::isfinite(fadeSeconds)||fadeSeconds<0||
        !std::isfinite(rate)||rate<0||rate>3||clip.frames<2||clip.frames>1000||
@@ -39,8 +52,19 @@ bool LocalPosePlayback::Play(const LocalPoseAnimation& clip,double now,double fa
             controls_[retained++]=outgoing;
         }
     }
-    controls_[retained]={&clip,now,rate,now,retained?fadeSeconds:0,0,1};
+    controls_[retained]={&clip,now,0,rate,now,retained?fadeSeconds:0,0,1};
     count_=retained+1;
+    lastChange_=now;
+    return true;
+}
+
+bool LocalPosePlayback::SetRate(double now,double rate){
+    if(count_==0||!std::isfinite(now)||now<lastChange_||!std::isfinite(rate)||rate<0||rate>3)
+        return false;
+    auto& current=controls_[count_-1];
+    current.phaseAtAnchor=current.Phase(now);
+    current.clockAnchor=now;
+    current.rate=rate;
     lastChange_=now;
     return true;
 }
@@ -55,7 +79,7 @@ bool LocalPosePlayback::Sample(double now,std::vector<WeightedLocalControl>& out
         const float weight=control.Weight(now);
         if(weight<=0)continue;
         const auto& clip=*control.clip;
-        double seconds=(now-control.started)*control.rate;
+        const double seconds=control.Phase(now);
         FrameSample frame;
         if(clip.oneShot&&seconds>=clip.duration){
             frame={clip.frames-2,clip.frames-1,1};
@@ -69,6 +93,17 @@ bool LocalPosePlayback::Sample(double now,std::vector<WeightedLocalControl>& out
     }
     output=std::move(samples);
     return true;
+}
+
+bool LocalPosePlayback::Evaluate(const LocalPoseAnimation& reference,double now,
+                                SkeletalPose& output,std::string& error)const{
+    std::vector<WeightedLocalControl> samples;
+    if(!Sample(now,samples)){
+        output={};
+        error="Reloj de animación incompatible";
+        return false;
+    }
+    return SampleLocalControls(reference,samples,output,error);
 }
 
 void LocalPosePlayback::Reset(){

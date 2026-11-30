@@ -45,10 +45,10 @@ void CheckInterruptedPlayback(){
     Check(playback.Play(first,0,1,2),"Start the first control");
     Check(playback.Play(second,.25,1,.5),"Start a fade to the second control");
     Check(playback.Sample(.5,samples)&&samples.size()==2,"Two controls at first interruption");
-    Check(SampleLocalControls(first,samples,before,error),"Evaluate pose before interruption");
+    Check(playback.Evaluate(first,.5,before,error),"Evaluate pose before interruption");
     Check(playback.Play(third,.5,1,0),"Interrupt the fade with a paused clip");
     Check(playback.Sample(.5,samples)&&samples.size()==2,"A new clip begins at zero weight");
-    Check(SampleLocalControls(first,samples,after,error),"Evaluate pose immediately after interruption");
+    Check(playback.Evaluate(first,.5,after,error),"Evaluate pose immediately after interruption");
     Check(before.world==after.world,"The interruption preserves the displayed pose");
 
     Check(playback.Sample(.75,samples)&&samples.size()==3,"All three controls survive the interruption");
@@ -66,11 +66,52 @@ void CheckInterruptedPlayback(){
     Near(samples[0].sample.alpha,0,"Old instance remains paused");
     Near(samples[1].sample.alpha,.125f,"New instance advances independently");
     Check(!playback.Play(first,1.25,0,1),"Reject a backwards change");
+    Check(!playback.Evaluate(first,1.25,after,error)&&after.world.empty()&&after.composite.empty(),
+          "Invalid timeline sample clears both matrix outputs");
     Check(playback.Sample(1.625,samples)&&samples.size()==2,"Rejected changes preserve active controls");
     Check(playback.Play(first,2,0,1),"A cut replaces every control");
     Check(playback.Sample(2,samples)&&samples.size()==1&&samples[0].clip==&first,"Cut selects only its destination");
     playback.Reset();
     Check(playback.Sample(0,samples)&&samples.empty(),"Reset permits a fresh timeline");
+}
+
+void CheckRateChanges(){
+    auto outgoing=Fixture(0,8,false);
+    auto incoming=Fixture(10,20,false);
+    LocalPosePlayback playback;
+    std::vector<WeightedLocalControl> samples;
+    Check(!playback.SetRate(0,1),"Empty playback cannot change rate");
+    Check(playback.Play(outgoing,0,0,.5),"Start a slow loop");
+    Check(playback.Play(incoming,.25,1,1),"Start the incoming loop");
+    Check(playback.Sample(.5,samples)&&samples.size()==2,"Both controls are visible before pause");
+    Near(samples[1].sample.alpha,.25f,"Expected phase before pause");
+    const float weightBeforePause=samples[1].weight;
+    Check(playback.SetRate(.5,0),"Pause during a fade");
+    Check(playback.Sample(.5,samples)&&samples.size()==2,"Pause preserves both controls");
+    Near(samples[1].sample.alpha,.25f,"Pause preserves current phase");
+    Near(samples[1].weight,weightBeforePause,"Pause preserves blend weight at the same time");
+    Check(playback.Sample(.75,samples)&&samples.size()==2,"Fade keeps running while the clip is paused");
+    Near(samples[0].sample.alpha,.375f,"Outgoing control retains its rate");
+    Near(samples[1].weight,.5f,"Incoming fade uses real time");
+    Near(samples[1].sample.alpha,.25f,"Paused clock holds its phase");
+    Check(playback.SetRate(.75,2),"Resume at double speed");
+    Check(!playback.SetRate(.74,1)&&!playback.SetRate(.8,std::numeric_limits<double>::infinity()),
+          "Invalid rate changes leave the clock intact");
+    Check(playback.Sample(.875,samples)&&samples.size()==2,"Sample after resume");
+    Near(samples[1].sample.alpha,.5f,"Resume accumulates only unpaused time");
+    Check(playback.Sample(1.125,samples)&&samples.size()==2,"Resumed loop reaches the seam");
+    Near(samples[1].sample.alpha,0,"Loop wraps after changes of rate");
+
+    auto once=incoming;
+    once.oneShot=true;
+    Check(playback.Play(once,2,0,1),"Start a one-shot");
+    Check(playback.SetRate(2.5,2)&&playback.SetRate(3,0),"Pause after reaching the endpoint");
+    Check(playback.SetRate(4,.5)&&playback.Sample(5,samples)&&samples.size()==1,
+          "Sample completed one-shot after resuming");
+    Near(samples[0].sample.alpha,1,"Completed one-shot keeps its endpoint at a new rate");
+    Check(playback.Play(incoming,6,0,3),"Start a fast loop");
+    Check(playback.Sample(std::numeric_limits<double>::max(),samples)&&samples.size()==1,
+          "Finite elapsed times remain valid when scaling would overflow");
 }
 }
 int main(){
@@ -105,6 +146,7 @@ int main(){
         Check(!SampleLocalControls(a,{{&a,{},std::numeric_limits<float>::quiet_NaN()}},pose,error),"Invalid weight must fail");
         Check(!SampleLocalControls(a,std::vector<WeightedLocalControl>(65),pose,error),"Control count is bounded");
         CheckInterruptedPlayback();
+        CheckRateChanges();
         std::cout<<"PASS weighted local poses, sparse tracks, hierarchy, quaternion signs and input validation\n";
         return 0;
     }catch(const std::exception& error){
