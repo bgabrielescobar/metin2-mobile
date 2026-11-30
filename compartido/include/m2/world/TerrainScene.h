@@ -18,7 +18,8 @@ public:
     static constexpr std::size_t MaxCells=9;
     static constexpr std::size_t MaxCpuBytes=64*1024*1024;
     // Failed loads/updates preserve the complete prior scene and revision.
-    bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error);
+    bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error,
+              const std::atomic_bool* cancelled=nullptr);
     // Same-center calls do not read resources. Crossing a cell loads only
     // missing neighbors and evicts cells outside the new 3x3 window.
     // Update refuses a different map; Load explicitly starts a new map.
@@ -28,6 +29,8 @@ public:
     std::uint64_t Revision()const{return revision_;}
     bool Ready()const{return !cells_.empty();}
     void Clear();
+    // Exchange complete scenes while keeping each owner's revisions monotonic.
+    void Swap(TerrainScene& prepared) noexcept;
     bool Height(float mapX,float mapY,float& height)const;
     bool Walkable(float mapX,float mapY)const;
     // Matrix and result use map-local coordinates; normalized screen origin
@@ -39,7 +42,8 @@ public:
     bool Path(TerrainPoint start,TerrainPoint goal,std::vector<TerrainPoint>& out,std::string& error,
               const std::function<bool(TerrainPoint,TerrainPoint)>& edgeFree={})const;
 private:
-    bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error);
+    bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error,
+               const std::atomic_bool* cancelled=nullptr);
     const TerrainData* At(float mapX,float mapY,float& localX,float& localY)const;
     CellMap cells_;
     CellKey center_{};

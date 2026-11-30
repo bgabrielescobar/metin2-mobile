@@ -46,9 +46,17 @@ const TerrainData& TerrainScene::Center()const{
     static const TerrainData empty;return empty;
 }
 void TerrainScene::Clear(){cells_.clear();center_={};++revision_;}
-bool TerrainScene::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error){
-    TerrainData seed;if(!MapTerrain::Load(reader,worldX,worldY,seed,error))return false;
-    return Build(reader,std::move(seed),false,error);
+void TerrainScene::Swap(TerrainScene& prepared) noexcept{
+    if(this==&prepared)return;
+    cells_.swap(prepared.cells_);
+    std::swap(center_,prepared.center_);
+    ++revision_;
+    ++prepared.revision_;
+}
+bool TerrainScene::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error,
+                        const std::atomic_bool* cancelled){
+    TerrainData seed;if(!MapTerrain::Load(reader,worldX,worldY,seed,error,cancelled))return false;
+    return Build(reader,std::move(seed),false,error,cancelled);
 }
 bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error){
     error.clear();if(!Ready()){error="No hay un mapa cargado";return false;}
@@ -60,7 +68,8 @@ bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::
     seed.spawnY=float(std::int64_t(worldY)-current.baseY-std::int64_t(y)*Extent);
     return Build(reader,std::move(seed),true,error);
 }
-bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error){
+bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error,
+                         const std::atomic_bool* cancelled){
     error.clear();
     try{
         Need(bool(reader),"No hay lector de recursos del mapa");
@@ -73,6 +82,7 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
         CellMap pending;std::vector<CellKey> retained;
         std::size_t retainedBytes=0,pendingBytes=0;
         for(unsigned y=minY;y<=maxY;++y)for(unsigned x=minX;x<=maxX;++x){
+            Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada");
             const CellKey key{x,y};const auto previous=cells_.find(key);
             if(reuse&&previous!=cells_.end()){
                 Validate(previous->second,info,key);retained.push_back(key);retainedBytes+=Bytes(previous->second);continue;
@@ -84,7 +94,7 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
                 const auto globalY=std::int64_t(info.baseY)+std::int64_t(y)*Extent+Extent/2;
                 Need(globalX<=INT32_MAX&&globalY<=INT32_MAX,"Centro de celda desbordado");
                 std::string cause;
-                if(!MapTerrain::Load(reader,static_cast<std::int32_t>(globalX),static_cast<std::int32_t>(globalY),data,cause))
+                if(!MapTerrain::Load(reader,static_cast<std::int32_t>(globalX),static_cast<std::int32_t>(globalY),data,cause,cancelled))
                     throw std::runtime_error("No se pudo cargar la celda vecina: "+cause);
             }
             Validate(data,info,key);pendingBytes+=Bytes(data);
@@ -98,6 +108,7 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
         Need(retainedBytes+pendingBytes<=MaxCpuBytes,"El terreno excede el presupuesto CPU de 64 MiB");
         const auto& centerData=pending.find(nextCenter)!=pending.end()?pending.at(nextCenter):cells_.at(nextCenter);
         float spawnHeight=0;Need(TerrainHeight(centerData,spawnX,spawnY,spawnHeight),"Posición del centro de celda inválida");
+        Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada");
         // All I/O, validation and allocating work completes before these
         // non-allocating node transfers. Failure therefore preserves cells_.
         for(const auto& key:retained)pending.insert(cells_.extract(key));

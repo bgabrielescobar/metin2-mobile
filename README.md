@@ -1,3 +1,7 @@
+# Hito 183 · Preparación inicial del terreno en Android
+
+La versión **1.0.143** prepara en segundo plano hasta nueve celdas de terreno y sus minimapas, materiales, cielo y niebla. El cliente publica la escena solo si aún corresponde a la ubicación de entrada. [Alcance y estado del hito](HITO-183.md).
+
 # Hito 182 · Carga inicial del personaje en Android
 
 La versión **1.0.142** prepara en segundo plano el cuerpo base, las texturas y las pistas de combate. Usa la misma subida por bloques de la armadura antes de confirmar la entrada al mundo. [Alcance y estado del hito](HITO-182.md).

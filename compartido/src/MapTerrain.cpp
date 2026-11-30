@@ -90,11 +90,22 @@ bool MapTerrain::SupportsPosition(const ResourceReader& reader,std::int32_t worl
     }
     catch(const std::exception&){return false;}
 }
-bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,TerrainData& output,std::string& error){
+bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,TerrainData& output,std::string& error,
+                     const std::atomic_bool* cancelled){
     output={};error.clear();
     try{
         Require(bool(reader),"No hay lector de recursos del mapa.");
-        auto read=[&](const std::string& pack,const std::string& entry,std::size_t maximum){Bytes bytes;std::string cause;Require(reader(pack,entry,bytes,cause),"No se pudo leer un recurso del mapa.");Require(bytes.size()<=maximum,"Recurso de mapa demasiado grande.");return bytes;};
+        const auto checkCancellation=[cancelled]{
+            Require(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada.");
+        };
+        auto read=[&](const std::string& pack,const std::string& entry,std::size_t maximum){
+            checkCancellation();
+            Bytes bytes;std::string cause;
+            Require(reader(pack,entry,bytes,cause),"No se pudo leer un recurso del mapa.");
+            Require(bytes.size()<=maximum,"Recurso de mapa demasiado grande.");
+            return bytes;
+        };
+        checkCancellation();
         const auto region=FindRegion(reader,worldX,worldY);
         TerrainData data;data.mapName=region.name;data.packName=MapResources(data.mapName).pack;
         const auto settings=Setting(read(data.packName,data.mapName+"/setting.txt",MaxText));
@@ -111,11 +122,12 @@ bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int3
         data.tiles=read(data.packName,data.cellPath+"/tile.raw",RawTiles*RawTiles);
         Require(data.tiles.size()==RawTiles*RawTiles,"Tamaño de tile.raw incompatible.");
         auto image=read(data.packName,data.cellPath+"/minimap.dds",4*1024*1024);
-        Require(m2::assets::DecodeTexture(image.data(),image.size(),data.minimap,error,4*1024*1024),"No se pudo decodificar el minimapa original.");
+        Require(m2::assets::DecodeTexture(image.data(),image.size(),data.minimap,error,4*1024*1024,cancelled),"No se pudo decodificar el minimapa original.");
         Require(data.minimap.width>0 && data.minimap.height>0 && data.minimap.width<=1024 && data.minimap.height<=1024,"Dimensiones de minimapa incompatibles.");
         const auto sample=[&](unsigned x,unsigned y){return U16(height,((y+1)*RawHeights+x+1)*2)*settings.heightScale;};
         data.minHeight=std::numeric_limits<float>::max();data.maxHeight=std::numeric_limits<float>::lowest();data.vertices.reserve((Quads+1)*(Quads+1));
         for(unsigned y=0;y<=Quads;++y)for(unsigned x=0;x<=Quads;++x){
+            if(x==0)checkCancellation();
             const float z=sample(x,y);
             const float dx=(U16(height,((y+1)*RawHeights+x+2)*2)-float(U16(height,((y+1)*RawHeights+x)*2)))*settings.heightScale/(2*CellScale);
             const float dy=(U16(height,((y+2)*RawHeights+x+1)*2)-float(U16(height,(y*RawHeights+x+1)*2)))*settings.heightScale/(2*CellScale);
@@ -125,6 +137,7 @@ bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int3
         }
         data.indices.reserve(Quads*Quads*6);
         for(unsigned y=0;y<Quads;++y)for(unsigned x=0;x<Quads;++x){
+            if(x==0)checkCancellation();
             const auto top=static_cast<std::uint16_t>(y*(Quads+1)+x),bottom=static_cast<std::uint16_t>(top+Quads+1);
             for(auto index:{top,bottom,std::uint16_t(bottom+1),top,std::uint16_t(bottom+1),std::uint16_t(top+1)})data.indices.push_back(index);
         }
@@ -134,6 +147,7 @@ bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int3
         const float h00=sample(sx,sy),h11=sample(sx+1,sy+1);
         if(fx<=fy){const float h01=sample(sx,sy+1);data.spawnHeight=h00+(h11-h01)*fx+(h01-h00)*fy;}
         else{const float h10=sample(sx+1,sy);data.spawnHeight=h00+(h10-h00)*fx+(h11-h10)*fy;}
+        checkCancellation();
         output=std::move(data);error.clear();return true;
     }catch(const std::exception& exception){output={};error=exception.what();return false;}
 }

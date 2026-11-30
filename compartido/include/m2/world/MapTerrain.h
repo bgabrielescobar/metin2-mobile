@@ -1,5 +1,6 @@
 #pragma once
 #include <m2/assets/TextureDecoder.h>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -26,7 +27,7 @@ public:
     // server coordinates. No filesystem extraction or invented terrain.
     // Every failed load leaves output empty. Reader must enforce resource limits.
     static bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,
-                     TerrainData& output,std::string& error);
+                     TerrainData& output,std::string& error,const std::atomic_bool* cancelled=nullptr);
     static bool SupportsPosition(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,int expectedMapIndex=0);
     static constexpr unsigned Quads=128,RawHeights=131,Attributes=256,RawTiles=258;
     static constexpr unsigned CellScale=200,CellSize=Quads*CellScale;

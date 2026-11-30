@@ -614,6 +614,8 @@ struct GameResources::Impl {
         std::ostringstream json;json<<"{\"state\":"<<Quote(m2::net::GameClient::StateName(game.GetState()))
             <<",\"secure\":"<<(game.Secure()?"true":"false")<<",\"main_character_ready\":"<<(world.mainCharacterReady?"true":"false")
             <<",\"points_ready\":"<<(world.pointsReady?"true":"false")<<",\"terrain_loaded\":"<<(terrainView.Ready()?"true":"false")
+            <<",\"terrain_entry_pending\":"<<(terrainEntryJob&&!terrainEntryJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
             <<",\"trees_ready\":"<<(treeView.Ready()?"true":"false")<<",\"trees_map\":"<<Quote(treesMap)<<",\"trees_manifest_sha256\":"<<Quote(treesSha)
             <<",\"trees_models\":"<<treeView.Stats().models<<",\"trees_textures\":"<<treeView.Stats().textures<<",\"trees_placements\":"<<treeView.Stats().placements
@@ -785,7 +787,7 @@ struct GameResources::Impl {
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void FlushPeriodicWorldReport()const{
-        const bool worldDrawn=ready&&page==4&&(localBodyMode==LocalBodyMode::EnterWorld||
+        const bool worldDrawn=ready&&page==4&&(terrainEntryJob||localBodyMode==LocalBodyMode::EnterWorld||
             (entryPhase!=EntryPhase::Loading&&(characterView.Ready()||RecoveringLocalBody())));
         if(!worldPacketReportPending&&!worldDrawn)return;
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
@@ -846,7 +848,9 @@ struct GameResources::Impl {
         dynamicShadow.Destroy();dynamicShadowSha.clear();actorShadowCells.clear();actorShadowSha.clear();actorShadowMap.clear();actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;waterView.Destroy();waterAnimation.Reset();waterSha.clear();waterMap.clear();terrainShadowSha.clear();terrainShadowMap.clear();waterFogSplit=19200;treeView.Destroy();treesSha.clear();treesMap.clear();treeCollision.Clear();objectView.Destroy();objectsSha.clear();objectsMap.clear();worldCollision.Clear();collisionSha.clear();collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
         skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
+        CancelTerrainEntry();
         terrainView.Destroy();terrainScene.Clear();terrainAttempted=false;terrainError.clear();
+        terrainEntryCpuUs=terrainEntryPublishUs=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
@@ -1825,18 +1829,24 @@ struct GameResources::Impl {
             worldSeamTest={px-8,py-8,16,16};Report();return;
         }
     }
-    m2::world::ResourceReader TerrainReader() {
-        return [this](const std::string& pack,const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
-            PackReader* source=pack=="root.pck"?&root:pack=="OutdoorA1.pck"?&outdoorA:
-                pack=="OutdoorB1.pck"?&outdoorB:pack=="OutdoorC1.pck"?&outdoorC:
-                pack=="OutdoorA3.pck"?&outdoorA3:pack=="OutdoorB3.pck"?&outdoorB3:pack=="OutdoorC3.pck"?&outdoorC3:nullptr;
-            if(!source){failure="Mapa fuera de esta fase del port";return false;}
-            if(!source->Read(entry,bytes,&failure))return false;
-            records[pack+":"+entry]="{\"entry\":"+Quote(entry)+",\"pack\":"+Quote(pack)+",\"resource_bytes\":"+
+    using TerrainPacks=std::array<const PackReader*,7>;
+    TerrainPacks MapPacks()const{return {&root,&outdoorA,&outdoorB,&outdoorC,&outdoorA3,&outdoorB3,&outdoorC3};}
+    static m2::world::ResourceReader TerrainReader(const TerrainPacks& packs,std::map<std::string,std::string>& observed,
+                                                  const std::atomic_bool* cancelled=nullptr){
+        return [packs,&observed,cancelled](const std::string& pack,const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+            constexpr std::array<std::string_view,7> names{
+                "root.pck","OutdoorA1.pck","OutdoorB1.pck","OutdoorC1.pck","OutdoorA3.pck","OutdoorB3.pck","OutdoorC3.pck"};
+            const auto found=std::find(names.begin(),names.end(),pack);
+            if(found==names.end()){failure="Mapa fuera de esta fase del port";return false;}
+            if(!packs[found-names.begin()]->Read(entry,bytes,&failure))return false;
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+            observed[pack+":"+entry]="{\"entry\":"+Quote(entry)+",\"pack\":"+Quote(pack)+",\"resource_bytes\":"+
                 std::to_string(bytes.size())+",\"resource_sha256\":"+Quote(Hash(bytes.data(),bytes.size()))+"}";
             return true;
         };
     }
+    m2::world::ResourceReader TerrainReader(){return TerrainReader(MapPacks(),records);}
     bool EnsureScene(std::int32_t worldX,std::int32_t worldY) {
         const auto revision=terrainScene.Revision();
         if(!terrainScene.Update(TerrainReader(),worldX,worldY,terrainError))return false;
@@ -1846,39 +1856,58 @@ struct GameResources::Impl {
         }
         return true;
     }
-    bool PrepareTerrainMaterials(){
-        std::vector<std::uint8_t> bytes;if(!AssetBytes("terrain-materials/manifest.json",bytes,terrainError,1024*1024))return false;
-        rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());const auto& map=terrainScene.Center().mapName;
-        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2terrain-materials-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())||!d["maps"][map.c_str()].IsArray()||d["maps"][map.c_str()].Empty()||d["maps"][map.c_str()].Size()>32){terrainError="Catálogo de materiales de terreno incompatible";return false;}
-        const auto digest=Hash(bytes.data(),bytes.size());std::vector<TerrainMaterial> materials;
+    struct TerrainEnvironment {
+        std::vector<TerrainMaterial> materials;
+        m2::world::SkyEnvironment sky;
+        m2::assets::DecodedTexture clouds;
+        m2::world::FogEnvironment fog;
+        std::string materialsSha,skySha,fogSha;
+    };
+    static bool ReadTerrainMaterials(AAssetManager* manager,const std::string& map,TerrainEnvironment& result,
+                                     std::string& failure,const std::atomic_bool* cancelled){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"terrain-materials/manifest.json",bytes,failure,1024*1024,cancelled))return false;
+        rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2terrain-materials-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())||!d["maps"][map.c_str()].IsArray()||d["maps"][map.c_str()].Empty()||d["maps"][map.c_str()].Size()>32){failure="Catálogo de materiales de terreno incompatible";return false;}
+        result.materialsSha=Hash(bytes.data(),bytes.size());
+        auto& materials=result.materials;
         for(const auto& row:d["maps"][map.c_str()].GetArray()){
-            if(!row.IsObject()||!row.HasMember("index")||!row["index"].IsUint()||row["index"].GetUint()!=materials.size()+1||!row.HasMember("file")||!row["file"].IsString()||!row.HasMember("uv")||!row["uv"].IsArray()||row["uv"].Size()!=4){terrainError="Material de terreno inválido";return false;}
-            const std::string name=row["file"].GetString();if(name.size()!=77||name.rfind("textures/",0)||name.substr(73)!=".dds"||!std::all_of(name.begin()+9,name.begin()+73,[](char c){return(c>='a'&&c<='f')||(c>='0'&&c<='9');})){terrainError="Ruta de textura del terreno inválida";return false;}
-            TerrainMaterial m;for(unsigned i=0;i<4;++i){if(!row["uv"][i].IsNumber()){terrainError="Escala del terreno inválida";return false;}m.uv[i]=row["uv"][i].GetFloat();}
-            if(!AssetBytes("terrain-materials/"+name,bytes,terrainError,1024*1024)||!m2::assets::DecodeTexture(bytes.data(),bytes.size(),m.image,terrainError,1024*1024))return false;
+            if(!row.IsObject()||!row.HasMember("index")||!row["index"].IsUint()||row["index"].GetUint()!=materials.size()+1||!row.HasMember("file")||!row["file"].IsString()||!row.HasMember("uv")||!row["uv"].IsArray()||row["uv"].Size()!=4){failure="Material de terreno inválido";return false;}
+            const std::string name=row["file"].GetString();if(name.size()!=77||name.rfind("textures/",0)||name.substr(73)!=".dds"||!std::all_of(name.begin()+9,name.begin()+73,[](char c){return(c>='a'&&c<='f')||(c>='0'&&c<='9');})){failure="Ruta de textura del terreno inválida";return false;}
+            TerrainMaterial m;for(unsigned i=0;i<4;++i){if(!row["uv"][i].IsNumber()){failure="Escala del terreno inválida";return false;}m.uv[i]=row["uv"][i].GetFloat();}
+            if(!ReadAssetBytes(manager,"terrain-materials/"+name,bytes,failure,1024*1024,cancelled)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),m.image,failure,1024*1024,cancelled))return false;
             materials.push_back(std::move(m));
         }
-        if(!terrainView.SetMaterials(materials,terrainError))return false;terrainMaterialsSha=digest;return true;
+        return true;
     }
-    bool PrepareSky() {
-        const auto& map=terrainScene.Center().mapName;
+    static bool ReadTerrainEnvironment(AAssetManager* manager,const std::string& map,TerrainEnvironment& result,
+                                       std::string& failure,const std::atomic_bool* cancelled=nullptr){
+        if(!ReadTerrainMaterials(manager,map,result,failure,cancelled))return false;
         std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("skybox/manifest.json",bytes,terrainError,65536))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());
-        if(!AssetBytes("skybox/"+map+".m2sky",bytes,terrainError,1112))return false;
-        m2::world::SkyEnvironment sky;
-        if(!m2::world::DecodeSkyEnvironment(bytes.data(),bytes.size(),sky,terrainError))return false;
-        m2::assets::DecodedTexture clouds;
-        if(!AssetBytes("skybox/clouds_zone01.tga",bytes,terrainError,1024*1024)||!m2::assets::DecodeTexture(bytes.data(),bytes.size(),clouds,terrainError,4*1024*1024)||!skyView.Load(sky,clouds,terrainError))return false;
-        skySha=digest;skyMap=map;skyStarted=std::chrono::steady_clock::now();return true;
+        if(!ReadAssetBytes(manager,"skybox/manifest.json",bytes,failure,65536,cancelled))return false;
+        result.skySha=Hash(bytes.data(),bytes.size());
+        if(!ReadAssetBytes(manager,"skybox/"+map+".m2sky",bytes,failure,1112,cancelled)||
+           !m2::world::DecodeSkyEnvironment(bytes.data(),bytes.size(),result.sky,failure)||
+           !ReadAssetBytes(manager,"skybox/clouds_zone01.tga",bytes,failure,1024*1024,cancelled)||
+           !m2::assets::DecodeTexture(bytes.data(),bytes.size(),result.clouds,failure,4*1024*1024,cancelled)||
+           !ReadAssetBytes(manager,"fog/manifest.json",bytes,failure,65536,cancelled))return false;
+        result.fogSha=Hash(bytes.data(),bytes.size());
+        return ReadAssetBytes(manager,"fog/"+map+".m2fog",bytes,failure,36,cancelled)&&
+            m2::world::DecodeFogEnvironment(bytes.data(),bytes.size(),result.fog,failure);
     }
-    bool PrepareFog() {
+    bool InstallTerrainEnvironment(TerrainEnvironment result){
         const auto& map=terrainScene.Center().mapName;
-        std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("fog/manifest.json",bytes,terrainError,65536))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());
-        if(!AssetBytes("fog/"+map+".m2fog",bytes,terrainError,36)||!m2::world::DecodeFogEnvironment(bytes.data(),bytes.size(),fogEnvironment,terrainError))return false;
-        fogSha=digest;fogMap=map;return true;
+        if(!terrainView.SetMaterials(result.materials,terrainError)||!skyView.Load(result.sky,result.clouds,terrainError))return false;
+        terrainMaterialsSha=std::move(result.materialsSha);
+        skySha=std::move(result.skySha);skyMap=map;skyStarted=std::chrono::steady_clock::now();
+        fogSha=std::move(result.fogSha);fogMap=map;fogEnvironment=result.fog;
+        return true;
+    }
+    bool PrepareTerrainEnvironment(){
+        TerrainEnvironment result;
+        return ReadTerrainEnvironment(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,result,terrainError)&&
+            InstallTerrainEnvironment(std::move(result));
     }
     bool PrepareObjects() {
         const auto& map=terrainScene.Center().mapName;std::vector<std::uint8_t> bytes;
@@ -1934,22 +1963,117 @@ struct GameResources::Impl {
 #include "TerrainShadowResources.inc"
 #include "ActorShadowResources.inc"
 #include "DynamicShadowResources.inc"
-    void LoadWorld() {
-        const auto& world=game.World();
-        if(page!=4||terrainAttempted||game.GetState()!=m2::net::GameState::Loading||
-           !world.mainCharacterReady||!world.pointsReady)return;
+    struct TerrainEntryResult {
+        m2::world::TerrainScene scene;
+        TerrainEnvironment environment;
+        std::map<std::string,std::string> resources;
+        std::string failure;
+        std::uint64_t cpuUs=0;
+        bool ready=false;
+    };
+    struct TerrainEntryJob {
+        std::uint32_t vid;
+        std::int32_t x,y;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<TerrainEntryResult> result;
+    };
+    std::optional<TerrainEntryJob> terrainEntryJob;
+    std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0;
+    void CancelTerrainEntry(){
+        if(!terrainEntryJob)return;
+        terrainEntryJob->cancelled->store(true,std::memory_order_relaxed);
+        if(terrainEntryJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            terrainEntryJob.reset();
+    }
+    void JoinTerrainEntry(){
+        if(!terrainEntryJob)return;
+        terrainEntryJob->cancelled->store(true,std::memory_order_relaxed);
+        terrainEntryJob.reset();
+    }
+    static TerrainEntryResult PrepareTerrainEntry(AAssetManager* manager,const TerrainPacks& packs,
+                                                  std::int32_t x,std::int32_t y,const std::atomic_bool& cancelled){
+        const auto started=std::chrono::steady_clock::now();
+        TerrainEntryResult result;
+        const auto read=TerrainReader(packs,result.resources,&cancelled);
+        result.ready=result.scene.Load(read,x,y,result.failure,&cancelled)&&
+            ReadTerrainEnvironment(manager,result.scene.Center().mapName,result.environment,result.failure,&cancelled)&&
+            !cancelled.load(std::memory_order_relaxed);
+        result.cpuUs=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count();
+        return result;
+    }
+    bool InstallTerrainEntry(TerrainEntryResult& result){
+        terrainScene.Swap(result.scene);
+        records.merge(result.resources);
+        return terrainView.Load(terrainScene,terrainError)&&InstallTerrainEnvironment(std::move(result.environment))&&
+            PrepareTerrainShadows()&&PrepareActorShadows()&&PrepareDynamicShadows()&&
+            PrepareObjects()&&PrepareTrees()&&PrepareWater()&&LoadActors();
+    }
+    void FailTerrainEntry(){
         terrainAttempted=true;
-        if(terrainScene.Load(TerrainReader(),world.x,world.y,terrainError) && terrainView.Load(terrainScene,terrainError) && PrepareTerrainMaterials() && PrepareTerrainShadows() && PrepareActorShadows() && PrepareDynamicShadows() && PrepareSky() && PrepareFog() && PrepareObjects() && PrepareTrees() && PrepareWater() && LoadActors()) {
-            const auto& terrain=terrainScene.Center();
-            localPosition=lastTarget={terrain.cellX*25600+terrain.spawnX,terrain.cellY*25600+terrain.spawnY};
-            localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
-            modelRace=world.race;
-            localBodyMode=LocalBodyMode::EnterWorld;
-        }else{
-            if(terrainError.empty()&&actorError.empty())terrainError="No se pudo preparar el mapa.";
-            if(game.WorldTransfer().pending)game.DeclineWorldTransfer();
-        }
+        if(terrainError.empty()&&actorError.empty())terrainError="No se pudo preparar el mapa.";
+        if(game.WorldTransfer().pending)game.DeclineWorldTransfer();
         WorldReport();GameReport();Report();
+    }
+    void AdvanceTerrainEntry(){
+        const auto& world=game.World();
+        if(page!=4||terrainAttempted||streamingPaused.load(std::memory_order_relaxed)||
+           game.GetState()!=m2::net::GameState::Loading||!world.mainCharacterReady||!world.pointsReady){
+            CancelTerrainEntry();
+            return;
+        }
+        if(terrainEntryJob){
+            auto& pending=*terrainEntryJob;
+            if(pending.cancelled->load(std::memory_order_relaxed)||
+               pending.vid!=world.vid||pending.x!=world.x||pending.y!=world.y){
+                CancelTerrainEntry();
+                return;
+            }
+            if(pending.result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            auto job=std::move(pending.result);
+            terrainEntryJob.reset();
+            try{
+                auto result=job.get();
+                terrainEntryCpuUs=result.cpuUs;
+                if(!result.ready){
+                    terrainError=std::move(result.failure);
+                    FailTerrainEntry();
+                    return;
+                }
+                const auto started=std::chrono::steady_clock::now();
+                const bool installed=InstallTerrainEntry(result);
+                terrainEntryPublishUs=std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now()-started).count();
+                if(!installed){
+                    FailTerrainEntry();
+                    return;
+                }
+                terrainAttempted=true;
+                const auto& terrain=terrainScene.Center();
+                const auto size=m2::world::MapTerrain::CellSize;
+                localPosition=lastTarget={terrain.cellX*size+terrain.spawnX,terrain.cellY*size+terrain.spawnY};
+                localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
+                modelRace=world.race;
+                localBodyMode=LocalBodyMode::EnterWorld;
+                WorldReport();GameReport();Report();
+            }catch(const std::exception& cause){
+                terrainError=cause.what();
+                FailTerrainEntry();
+            }
+            return;
+        }
+        if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
+        try{
+            auto cancelled=std::make_shared<std::atomic_bool>(false);
+            auto result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),x=world.x,y=world.y,cancelled]{
+                    return PrepareTerrainEntry(manager,packs,x,y,*cancelled);
+                });
+            terrainEntryJob.emplace(TerrainEntryJob{world.vid,world.x,world.y,std::move(cancelled),std::move(result)});
+        }catch(const std::exception& cause){
+            terrainError=cause.what();
+            FailTerrainEntry();
+        }
     }
     void AdvanceWorldBody(){
         // The entry/loading screen is drawn before the world renderer runs.
@@ -2130,7 +2254,6 @@ struct GameResources::Impl {
         }
         SyncCharacterCreation();
         if(lastGamePings!=game.PingsAnswered()){lastGamePings=game.PingsAnswered();GameReport();WorldReport();}
-        LoadWorld();
         UpdateSkills();
         UpdateDarkAuraAim();
         if(journalOpen&&(DeathModal()||NpcModal()))CloseJournal(false);
@@ -2825,6 +2948,7 @@ struct GameResources::Impl {
     }
     void TrimModelCaches(){
         ++modelCacheTrims;
+        CancelTerrainEntry();
         CancelLocalWeaponLoad();
         CancelLocalBodyLoad();
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
@@ -2936,6 +3060,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinTerrainEntry();
     impl_->JoinLocalBodyLoad();
     impl_->JoinLocalWeaponLoad();
     impl_->JoinDarkSummonLoad();
@@ -2946,6 +3071,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinTerrainEntry();
     a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
@@ -3112,7 +3238,10 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         sprite("title_center",std::string(Ui)+"pattern/titlebar_center.tga");
         sprite("title_right",std::string(Ui)+"pattern/titlebar_right.tga");
         a.PrepareLogin(dev);a.PrepareSelection(dev);
-        if(a.page==4 && a.terrainScene.Ready() && (!a.terrainView.Load(a.terrainScene,a.terrainError)||!a.PrepareTerrainMaterials()||!a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()||!a.PrepareSky()||!a.PrepareFog()||!a.PrepareObjects()||!a.PrepareTrees()||!a.PrepareWater()))throw std::runtime_error("No se pudo recuperar el terreno");
+        if(a.page==4&&a.terrainScene.Ready()&&
+           (!a.terrainView.Load(a.terrainScene,a.terrainError)||!a.PrepareTerrainEnvironment()||
+            !a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()||
+            !a.PrepareObjects()||!a.PrepareTrees()||!a.PrepareWater()))throw std::runtime_error("No se pudo recuperar el terreno");
         if(a.page==4&&a.characterModel.vertexCount){
             a.localBodyMode=a.armorKey.empty()?Impl::LocalBodyMode::RecoverBase:Impl::LocalBodyMode::RecoverArmor;
             a.modelError.clear();
@@ -3130,6 +3259,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinTerrainEntry();
     a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
@@ -3176,6 +3306,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
         a.FlushPeriodicWorldReport();
         return;
     }
+    a.AdvanceTerrainEntry();
     a.AdvanceWorldBody();
     a.UpdateStartPresentation();
     if(a.page==0)a.DrawIntro(dev);
