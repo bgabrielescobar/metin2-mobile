@@ -203,11 +203,7 @@
     }
     static bool SampleRemoteHandFrame(const m2::model::AttachmentPose& track,double seconds,bool loop,
                                       m2::model::FrameSample& frame){
-        if(!track.frames)return false;
-        m2::model::ModelData timing;
-        timing.frameCount=track.frames;timing.duration=track.duration;
-        if(!loop)seconds=std::min(seconds,std::max(0.,double(track.duration)-.00001));
-        return m2::model::SampleFrames(timing,seconds,frame);
+        return m2::model::SampleExternalFrames(track.frames,track.duration,seconds,loop,frame);
     }
     template<typename Draw>
     void ForRemoteWeaponHand(const m2::net::GameActor& actor,const std::string& clip,double seconds,bool loop,Draw draw,const m2::model::ActorPoseBlend* previous=nullptr){

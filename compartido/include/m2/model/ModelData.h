@@ -36,4 +36,7 @@ bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,
 // Select adjacent baked frames using exact source duration, looping at its end.
 // This interpolates real sampled animation; it does not synthesize motion.
 bool SampleFrames(const ModelData&,double seconds,FrameSample& output);
+// Caller-owned timeline for body, shadow and attachment tracks. Non-looping
+// tracks stop just before the wrap point to retain legacy endpoint sampling.
+bool SampleExternalFrames(std::uint32_t frames,float duration,double seconds,bool loop,FrameSample& output);
 }

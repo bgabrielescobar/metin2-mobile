@@ -87,11 +87,17 @@ bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::strin
         output=std::move(data);return true;
     } catch(const std::exception& failure){output={};error=failure.what();return false;}
 }
-bool SampleFrames(const ModelData& data,double seconds,FrameSample& output){
-    output={};if(data.frameCount<2 || !std::isfinite(data.duration) || data.duration<=0 || !std::isfinite(seconds))return false;
-    double local=std::fmod(seconds,double(data.duration));if(local<0)local+=data.duration;
-    const double frame=local/data.duration*(data.frameCount-1);
-    output.first=std::min<std::uint32_t>(static_cast<std::uint32_t>(frame),data.frameCount-2);
+bool SampleExternalFrames(std::uint32_t frames,float duration,double seconds,bool loop,FrameSample& output){
+    output={};
+    if(frames<2||!std::isfinite(duration)||duration<=0||!std::isfinite(seconds))return false;
+    if(!loop)seconds=std::min(seconds,std::max(0.,double(duration)-.00001));
+    double local=std::fmod(seconds,double(duration));
+    if(local<0)local+=duration;
+    const double frame=local/duration*(frames-1);
+    output.first=std::min<std::uint32_t>(static_cast<std::uint32_t>(frame),frames-2);
     output.second=output.first+1;output.alpha=static_cast<float>(std::clamp(frame-output.first,0.0,1.0));return true;
+}
+bool SampleFrames(const ModelData& data,double seconds,FrameSample& output){
+    return SampleExternalFrames(data.frameCount,data.duration,seconds,true,output);
 }
 }
