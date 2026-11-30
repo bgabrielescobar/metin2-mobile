@@ -2,8 +2,8 @@
     static constexpr std::array<const char*,3> RemoteLocomotion{"idle","walk","run"};
     std::map<std::string,ActorAsset> remoteArmorAssets;
     std::map<std::string,std::chrono::steady_clock::time_point> remoteEquipmentRetry;
-    std::array<std::array<m2::model::AttachmentPose,3>,8> remoteHands;
-    std::array<bool,8> remoteHandsChecked{};
+    using RemoteHandTracks=std::array<m2::model::AttachmentPose,RemoteLocomotion.size()>;
+    std::array<RemoteHandTracks,8> remoteHands;
     struct RemoteSkillClip {
         m2::model::BoneAnimation bones;
         m2::model::AttachmentPose hands;
@@ -51,7 +51,6 @@
         remoteEquipmentLoads=remoteEquipmentFailures=remoteEquipmentDiscarded=0;
         remoteEquipmentError.clear();
         remoteHands={};
-        remoteHandsChecked={};
         remoteSkillClips={};
     }
     std::map<std::pair<unsigned,unsigned>,ArmorAppearance>::const_iterator RemoteArmor(const m2::net::GameActor& actor)const{
@@ -67,29 +66,30 @@
     }
     std::string RemoteWeaponKey(const WeaponEntry& weapon)const{return "weapon_"+weapon.key;}
 
-    void ReadRemoteHands(unsigned race){
-        if(remoteHandsChecked[race])return;
-        remoteHandsChecked[race]=true;
+    static void ReadRemoteHands(AAssetManager* manager,unsigned race,const ActorAsset& asset,RemoteHandTracks& tracks,
+                                const std::atomic_bool& cancelled){
         for(unsigned i=0;i<RemoteLocomotion.size();++i){
+            if(cancelled.load(std::memory_order_relaxed))return;
             std::vector<std::uint8_t> bytes;
             std::string error;
             m2::model::AttachmentPose track;
             const auto path="weapons/race"+std::to_string(race)+"/"+RemoteLocomotion[i]+".m2attach";
-            const auto& reference=playerAssets[race]->locomotion[i];
-            if(AssetBytes(path,bytes,error,128032)&&m2::model::DecodeAttachment(bytes.data(),bytes.size(),track,error)&&
+            const auto& reference=asset.locomotion[i];
+            if(ReadAssetBytes(manager,path,bytes,error,128032,&cancelled)&&m2::model::DecodeAttachment(bytes.data(),bytes.size(),track,error)&&
                track.frames==reference.frames&&std::abs(track.duration-reference.duration)<.00001f&&
-               std::abs(track.fps-reference.fps)<.00001f)remoteHands[race][i]=std::move(track);
+               std::abs(track.fps-reference.fps)<.00001f)tracks[i]=std::move(track);
         }
     }
-    void ReadRemoteSkillClips(unsigned race){
+    static std::shared_ptr<const RemoteSkillCatalog> ReadRemoteSkillClips(AAssetManager* manager,unsigned race,
+                                                                        const std::atomic_bool& cancelled){
         const auto job=race%4;
         auto catalog=std::make_shared<RemoteSkillCatalog>();
         auto& clips=*catalog;
         const auto load=[&](const char* name,const char* folder,double duration,bool buff){
-            if(!name||clips.count(name))return;
+            if(!name||clips.count(name)||cancelled.load(std::memory_order_relaxed))return;
             RemoteSkillClip clip;
             std::string error;
-            if(!ReadBattleClip(race,name,folder,duration,clip.bones,clip.hands,error))return;
+            if(!ReadBattleClip(manager,race,name,folder,duration,clip.bones,clip.hands,error,&cancelled))return;
             clip.buff=buff;
             clips.emplace(name,std::move(clip));
         };
@@ -120,7 +120,7 @@
         for(const auto& rule:m2::net::SelfSkillRules)
             if(rule.job==job)load(job?OriginalClassSkillMotion(rule.id):rule.clip,
                                   job?classFolder:"skills",0,true);
-        remoteSkillClips[race]=std::move(catalog);
+        return catalog;
     }
     static bool ReadRemoteSkinnedModel(AAssetManager* manager,unsigned race,const ArmorAppearance& appearance,
                                       const RemoteSkillCatalog& skills,ActorAsset& asset,ActorView::Clips& clips,
@@ -243,6 +243,7 @@
     }
     void LoadVisiblePlayerEquipment(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(remotePlayerJob)return;
         if(remoteEquipmentJob&&remoteEquipmentJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
             return;
         std::vector<std::pair<float,const m2::net::GameActor*>> candidates;
@@ -277,7 +278,6 @@
             const auto file=weaponModels.find(weapon->second.key);
             if(file==weaponModels.end())continue;
             auto key=RemoteWeaponKey(weapon->second);
-            if(remoteGearView.HasModel(key))ReadRemoteHands(actor.race);
             if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,nullptr,&file->second});
         }
         std::set<std::string> keep;
@@ -300,7 +300,6 @@
                 if(result.ready&&remoteGearView.AddPreparedModel(job.key,std::move(result.model),result.error,keep,nullptr,result.cutouts)){
                     remoteEquipmentRetry.erase(job.key);
                     if(result.armor)remoteArmorAssets.insert_or_assign(job.key,std::move(*result.armor));
-                    else ReadRemoteHands(pending->race);
                     ++remoteEquipmentLoads;
                 }else RetryRemoteEquipment(job.key,now,result.error);
             }catch(const std::exception& cause){

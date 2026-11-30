@@ -1,5 +1,38 @@
     std::string PlayerModelKey(unsigned race)const{return "player_"+std::to_string(race);}
+    struct RemotePlayerResult {
+        ActorView::PreparedModel model;
+        ActorAsset asset;
+        RemoteHandTracks hands;
+        std::shared_ptr<const RemoteSkillCatalog> skills;
+        std::map<std::string,std::string> records;
+        std::string error;
+        bool ready=false;
+    };
+    struct RemotePlayerJob {
+        unsigned race;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<RemotePlayerResult> result;
+    };
+    std::optional<RemotePlayerJob> remotePlayerJob;
+    std::array<std::chrono::steady_clock::time_point,8> remotePlayerRetry{};
+    std::uint64_t remotePlayerLoads=0,remotePlayerFailures=0,remotePlayerDiscarded=0;
+    std::string remotePlayerError;
+    void ReapCancelledPlayerModel(){
+        if(remotePlayerJob&&remotePlayerJob->cancelled->load(std::memory_order_relaxed)&&
+           remotePlayerJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            remotePlayerJob.reset();
+    }
+    void JoinRemotePlayer(){
+        if(!remotePlayerJob)return;
+        remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
+        remotePlayerJob.reset();
+    }
     void ResetPlayerModels(){
+        if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
+        ReapCancelledPlayerModel();
+        remotePlayerLoads=remotePlayerFailures=remotePlayerDiscarded=0;
+        remotePlayerRetry={};
+        remotePlayerError.clear();
         playerView.Destroy();playerAssets={};failedPlayerAssets={};ResetRemoteEquipment();
     }
     struct RemoteWarriorCast {
@@ -29,32 +62,24 @@
         origin={x,-y,z};
         return true;
     }
-    void LoadVisiblePlayerModel(){
-        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
-        unsigned candidate=8;
-        float best=5500.f;
-        for(auto& item:frameActors){
-            const auto& actor=*item.actor;
-            if(!m2::net::IsPlayerActor(actor)||actor.dead||playerAssets[actor.race]||failedPlayerAssets[actor.race])continue;
-            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
-            if(distance>=best)continue;
-            const auto& ground=ActorFrameGround(item);
-            if(!ground)continue;
-            const m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},{-90,-90,-15},{90,90,250},pose.rotation,true};
-            if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds))continue;
-            best=distance;candidate=actor.race;
-        }
-        if(candidate>=playerAssets.size())return;
+    static RemotePlayerResult PrepareRemotePlayer(AAssetManager* manager,const PackReader& pc,const PackReader& pc2,
+                                                   unsigned race,std::uint64_t budget,const std::atomic_bool& cancelled){
+        RemotePlayerResult result;
         ActorView::Clips clips;
-        ActorAsset asset;
-        std::string error;
-        for(const char* clip:{"idle","walk","run"}){
+        std::uint64_t poseBytes=0;
+        for(const auto* clip:RemoteLocomotion){
             std::vector<std::uint8_t> bytes;
             m2::model::ModelData data;
-            const auto path="models/race"+std::to_string(candidate)+"/"+clip+".m2model";
-            if(!AssetBytes(path,bytes,error)||!m2::model::DecodeModel(bytes.data(),bytes.size(),data,error)){
-                failedPlayerAssets[candidate]=true;return;
+            const auto path="models/race"+std::to_string(race)+"/"+clip+".m2model";
+            if(!ReadAssetBytes(manager,path,bytes,result.error,ActorDecodeLimit,&cancelled)||
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),data,result.error))return result;
+            const auto clipBytes=data.poses.size()*sizeof(m2::model::PoseVertex);
+            if(clipBytes>budget-poseBytes){
+                result.error="Las poses del jugador exceden el presupuesto";
+                return result;
             }
+            poseBytes+=clipBytes;
+            auto& asset=result.asset;
             const std::array<float,3> minimum{data.minX,data.minY,data.minZ},maximum{data.maxX,data.maxY,data.maxZ};
             for(unsigned axis=0;axis<3;++axis){
                 asset.minimum[axis]=clips.empty()?minimum[axis]:std::min(asset.minimum[axis],minimum[axis]);
@@ -64,10 +89,89 @@
             asset.locomotion[clips.size()]={data.frameCount,data.fps,data.duration};
             clips.emplace_back(clip,std::move(data));
         }
-        if(playerView.AddModel(PlayerModelKey(candidate),clips,CharacterTextures(),error)){
-            playerAssets[candidate]=std::move(asset);
-            ReadRemoteSkillClips(candidate);
-        }else failedPlayerAssets[candidate]=true;
+        const auto textures=CharacterTextures(manager,pc,pc2,result.records,&cancelled);
+        if(!ActorView::PrepareModel(std::move(clips),textures,result.model,result.error,0,cancelled,budget))return result;
+        ReadRemoteHands(manager,race,result.asset,result.hands,cancelled);
+        result.skills=ReadRemoteSkillClips(manager,race,cancelled);
+        result.ready=!cancelled.load(std::memory_order_relaxed);
+        return result;
+    }
+    void FailRemotePlayer(unsigned race,const std::string& error,bool retryable=false){
+        if(retryable)remotePlayerRetry[race]=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        else failedPlayerAssets[race]=true;
+        ++remotePlayerFailures;
+        remotePlayerError=PlayerModelKey(race)+": "+(error.empty()?"No se pudo preparar el modelo.":error);
+    }
+    void LoadVisiblePlayerModel(){
+        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(remotePlayerJob&&remotePlayerJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        ReapCancelledPlayerModel();
+        // A remote base model and remote equipment share the CPU preparation slot.
+        if(!remotePlayerJob&&remoteEquipmentJob)return;
+        unsigned candidate=playerAssets.size();
+        float best=5500.f;
+        bool wanted=false;
+        const auto selectedVid=game.Target().requestedVid;
+        const auto now=std::chrono::steady_clock::now();
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
+            if(!m2::net::IsPlayerActor(actor)||actor.dead||playerAssets[actor.race]||failedPlayerAssets[actor.race])continue;
+            if(now<remotePlayerRetry[actor.race])continue;
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(distance>=5500.f)continue;
+            const bool pending=remotePlayerJob&&remotePlayerJob->race==actor.race;
+            const float priority=actor.vid==selectedVid?-1.f:distance;
+            if(!pending&&(remotePlayerJob||priority>=best))continue;
+            const auto& ground=ActorFrameGround(item);
+            if(!ground)continue;
+            const m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},{-90,-90,-15},{90,90,250},pose.rotation,true};
+            if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds))continue;
+            if(pending){wanted=true;break;}
+            best=priority;
+            candidate=actor.race;
+        }
+        if(!remotePlayerJob&&candidate==playerAssets.size())return;
+        std::set<std::string> keep;
+        for(unsigned race=0;race<playerAssets.size();++race){
+            if(playerAssets[race])keep.insert(PlayerModelKey(race));
+        }
+        if(remotePlayerJob){
+            auto job=std::move(*remotePlayerJob);
+            remotePlayerJob.reset();
+            if(!wanted){++remotePlayerDiscarded;return;}
+            try{
+                auto result=job.result.get();
+                for(auto& [key,record]:result.records)records.insert_or_assign(key,std::move(record));
+                bool retryable=false;
+                if(!result.ready||!playerView.AddPreparedModel(PlayerModelKey(job.race),std::move(result.model),result.error,keep,&retryable)){
+                    FailRemotePlayer(job.race,result.error,retryable);
+                    return;
+                }
+                remoteHands[job.race]=std::move(result.hands);
+                remoteSkillClips[job.race]=std::move(result.skills);
+                playerAssets[job.race]=std::move(result.asset);
+                ++remotePlayerLoads;
+            }catch(const std::exception& cause){
+                FailRemotePlayer(job.race,cause.what());
+            }
+            return;
+        }
+
+        const auto budget=playerView.AvailableModelBytes(keep);
+        if(!budget)return;
+        try{
+            RemotePlayerJob job;
+            job.race=candidate;
+            job.cancelled=std::make_shared<std::atomic_bool>(false);
+            job.result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,pc=&playerPc,pc2=&playerPc2,
+                 race=candidate,budget,cancelled=job.cancelled]{
+                    return PrepareRemotePlayer(manager,*pc,*pc2,race,budget,*cancelled);
+                });
+            remotePlayerJob.emplace(std::move(job));
+        }catch(const std::exception& cause){
+            FailRemotePlayer(candidate,cause.what(),true);
+        }
     }
     struct ActorVisual {ActorView* view=nullptr;const ActorAsset* asset=nullptr;std::string key;};
     ActorVisual FindActorVisual(const m2::net::GameActor& actor){

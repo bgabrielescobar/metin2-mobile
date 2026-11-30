@@ -107,7 +107,6 @@
             if(!SampleShamanProjectileLaunch(rule->id,actor.race,cast.grade,hand))return std::nullopt;
             return WorldHandPosition(hand,{float(cast.x),-float(cast.y),ground},cast.heading);
         }
-        ReadRemoteHands(actor.race);
         const auto animation=actorClocks.find(actor.vid);
         const double seconds=animation!=actorClocks.end()&&animation->second.generation==actor.generation&&animation->second.clip=="idle"?
             std::max(0.,frameActorSeconds-animation->second.started):0.;

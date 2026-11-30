@@ -610,6 +610,10 @@ struct GameResources::Impl {
             <<",\"actor_upload_peak_us\":"<<actorUploadPeakUs
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
+            <<",\"remote_player_pending\":"<<(remotePlayerJob&&!remotePlayerJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"remote_player_loads\":"<<remotePlayerLoads<<",\"remote_player_failures\":"<<remotePlayerFailures
+            <<",\"remote_player_discarded\":"<<remotePlayerDiscarded<<",\"remote_player_gpu_bytes\":"<<playerView.Stats().totalBytes
+            <<",\"remote_player_error\":"<<Quote(remotePlayerError)
             <<",\"remote_equipment_pending\":"<<(remoteEquipmentJob&&!remoteEquipmentJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"remote_equipment_loads\":"<<remoteEquipmentLoads<<",\"remote_equipment_failures\":"<<remoteEquipmentFailures
             <<",\"remote_equipment_discarded\":"<<remoteEquipmentDiscarded<<",\"remote_equipment_gpu_bytes\":"<<remoteGearView.Stats().totalBytes
@@ -738,18 +742,24 @@ struct GameResources::Impl {
             GameReport();WorldReport();Report();
         }else selectionError="No se pudo entrar al mundo";
     }
-    CharacterView::TextureReader CharacterTextures(){
-        return [this](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
+    static CharacterView::TextureReader CharacterTextures(AAssetManager* manager,const PackReader& pc,const PackReader& pc2,
+        std::map<std::string,std::string>& records,const std::atomic_bool* cancelled){
+        return [manager,&pc,&pc2,&records,cancelled](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             if(entry.rfind("textures/",0)==0 && entry.find("..") == entry.npos && entry.find('\\')==entry.npos && entry.find(':')==entry.npos)
-                return AssetBytes("armors/"+entry,bytes,failure,16*1024*1024);
+                return ReadAssetBytes(manager,"armors/"+entry,bytes,failure,ActorView::MaxTextureBytes,cancelled);
             const bool first=entry.rfind("ymir work/pc/",0)==0,second=entry.rfind("ymir work/pc2/",0)==0;
             if(!first && !second){failure="Textura de personaje fuera de los recursos originales";return false;}
-            auto& source=first?playerPc:playerPc2;const std::string pack=first?"PC.pck":"pc2.pck",canonical="d:/"+entry;
+            const auto& source=first?pc:pc2;const std::string pack=first?"PC.pck":"pc2.pck",canonical="d:/"+entry;
             if(!source.Read(canonical,bytes,&failure))return false;
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             records[pack+":"+canonical]="{\"entry\":"+Quote(canonical)+",\"pack\":"+Quote(pack)+",\"resource_bytes\":"+
                 std::to_string(bytes.size())+",\"resource_sha256\":"+Quote(Hash(bytes.data(),bytes.size()))+"}";
             return true;
         };
+    }
+    CharacterView::TextureReader CharacterTextures(){
+        return CharacterTextures(activity?activity->assetManager:nullptr,playerPc,playerPc2,records,nullptr);
     }
     bool PrepareCharacter() {
         if(!characterView.Load(characterModel,CharacterTextures(),modelError,armorCutouts))return false;
@@ -1422,8 +1432,8 @@ struct GameResources::Impl {
             actorModelRetries[*next]=now+std::chrono::seconds(2);
         }
     }
-#include "RemotePlayers.inc"
 #include "RemoteEquipment.inc"
+#include "RemotePlayers.inc"
     void DrawActors() {
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         PruneDarkSummonCasts();
@@ -2600,11 +2610,13 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinRemotePlayer();
     impl_->JoinRemoteEquipment();
     impl_->JoinActorDecoding();
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
     a.JoinActorDecoding();
     a.ResetActorDecoding();
@@ -2781,6 +2793,7 @@ void GameResources::Term() {
     auto& a=*impl_;
     a.ResetActorDecoding();
     a.JoinActorDecoding();
+    a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
     a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
@@ -2803,6 +2816,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     auto& a=*impl_;
     a.Pump();
     a.ReapCancelledActorDecode();
+    a.ReapCancelledPlayerModel();
     a.ReapCancelledEquipment();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);

@@ -1,5 +1,5 @@
 // Original four-hit sword combos, with one buffered input per swing.
-    std::string AttackClip(m2::input::SwordStyle style,unsigned step)const {
+    static std::string AttackClip(m2::input::SwordStyle style,unsigned step) {
         std::string name=style==m2::input::SwordStyle::TwoHand?"attack_twohand":
                          style==m2::input::SwordStyle::DualHand?"attack_dagger":"attack";
         return step?name+std::to_string(step+1):name;
@@ -47,24 +47,29 @@
         battleSha=Hash(bytes.data(),bytes.size());
         return true;
     }
-    bool ReadBattleClip(unsigned race,const std::string& clip,const char* folder,double duration,
-                        m2::model::BoneAnimation& bones,m2::model::AttachmentPose& hands,std::string& error){
+    static bool ReadBattleClip(AAssetManager* manager,unsigned race,const std::string& clip,const char* folder,double duration,
+                               m2::model::BoneAnimation& bones,m2::model::AttachmentPose& hands,std::string& error,
+                               const std::atomic_bool* cancelled){
         const auto base=std::string(folder)+"/race"+std::to_string(race)+"/"+clip;
         std::vector<std::uint8_t> bytes;
         if(std::string(folder)=="ninja-bow"){
             m2::model::LocalPoseAnimation local;
-            if(!AssetBytes(base+".m2local",bytes,error,8*1024*1024)||
+            if(!ReadAssetBytes(manager,base+".m2local",bytes,error,8*1024*1024,cancelled)||
                !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),local,error))return false;
             if(local.oneShot!=(clip=="attack_bow")){error="Modo de reproducción original de arco incompatible";return false;}
             if(!m2::model::RebuildLocalPose(local,bones,hands,error))return false;
-        }else if(!AssetBytes(base+".m2bones",bytes,error,8*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
-                 !AssetBytes(base+".m2attach",bytes,error,128032)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
+        }else if(!ReadAssetBytes(manager,base+".m2bones",bytes,error,8*1024*1024,cancelled)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
+                 !ReadAssetBytes(manager,base+".m2attach",bytes,error,128032,cancelled)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
         if(bones.frames!=hands.frames||std::abs(bones.duration-hands.duration)>.00001f||
            std::abs(bones.fps-hands.fps)>.00001f||(duration&&std::abs(bones.duration-duration)>.00001)){
             error="El arma no coincide con la animación de combate original";
             return false;
         }
         return true;
+    }
+    bool ReadBattleClip(unsigned race,const std::string& clip,const char* folder,double duration,
+                        m2::model::BoneAnimation& bones,m2::model::AttachmentPose& hands,std::string& error){
+        return ReadBattleClip(activity?activity->assetManager:nullptr,race,clip,folder,duration,bones,hands,error,nullptr);
     }
     bool LoadBattleClip(const std::string& clip,const char* folder,double duration=0){
         m2::model::BoneAnimation bones;
