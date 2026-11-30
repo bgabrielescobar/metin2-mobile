@@ -31,6 +31,21 @@ struct CharacterViewStats {
 };
 class CharacterView {
 public:
+    // Keep this scope around consecutive character geometry draws only.
+    class DrawPass {
+    public:
+        DrawPass(int width,int height);
+        ~DrawPass();
+        DrawPass(const DrawPass&)=delete;
+        DrawPass& operator=(const DrawPass&)=delete;
+        bool Matches(int width,int height)const;
+    private:
+        int width_=0,height_=0;
+        int program_=0,vao_=0,array_=0,activeTexture_=0,texture_=0,sampler_=0;
+        int viewport_[4]{},depthFunction_=0;
+        unsigned char depth_=0,blend_=0,cull_=0,scissor_=0,stencil_=0,discard_=0,offset_=0,depthMask_=0,colorMask_[4]{};
+        float depthRange_[2]{};
+    };
     using TextureReader=std::function<bool(const std::string&,std::vector<std::uint8_t>&,std::string&)>;
     CharacterView();
     ~CharacterView();
@@ -57,7 +72,7 @@ public:
     bool SampleTransition(double seconds,m2::model::FrameSample&,float& weight)const;
     bool DrawAttached(const std::array<float,16>& camera,const std::array<float,3>& position,float heading,
                       const std::array<float,16>& local,int width,int height,
-                      const std::array<float,3>& tint={1,1,1});
+                      const std::array<float,3>& tint={1,1,1},const DrawPass* pass=nullptr);
     // Camera and render-space spawn position come from TerrainView. Model
     // vertices keep their original local units; no display-only scale is used.
     // Tint is the original shadowmap.raw material color; white leaves it unchanged.
@@ -69,7 +84,8 @@ public:
     bool DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,
                        const std::array<float,3>& position,float headingDegrees,
                        double clipSeconds,int width,int height,bool loop=true,
-                       const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
+                       const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,
+                       const m2::model::ActorPoseBlend* previous=nullptr,const DrawPass* pass=nullptr);
     bool HasAnimation(const std::string& name)const;
     bool DrawShadow(const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,
                     const std::array<float,16>* local=nullptr);

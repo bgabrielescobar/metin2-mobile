@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -30,12 +31,6 @@ struct VertexBindings {
     VertexBindings(){glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);}
     ~VertexBindings(){glBindVertexArray(vao);} // The VAO also restores its index buffer.
 };
-struct DrawBindings {
-    VertexBindings vertices;
-    GLint program=0;
-    DrawBindings(){glGetIntegerv(GL_CURRENT_PROGRAM,&program);}
-    ~DrawBindings(){glUseProgram(program);}
-};
 struct TextureUnitZeroBinding {
     GLint active=0,texture=0,sampler=0;
     TextureUnitZeroBinding(){
@@ -49,28 +44,6 @@ struct TextureUnitZeroBinding {
         glBindTexture(GL_TEXTURE_2D,texture);
         glBindSampler(0,sampler);
         glActiveTexture(active);
-    }
-};
-struct ActorDrawState {
-    DrawBindings bindings;
-    TextureUnitZeroBinding textures;
-    GLint viewport[4]{},depthFunction=0;
-    GLboolean depth=0,blend=0,cull=0,scissorTest=0,stencil=0,discard=0,offset=0,depthMask=0,colorMask[4]{};
-    GLfloat depthRange[2]{};
-    ActorDrawState(){
-        glGetIntegerv(GL_VIEWPORT,viewport);
-        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction);
-        glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask);glGetBooleanv(GL_COLOR_WRITEMASK,colorMask);
-        glGetFloatv(GL_DEPTH_RANGE,depthRange);
-        depth=glIsEnabled(GL_DEPTH_TEST);blend=glIsEnabled(GL_BLEND);cull=glIsEnabled(GL_CULL_FACE);scissorTest=glIsEnabled(GL_SCISSOR_TEST);
-        stencil=glIsEnabled(GL_STENCIL_TEST);discard=glIsEnabled(GL_RASTERIZER_DISCARD);offset=glIsEnabled(GL_POLYGON_OFFSET_FILL);
-    }
-    ~ActorDrawState(){
-        glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
-        glDepthFunc(depthFunction);glDepthMask(depthMask);glDepthRangef(depthRange[0],depthRange[1]);
-        glColorMask(colorMask[0],colorMask[1],colorMask[2],colorMask[3]);
-        Enabled(GL_DEPTH_TEST,depth);Enabled(GL_BLEND,blend);Enabled(GL_CULL_FACE,cull);Enabled(GL_SCISSOR_TEST,scissorTest);
-        Enabled(GL_STENCIL_TEST,stencil);Enabled(GL_RASTERIZER_DISCARD,discard);Enabled(GL_POLYGON_OFFSET_FILL,offset);
     }
 };
 // CPU pointers must remain CPU pointers even when another pass uses a PBO.
@@ -106,6 +79,68 @@ std::array<float,16> ModelMatrix(const std::array<float,3>& position,float angle
     const float radians=angle*3.141592654f/180.f,c=std::cos(radians),s=std::sin(radians);
     return {c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1};
 }
+}
+CharacterView::DrawPass::DrawPass(int width,int height){
+    if(width<=0||height<=0||eglGetCurrentContext()==EGL_NO_CONTEXT)return;
+    width_=width;
+    height_=height;
+    glGetIntegerv(GL_CURRENT_PROGRAM,&program_);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao_);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array_);
+    glGetIntegerv(GL_ACTIVE_TEXTURE,&activeTexture_);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture_);
+    glGetIntegerv(GL_SAMPLER_BINDING,&sampler_);
+    glGetIntegerv(GL_VIEWPORT,viewport_);
+    glGetIntegerv(GL_DEPTH_FUNC,&depthFunction_);
+    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask_);
+    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask_);
+    glGetFloatv(GL_DEPTH_RANGE,depthRange_);
+    depth_=glIsEnabled(GL_DEPTH_TEST);
+    blend_=glIsEnabled(GL_BLEND);
+    cull_=glIsEnabled(GL_CULL_FACE);
+    scissor_=glIsEnabled(GL_SCISSOR_TEST);
+    stencil_=glIsEnabled(GL_STENCIL_TEST);
+    discard_=glIsEnabled(GL_RASTERIZER_DISCARD);
+    offset_=glIsEnabled(GL_POLYGON_OFFSET_FILL);
+
+    glViewport(0,0,width,height);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_RASTERIZER_DISCARD);
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_TRUE);
+    glDepthRangef(0,1);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    glBindSampler(0,0);
+}
+CharacterView::DrawPass::~DrawPass(){
+    if(!width_)return;
+    glUseProgram(program_);
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER,array_);
+    glBindTexture(GL_TEXTURE_2D,texture_);
+    glBindSampler(0,sampler_);
+    glActiveTexture(activeTexture_);
+    glViewport(viewport_[0],viewport_[1],viewport_[2],viewport_[3]);
+    glDepthFunc(depthFunction_);
+    glDepthMask(depthMask_);
+    glDepthRangef(depthRange_[0],depthRange_[1]);
+    glColorMask(colorMask_[0],colorMask_[1],colorMask_[2],colorMask_[3]);
+    Enabled(GL_DEPTH_TEST,depth_);
+    Enabled(GL_BLEND,blend_);
+    Enabled(GL_CULL_FACE,cull_);
+    Enabled(GL_SCISSOR_TEST,scissor_);
+    Enabled(GL_STENCIL_TEST,stencil_);
+    Enabled(GL_RASTERIZER_DISCARD,discard_);
+    Enabled(GL_POLYGON_OFFSET_FILL,offset_);
+}
+bool CharacterView::DrawPass::Matches(int width,int height)const{
+    return width_>0&&width_==width&&height_==height;
 }
 struct CharacterView::Program {
     EGLDisplay display=eglGetCurrentDisplay();
@@ -155,7 +190,7 @@ struct CharacterView::Impl {
     bool DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                     const std::array<float,3>& position,float headingDegrees,
                     const m2::model::FrameSample&,int width,int height,const std::array<float,16>* attachment,
-                    const std::array<float,3>& tint,const Transition&,bool skeletal=false);
+                    const std::array<float,3>& tint,const Transition&,bool skeletal=false,const DrawPass* pass=nullptr);
     bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&,bool skeletal=false);
     // The caller owns the GL state scope and has validated this clip.
     bool UploadPoseBuffer(const std::string& name,const m2::model::ModelData& data,std::string& error){
@@ -522,9 +557,9 @@ void CharacterView::Impl::UnbindTransition(const Transition& transition,bool nor
     if(normals){glDisableVertexAttribArray(6);glDisableVertexAttribArray(8);}
 }
 bool CharacterView::DrawAttached(const std::array<float,16>& camera,const std::array<float,3>& position,float heading,
-                                 const std::array<float,16>& local,int width,int height,const std::array<float,3>& tint){
+                                 const std::array<float,16>& local,int width,int height,const std::array<float,3>& tint,const DrawPass* pass){
     if(!Ready()||!std::all_of(local.begin(),local.end(),[](float v){return std::isfinite(v);}))return false;
-    return impl_->DrawSample("idle",camera,position,heading,{0,0,0},width,height,&local,tint,{});
+    return impl_->DrawSample("idle",camera,position,heading,{0,0,0},width,height,&local,tint,{},false,pass);
 }
 void CharacterView::Draw(const std::array<float,16>& worldToClip,const std::array<float,3>& position,
                          float headingDegrees,double seconds,int width,int height,const std::array<float,3>& tint,
@@ -542,23 +577,23 @@ bool CharacterView::HasAnimation(const std::string& name)const{
 bool CharacterView::DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,
                                   const std::array<float,3>& position,float headingDegrees,
                                   double seconds,int width,int height,bool loop,const std::array<float,3>& tint,
-                                  const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
+                                  const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous,const DrawPass* pass){
     m2::model::FrameSample sample;
     if(!Ready()||!impl_->SampleExternalClip(name,seconds,loop,sample))return false;
-    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,impl_->GetTransition(previous));
+    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,impl_->GetTransition(previous),false,pass);
 }
 bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                                     const std::array<float,3>& position,float headingDegrees,
-                                    const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,const std::array<float,3>& tint,const Transition& transition,bool skeletal){
-    auto& a=*this;if(eglGetCurrentContext()==EGL_NO_CONTEXT || !a.program || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
+                                    const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,
+                                    const std::array<float,3>& tint,const Transition& transition,bool skeletal,const DrawPass* pass){
+    auto& a=*this;if(!a.program || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
         !std::all_of(worldToClip.begin(),worldToClip.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(position.begin(),position.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(tint.begin(),tint.end(),[](float value){return std::isfinite(value)&&value>=0&&value<=1;}))return false;
     const auto clip=a.poseBuffers.find(name);if(clip==a.poseBuffers.end() || !clip->second)return false;
-    ActorDrawState state;
-    glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
-    glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+    std::optional<DrawPass> standalone;
+    if(!pass)pass=&standalone.emplace(width,height);
+    if(!pass->Matches(width,height))return false;
     const auto& shader=*a.program;
     glUseProgram(shader.id);
     shader.fog.Bind(a.fog);
@@ -574,7 +609,6 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
     const Transition active=skeletal?Transition{}:transition;
     if(skeletal){a.BindLocalFrame(true);++a.stats.skeletonDraws;}else a.BindPose(clip->second,sample,0,3,true);
     a.BindTransition(active,shader.previousBlend,shader.previousWeight,true);
-    glBindSampler(0,0);
     for(const auto& material:a.materials){
         glUniform1i(shader.alphaCutout,material.cutout?1:0);
         glBindTexture(GL_TEXTURE_2D,material.texture);

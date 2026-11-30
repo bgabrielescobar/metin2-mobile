@@ -209,11 +209,13 @@ bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protec
     return true;
 }
 bool ActorView::Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
-                     const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,const std::array<float,3>& tint,const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
+                     const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,
+                     const std::array<float,3>& tint,const std::array<float,16>* local,
+                     const m2::model::ActorPoseBlend* previous,const CharacterView::DrawPass* pass){
     auto& a=*impl_;const auto found=a.models.find(key);if(found==a.models.end())return false;
     auto& model=found->second;
     model.view->SetFog(a.fog);
-    if(!model.view->DrawAnimation(clip,worldToClip,position,headingDegrees,seconds,width,height,loop,tint,local,previous))return false;
+    if(!model.view->DrawAnimation(clip,worldToClip,position,headingDegrees,seconds,width,height,loop,tint,local,previous,pass))return false;
     a.RecordDraw(model);
     const auto& draw=model.view->Stats();auto& counter=a.stats.clips.at(key).at(clip);
     if(!counter.draws||counter.sampledFrame!=draw.sampledFrame)++counter.frameChanges;
@@ -221,13 +223,13 @@ bool ActorView::Draw(const std::string& key,const std::string& clip,const std::a
 }
 bool ActorView::DrawAttached(const std::string& key,const std::array<float,16>& camera,
                              const std::array<float,3>& position,float heading,const std::array<float,16>& local,
-                             int width,int height,const std::array<float,3>& tint){
+                             int width,int height,const std::array<float,3>& tint,const CharacterView::DrawPass* pass){
     auto& a=*impl_;
     const auto found=a.models.find(key);
     if(found==a.models.end())return false;
     auto& model=found->second;
     model.view->SetFog(a.fog);
-    if(!model.view->DrawAttached(camera,position,heading,local,width,height,tint))return false;
+    if(!model.view->DrawAttached(camera,position,heading,local,width,height,tint,pass))return false;
     a.RecordDraw(model);
     return true;
 }

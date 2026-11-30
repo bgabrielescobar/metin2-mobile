@@ -1451,40 +1451,42 @@ struct GameResources::Impl {
             const double elapsed=motion.elapsed;
             const float x=candidate.item->placement->x,y=candidate.item->placement->y;
             const auto tint=ActorTint(x,y);
-            if(visual.view->Draw(key,clip,terrainView.WorldToClip(),body.position,body.heading,elapsed,width,height,motion.loop,tint,
-                                 body.tilt?&*body.tilt:nullptr,&motion.previous)){
+            {
+                CharacterView::DrawPass pass(width,height);
+                if(!visual.view->Draw(key,clip,terrainView.WorldToClip(),body.position,body.heading,elapsed,width,height,motion.loop,tint,
+                                      body.tilt?&*body.tilt:nullptr,&motion.previous,&pass))continue;
                 CountActorTint(tint);
                 for(std::size_t hand=0;hand<weapon.count;++hand)
                     remoteGearView.DrawAttached(weapon.key,terrainView.WorldToClip(),body.position,body.heading,
-                                                weapon.hands[hand],width,height,tint);
-                if(clip=="maryeong"){
-                    DrawRemoteDarkStrikePrep(actor,elapsed,body);
-                    DrawRemoteSpiritStrikePrep(actor,elapsed,body);
-                }
-                if(clip=="geomhwan")DrawRemoteDarkOrbPrep(actor,elapsed,body);
-                if(clip=="pabeop")DrawRemoteDispelPrep(actor,elapsed,body);
-                DrawRemoteFlyingTalismanPrep(actor);
-                if(clip=="shoot")DrawRemoteLightningShotPrep(actor,elapsed,body);
-                if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
-                DrawRemoteAmbushEffects(actor,motion,body);
-                if(clip=="hwayeom")DrawRemoteFlameStrikeEffects(actor,elapsed,body);
-                TrackRemoteDragonSwirl(actor,body,clip);
-                DrawRemoteFlameSpiritSummon(actor,body,clip,elapsed);
-                DrawRemoteFlameSpirit(actor,body);
-                DrawRemoteDarkProtection(actor,body);
-                DrawRemoteDarkSummonCast(actor,body,clip);
-                DrawRemoteFear(actor,body,clip);
-                DrawRemoteDispelAura(actor,motion,body);
-                visible.insert(actor.vid);auto bounds=candidate.bounds;bounds.enabled=!actor.dead;
-                if(!actor.dead)pickCandidates.push_back(bounds);
-                float sx=0,sy=0;
-                const float ground=*candidate.item->ground;
-                if(qaTerrainControls&&actorPlacements.size()<16&&m2::world::ProjectTerrain(terrainView.WorldToClip(),x,-y,ground+80,sx,sy))actorPlacements.push_back({key,x,y,ground,sx,sy});
-                ++actorsVisible;if(actor.type==1){++npcsVisible;++npcDraws;}else if(m2::net::IsCombatTargetType(actor.type)){++enemiesVisible;++enemyDraws;}
-                if(clip=="idle")++actorIdleDraws;else if(clip=="walk")++actorWalkDraws;else if(clip=="run")++actorRunDraws;
-                if(m2::net::IsCombatTargetType(actor.type)){if(clip=="walk")++enemyWalkDraws;else if(clip=="run")++enemyRunDraws;
-                    else if(clip=="attack"||clip=="attack2"||clip=="attack3"){++enemyAttackDraws;++enemyAttackingVisible;}else if(clip=="damage"){++enemyDamageDraws;++enemyHurtVisible;}else if(clip=="dead"){++enemyDeadDraws;++enemyDeadVisible;}}
+                                                weapon.hands[hand],width,height,tint,&pass);
             }
+            if(clip=="maryeong"){
+                DrawRemoteDarkStrikePrep(actor,elapsed,body);
+                DrawRemoteSpiritStrikePrep(actor,elapsed,body);
+            }
+            if(clip=="geomhwan")DrawRemoteDarkOrbPrep(actor,elapsed,body);
+            if(clip=="pabeop")DrawRemoteDispelPrep(actor,elapsed,body);
+            DrawRemoteFlyingTalismanPrep(actor);
+            if(clip=="shoot")DrawRemoteLightningShotPrep(actor,elapsed,body);
+            if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
+            DrawRemoteAmbushEffects(actor,motion,body);
+            if(clip=="hwayeom")DrawRemoteFlameStrikeEffects(actor,elapsed,body);
+            TrackRemoteDragonSwirl(actor,body,clip);
+            DrawRemoteFlameSpiritSummon(actor,body,clip,elapsed);
+            DrawRemoteFlameSpirit(actor,body);
+            DrawRemoteDarkProtection(actor,body);
+            DrawRemoteDarkSummonCast(actor,body,clip);
+            DrawRemoteFear(actor,body,clip);
+            DrawRemoteDispelAura(actor,motion,body);
+            visible.insert(actor.vid);auto bounds=candidate.bounds;bounds.enabled=!actor.dead;
+            if(!actor.dead)pickCandidates.push_back(bounds);
+            float sx=0,sy=0;
+            const float ground=*candidate.item->ground;
+            if(qaTerrainControls&&actorPlacements.size()<16&&m2::world::ProjectTerrain(terrainView.WorldToClip(),x,-y,ground+80,sx,sy))actorPlacements.push_back({key,x,y,ground,sx,sy});
+            ++actorsVisible;if(actor.type==1){++npcsVisible;++npcDraws;}else if(m2::net::IsCombatTargetType(actor.type)){++enemiesVisible;++enemyDraws;}
+            if(clip=="idle")++actorIdleDraws;else if(clip=="walk")++actorWalkDraws;else if(clip=="run")++actorRunDraws;
+            if(m2::net::IsCombatTargetType(actor.type)){if(clip=="walk")++enemyWalkDraws;else if(clip=="run")++enemyRunDraws;
+                else if(clip=="attack"||clip=="attack2"||clip=="attack3"){++enemyAttackDraws;++enemyAttackingVisible;}else if(clip=="damage"){++enemyDamageDraws;++enemyHurtVisible;}else if(clip=="dead"){++enemyDeadDraws;++enemyDeadVisible;}}
         }
         actorVisibleLast=std::move(visible);
     }
