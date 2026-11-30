@@ -90,15 +90,30 @@
         }
         return true;
     }
-    void DrawWeapon(const LocalRenderPose& pose){
-        UpdateWeapon();if(!weaponView.Ready()||weaponTracks.size()<3)return;
+    LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose)const{
+        LocalWeaponFrame frame;
+        if(!weaponView.Ready()||weaponTracks.size()<3||!weaponHands)return frame;
         m2::model::FrameSample sample;
-        if(!characterView.SamplePose(modelSeconds,sample))return;
+        if(!characterView.SamplePose(modelSeconds,sample))return frame;
+        frame.sampledFrame=sample.first;
         for(unsigned hand=0;hand<2;++hand)if(weaponHands&(1u<<hand)){
-            m2::model::Matrix4 local;if(!SampleWeaponAttachment(hand,sample,local))continue;
-            if(pose.tilt)local=m2::model::ComposeAttachment(*pose.tilt,local);
-            weaponView.SetFog(fogEnvironment);
-            if(weaponView.DrawAttached(terrainView.WorldToClip(),pose.position,pose.heading,local,width,height,actorShadowLocalTint)){++weaponDraws;weaponFrame=sample.first;CountActorTint(actorShadowLocalTint);}}
+            m2::model::Matrix4 local;
+            if(!SampleWeaponAttachment(hand,sample,local))continue;
+            frame.attachments[frame.count++]=pose.tilt?m2::model::ComposeAttachment(*pose.tilt,local):local;
+        }
+        return frame;
+    }
+    void DrawWeapon(const LocalRenderPose& pose,const LocalWeaponFrame& frame,const CharacterView::DrawPass& pass){
+        if(!frame.count)return;
+        weaponView.SetFog(fogEnvironment);
+        for(std::size_t i=0;i<frame.count;++i){
+            if(weaponView.DrawAttached(terrainView.WorldToClip(),pose.position,pose.heading,frame.attachments[i],
+                                       width,height,actorShadowLocalTint,&pass)){
+                ++weaponDraws;
+                weaponFrame=frame.sampledFrame;
+                CountActorTint(actorShadowLocalTint);
+            }
+        }
     }
     void WeaponDiagnostics(std::ostringstream& out)const {
         out<<",\"weapon_vnum\":"<<(weaponVnum==~0u?0:weaponVnum)<<",\"weapon_loaded\":"<<(weaponView.Ready()?"true":"false")

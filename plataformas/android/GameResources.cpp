@@ -86,6 +86,11 @@ struct LocalRenderPose {
     float heading;
     std::optional<m2::model::Matrix4> tilt={};
 };
+struct LocalWeaponFrame {
+    std::array<m2::model::Matrix4,2> attachments{};
+    std::size_t count=0;
+    std::uint32_t sampledFrame=0;
+};
 struct Texture { unsigned id = 0; unsigned w = 0, h = 0; };
 struct Sprite { Texture texture; float l = 0, t = 0, r = 1, b = 1; };
 struct Vertex { float x, y, z, rhw; std::uint32_t color; float u, v; };
@@ -2331,9 +2336,10 @@ struct GameResources::Impl {
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
+        const auto localWeapon=SampleLocalWeaponFrame(renderPose);
         terrainView.PrepareCamera(width,height);
         BeginActorFrame();
-        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose);
+        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose,localWeapon);
         if(terrainView.Ready()){
             terrainView.Draw(width,height);
             objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment);
@@ -2343,13 +2349,17 @@ struct GameResources::Impl {
         if(game.GetState()==m2::net::GameState::World)DrawGroundItems();
         if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors();else pickCandidates.clear();
         if(characterView.Ready()) {
-            UpdateArmor();
             const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
             characterView.SetFog(fogEnvironment);
-            actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y);characterView.Draw(terrainView.WorldToClip(),renderPose.position,renderPose.heading,modelSeconds,width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr);
-            if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
+            actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y);
+            {
+                CharacterView::DrawPass pass(width,height);
+                characterView.Draw(terrainView.WorldToClip(),renderPose.position,renderPose.heading,modelSeconds,
+                                   width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr,&pass);
+                if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
+                DrawWeapon(renderPose,localWeapon,pass);
+            }
             if(characterView.CurrentAnimation().rfind("attack",0)==0)++strikeDraws;
-            DrawWeapon(renderPose);
             DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalAmbushEffects(renderPose);DrawLocalFlameStrikeEffects(renderPose);
             DrawLocalFlameSpiritSummon(renderPose);
             if(localFlameSpirit)DrawFlameSpiritOrbit(*localFlameSpirit,renderPose);

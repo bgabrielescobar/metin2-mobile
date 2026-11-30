@@ -95,23 +95,16 @@
             }
         }
     }
-    void DrawWeaponShadow(const LocalRenderPose& pose){
-        if(!weaponView.Ready()||weaponTracks.size()<3)return;
-        m2::model::FrameSample sample;if(!characterView.SamplePose(modelSeconds,sample))return;
-        for(unsigned hand=0;hand<2;++hand)if(weaponHands&(1u<<hand)){
-            m2::model::Matrix4 local;
-            if(!SampleWeaponAttachment(hand,sample,local))continue;
-            if(pose.tilt)local=m2::model::ComposeAttachment(*pose.tilt,local);
-            if(weaponView.DrawShadowAttached(dynamicShadow.Pass(),pose.position,pose.heading,local))dynamicShadow.Count(1,sample.first);
-        }
-    }
-    void DrawDynamicShadows(const LocalRenderPose& pose){
+    void DrawDynamicShadows(const LocalRenderPose& pose,const LocalWeaponFrame& weapon){
         const auto& pass=dynamicShadow.Pass();
         GLuint texture=0;
         if(dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80})){
             if(characterView.DrawShadow(pass,pose.position,pose.heading,modelSeconds,pose.tilt?&*pose.tilt:nullptr))
                 dynamicShadow.Count(0,characterView.Stats().shadowFrame);
-            DrawWeaponShadow(pose);
+            for(std::size_t i=0;i<weapon.count;++i){
+                if(weaponView.DrawShadowAttached(pass,pose.position,pose.heading,weapon.attachments[i]))
+                    dynamicShadow.Count(1,weapon.sampledFrame);
+            }
             DrawActorShadows();
             if(dynamicShadow.End(qaTerrainControls))texture=dynamicShadow.Texture();
         }

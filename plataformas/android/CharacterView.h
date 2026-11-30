@@ -78,7 +78,7 @@ public:
     // Tint is the original shadowmap.raw material color; white leaves it unchanged.
     void Draw(const std::array<float,16>& worldToClip,const std::array<float,3>& position,
               float headingDegrees,double seconds,int width,int height,
-              const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr);
+              const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,const DrawPass* pass=nullptr);
     // Shared actor meshes use a caller-owned clip clock. This neither selects
     // the protagonist's animation nor changes its playback start time.
     bool DrawAnimation(const std::string& name,const std::array<float,16>& worldToClip,

@@ -563,12 +563,12 @@ bool CharacterView::DrawAttached(const std::array<float,16>& camera,const std::a
 }
 void CharacterView::Draw(const std::array<float,16>& worldToClip,const std::array<float,3>& position,
                          float headingDegrees,double seconds,int width,int height,const std::array<float,3>& tint,
-                         const std::array<float,16>* local){
+                         const std::array<float,16>* local,const DrawPass* pass){
     auto& a=*impl_;if(!Ready())return;
     m2::model::FrameSample sample;if(!a.animations.Sample(seconds,sample))return;
     const bool skeletal=a.PrepareLocalFrame(seconds,sample);
     const auto transition=skeletal?Impl::Transition{}:a.GetTransition(seconds);
-    a.DrawSample(a.animations.Current(),worldToClip,position,headingDegrees,sample,width,height,local,tint,transition,skeletal);
+    a.DrawSample(a.animations.Current(),worldToClip,position,headingDegrees,sample,width,height,local,tint,transition,skeletal,pass);
 }
 bool CharacterView::HasAnimation(const std::string& name)const{
     const auto found=impl_->poseBuffers.find(name);
