@@ -610,6 +610,10 @@ struct GameResources::Impl {
             <<",\"actor_upload_peak_us\":"<<actorUploadPeakUs
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
+            <<",\"remote_equipment_pending\":"<<(remoteEquipmentJob&&!remoteEquipmentJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+            <<",\"remote_equipment_loads\":"<<remoteEquipmentLoads<<",\"remote_equipment_failures\":"<<remoteEquipmentFailures
+            <<",\"remote_equipment_discarded\":"<<remoteEquipmentDiscarded<<",\"remote_equipment_gpu_bytes\":"<<remoteGearView.Stats().totalBytes
+            <<",\"remote_equipment_error\":"<<Quote(remoteEquipmentError)
             <<",\"target_selected\":"<<(SelectedActor()?"true":"false")<<",\"target_kind\":"<<Quote(TargetKind())
             <<",\"target_server_confirmed\":"<<(SelectedActor()&&game.Target().vid==game.Target().requestedVid?"true":"false")
             <<",\"target_name_present\":"<<(!targetName.empty()&&SelectedActor()?"true":"false")
@@ -2595,9 +2599,13 @@ struct GameResources::Impl {
 };
 
 GameResources::GameResources():impl_(new Impl){}
-GameResources::~GameResources(){impl_->JoinActorDecoding();}
+GameResources::~GameResources(){
+    impl_->JoinRemoteEquipment();
+    impl_->JoinActorDecoding();
+}
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinRemoteEquipment();
     a.JoinActorDecoding();
     a.ResetActorDecoding();
     a.activity=activity;a.directory=activity->internalDataPath?activity->internalDataPath:"";
@@ -2773,6 +2781,7 @@ void GameResources::Term() {
     auto& a=*impl_;
     a.ResetActorDecoding();
     a.JoinActorDecoding();
+    a.JoinRemoteEquipment();
     a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
@@ -2794,6 +2803,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     auto& a=*impl_;
     a.Pump();
     a.ReapCancelledActorDecode();
+    a.ReapCancelledEquipment();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);

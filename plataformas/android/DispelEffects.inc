@@ -238,7 +238,7 @@
             return;
         }
         if(!m2::net::IsPlayerActor(actor))return;
-        const auto& skills=remoteSkillClips[actor.race];
+        const auto& skills=RemoteSkills(actor.race);
         const auto skill=skills.find(motion.clip);
         m2::model::FrameSample frame;
         m2::model::Matrix4 matrix;

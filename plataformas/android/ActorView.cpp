@@ -62,11 +62,12 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 bool ActorView::PrepareModel(Clips&& clips,const TextureReader& reader,PreparedModel& output,
-                             std::string& error,std::uint64_t expectedBytes,const std::atomic_bool& cancelled){
+                             std::string& error,std::uint64_t expectedBytes,const std::atomic_bool& cancelled,
+                             std::uint64_t budget,const std::vector<bool>& cutouts){
     error.clear();
     try{
         PreparedModel prepared;
-        if(!PrepareModelData(clips,reader,prepared,error,expectedBytes,DefaultGpuBudget,{},&cancelled))return false;
+        if(!PrepareModelData(clips,reader,prepared,error,expectedBytes,std::min<std::uint64_t>(budget,DefaultGpuBudget),cutouts,&cancelled))return false;
         prepared.clips=std::move(clips);
         output=std::move(prepared);
         return true;
@@ -118,14 +119,26 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
     return !stopping();
 }
 bool ActorView::AddPreparedModel(const std::string& key,PreparedModel prepared,std::string& error,
-                                 const std::set<std::string>& keep,bool* retryable){
+                                 const std::set<std::string>& keep,bool* retryable,const std::vector<bool>& cutouts){
     try{
         if(!CanAddModel(key,error,&keep,retryable))return false;
         Need(!prepared.clips.empty(),"No hay datos preparados del actor.");
         Need(prepared.geometry+prepared.animations.PoseBytes()+prepared.textures<=impl_->budget,
              "El tamaño del actor excede el presupuesto GPU.");
-        return UploadModel(key,prepared.clips,prepared,error,{},&keep,retryable);
+        return UploadModel(key,prepared.clips,prepared,error,cutouts,&keep,retryable);
     }catch(const std::exception& cause){error=cause.what();return false;}
+}
+std::uint64_t ActorView::AvailableModelBytes(const std::set<std::string>& keep)const{
+    const auto& a=*impl_;
+    if(keep.size()>=MaxResidentModels)return 0;
+    std::uint64_t protectedBytes=0;
+    for(const auto& key:keep){
+        const auto found=a.models.find(key);
+        if(found==a.models.end())continue;
+        const auto& stats=found->second.view->Stats();
+        protectedBytes+=stats.geometryBytes+stats.poseBytes+stats.textureBytes;
+    }
+    return a.budget-protectedBytes;
 }
 bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedModel& prepared,std::string& error,
                             const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable){

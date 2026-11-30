@@ -9,12 +9,47 @@
         m2::model::AttachmentPose hands;
         bool buff=false;
     };
-    std::array<std::map<std::string,RemoteSkillClip>,8> remoteSkillClips;
+    using RemoteSkillCatalog=std::map<std::string,RemoteSkillClip>;
+    std::array<std::shared_ptr<const RemoteSkillCatalog>,8> remoteSkillClips;
+    const RemoteSkillCatalog& RemoteSkills(unsigned race)const{
+        static const RemoteSkillCatalog empty;
+        return remoteSkillClips[race]?*remoteSkillClips[race]:empty;
+    }
+    struct RemoteEquipmentResult {
+        ActorView::PreparedModel model;
+        std::optional<ActorAsset> armor;
+        std::vector<bool> cutouts;
+        std::string error;
+        bool ready=false;
+    };
+    struct RemoteEquipmentJob {
+        std::string key;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<RemoteEquipmentResult> result;
+    };
+    std::optional<RemoteEquipmentJob> remoteEquipmentJob;
+    std::uint64_t remoteEquipmentLoads=0,remoteEquipmentFailures=0,remoteEquipmentDiscarded=0;
+    std::string remoteEquipmentError;
+
+    void ReapCancelledEquipment(){
+        if(remoteEquipmentJob&&remoteEquipmentJob->cancelled->load(std::memory_order_relaxed)&&
+           remoteEquipmentJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            remoteEquipmentJob.reset();
+    }
+    void JoinRemoteEquipment(){
+        if(!remoteEquipmentJob)return;
+        remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
+        remoteEquipmentJob.reset();
+    }
 
     void ResetRemoteEquipment(){
+        if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
+        ReapCancelledEquipment();
         remoteGearView.Destroy();
         remoteArmorAssets.clear();
         remoteEquipmentRetry.clear();
+        remoteEquipmentLoads=remoteEquipmentFailures=remoteEquipmentDiscarded=0;
+        remoteEquipmentError.clear();
         remoteHands={};
         remoteHandsChecked={};
         remoteSkillClips={};
@@ -48,7 +83,8 @@
     }
     void ReadRemoteSkillClips(unsigned race){
         const auto job=race%4;
-        auto& clips=remoteSkillClips[race];
+        auto catalog=std::make_shared<RemoteSkillCatalog>();
+        auto& clips=*catalog;
         const auto load=[&](const char* name,const char* folder,double duration,bool buff){
             if(!name||clips.count(name))return;
             RemoteSkillClip clip;
@@ -84,11 +120,18 @@
         for(const auto& rule:m2::net::SelfSkillRules)
             if(rule.job==job)load(job?OriginalClassSkillMotion(rule.id):rule.clip,
                                   job?classFolder:"skills",0,true);
+        remoteSkillClips[race]=std::move(catalog);
     }
-    bool ReadRemoteSkinnedModel(unsigned race,const ArmorAppearance& appearance,ActorAsset& asset,
-                                ActorView::Clips& clips,std::size_t& clipsWithoutBuffs,std::string& error){
+    static bool ReadRemoteSkinnedModel(AAssetManager* manager,unsigned race,const ArmorAppearance& appearance,
+                                      const RemoteSkillCatalog& skills,ActorAsset& asset,ActorView::Clips& clips,
+                                      std::size_t& clipsWithoutBuffs,std::uint64_t budget,
+                                      const std::atomic_bool& cancelled,std::string& error){
         m2::model::SkinMesh skin;
-        if(!ReadArmorMesh(appearance,skin,error))return false;
+        if(!ReadArmorMesh(manager,appearance,skin,error,&cancelled))return false;
+        std::uint64_t poseBytes=0;
+        const auto fits=[&](const m2::model::BoneAnimation& bones){
+            return std::uint64_t(skin.vertices.size())*bones.frames*sizeof(m2::model::PoseVertex)<=budget-poseBytes;
+        };
         const auto includeBounds=[&](const m2::model::ModelData& data){
             const std::array<float,3> low{data.minX,data.minY,data.minZ},high{data.maxX,data.maxY,data.maxZ};
             for(unsigned axis=0;axis<3;++axis){
@@ -102,55 +145,106 @@
             m2::model::BoneAnimation bones;
             m2::model::ModelData data;
             const auto path="armors/race"+std::to_string(race)+"/"+clip+".m2bones";
-            if(!AssetBytes(path,bytes,error,32*1024*1024)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
-               !BakeArmorClip(appearance,skin,bones,data,error))return false;
+            if(!ReadAssetBytes(manager,path,bytes,error,32*1024*1024,&cancelled)||
+               !m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error))return false;
+            if(!fits(bones)){error="Las poses de la armadura exceden el presupuesto";return false;}
+            if(cancelled.load(std::memory_order_relaxed)||!BakeArmorClip(appearance,skin,bones,data,error))return false;
             const auto& reference=asset.locomotion[i];
             if(data.frameCount!=reference.frames||std::abs(data.duration-reference.duration)>.00001f||
                std::abs(data.fps-reference.fps)>.00001f){error="La armadura y el modelo usan tiempos distintos";return false;}
             includeBounds(data);
+            poseBytes+=data.poses.size()*sizeof(m2::model::PoseVertex);
             clips.emplace_back(clip,std::move(data));
         }
         for(bool buffs:{false,true}){
-            for(const auto& [name,clip]:remoteSkillClips[race]){
+            const auto groupStart=clips.size();
+            for(const auto& [name,clip]:skills){
                 if(clip.buff!=buffs)continue;
+                if(cancelled.load(std::memory_order_relaxed))return false;
+                if(clips.size()==m2::model::AnimationSet::MaxClips||!fits(clip.bones)){
+                    clips.resize(groupStart);
+                    clipsWithoutBuffs=groupStart;
+                    return true;
+                }
                 m2::model::ModelData data;
                 std::string optionalError;
                 if(!BakeArmorClip(appearance,skin,clip.bones,data,optionalError))continue;
                 includeBounds(data);
+                poseBytes+=data.poses.size()*sizeof(m2::model::PoseVertex);
                 clips.emplace_back(name,std::move(data));
             }
             if(!buffs)clipsWithoutBuffs=clips.size();
         }
         return true;
     }
-    bool LoadRemoteArmor(unsigned race,const ArmorAppearance& appearance,const std::string& key,
-                         const std::set<std::string>& keep,std::string& error){
-        ActorAsset asset=*playerAssets[race];
+    static RemoteEquipmentResult PrepareRemoteArmor(AAssetManager* manager,unsigned race,ArmorAppearance appearance,
+        ActorAsset asset,const RemoteSkillCatalog& skills,std::uint64_t budget,const std::atomic_bool& cancelled){
+        RemoteEquipmentResult result;
         ActorView::Clips clips;
         std::size_t clipsWithoutBuffs=0;
-        if(!ReadRemoteSkinnedModel(race,appearance,asset,clips,clipsWithoutBuffs,error))return false;
-        const auto textures=CharacterTextures();
-        const auto upload=[&]{return remoteGearView.AddModel(key,clips,textures,error,0,appearance.cutouts,&keep);};
-        bool loaded=upload();
-        if(!loaded&&clips.size()>clipsWithoutBuffs){
-            clips.resize(clipsWithoutBuffs);
-            loaded=upload();
+        if(!ReadRemoteSkinnedModel(manager,race,appearance,skills,asset,clips,clipsWithoutBuffs,budget,cancelled,result.error))
+            return result;
+        const auto textures=[manager,&cancelled](const std::string& name,std::vector<std::uint8_t>& bytes,std::string& error){
+            // BakeArmorClip has already resolved each name through the validated catalog.
+            return ReadAssetBytes(manager,"armors/"+name,bytes,error,ActorView::MaxTextureBytes,&cancelled);
+        };
+        for(;;){
+            if(cancelled.load(std::memory_order_relaxed))return result;
+            if(ActorView::PrepareModel(std::move(clips),textures,result.model,result.error,0,cancelled,budget,appearance.cutouts)){
+                result.armor=std::move(asset);
+                result.cutouts=std::move(appearance.cutouts);
+                result.ready=true;
+                return result;
+            }
+            if(clips.size()==RemoteLocomotion.size())return result;
+            clips.resize(clips.size()>clipsWithoutBuffs?clipsWithoutBuffs:RemoteLocomotion.size());
         }
-        if(!loaded&&clips.size()>RemoteLocomotion.size()){
-            clips.resize(RemoteLocomotion.size());
-            loaded=upload();
-        }
-        if(!loaded)return false;
-        remoteArmorAssets.emplace(key,std::move(asset));
-        return true;
     }
-    bool LoadRemoteWeapon(const WeaponEntry& weapon,const std::string& key,const std::set<std::string>& keep,std::string& error){
+    static RemoteEquipmentResult PrepareRemoteWeapon(AAssetManager* manager,const std::string& file,
+                                          std::uint64_t budget,const std::atomic_bool& cancelled){
+        RemoteEquipmentResult result;
         ActorView::Clips clips;
         clips.emplace_back("idle",m2::model::ModelData{});
-        return ReadWeaponMesh(weapon.key,clips.front().second,error)&&remoteGearView.AddModel(key,clips,WeaponTextures(),error,0,{},&keep);
+        result.ready=ReadWeaponMesh(manager,file,clips.front().second,result.error,&cancelled)&&
+            ActorView::PrepareModel(std::move(clips),WeaponTextures(manager,&cancelled),result.model,result.error,0,cancelled,budget);
+        return result;
+    }
+    struct RemoteEquipmentRequest {
+        std::string key;
+        unsigned race;
+        const ArmorAppearance* armor;
+        const std::string* weaponFile;
+    };
+    void RetryRemoteEquipment(const std::string& key,std::chrono::steady_clock::time_point now,const std::string& error){
+        if(remoteEquipmentRetry.size()>=128)remoteEquipmentRetry.clear();
+        remoteEquipmentRetry[key]=now+std::chrono::seconds(2);
+        ++remoteEquipmentFailures;
+        remoteEquipmentError=key+": "+(error.empty()?"No se pudo preparar el equipo.":error);
+    }
+    void StartRemoteEquipment(const RemoteEquipmentRequest& request,std::uint64_t budget){
+        auto* manager=activity?activity->assetManager:nullptr;
+        RemoteEquipmentJob job;
+        job.key=request.key;
+        job.cancelled=std::make_shared<std::atomic_bool>(false);
+        if(request.armor){
+            job.result=std::async(std::launch::async,
+                [manager,race=request.race,appearance=*request.armor,asset=*playerAssets[request.race],
+                 skills=remoteSkillClips[request.race],budget,cancelled=job.cancelled]() mutable {
+                    static const RemoteSkillCatalog empty;
+                    return PrepareRemoteArmor(manager,race,std::move(appearance),std::move(asset),
+                                              skills?*skills:empty,budget,*cancelled);
+                });
+        }else{
+            job.result=std::async(std::launch::async,[manager,file=*request.weaponFile,budget,cancelled=job.cancelled]{
+                return PrepareRemoteWeapon(manager,file,budget,*cancelled);
+            });
+        }
+        remoteEquipmentJob.emplace(std::move(job));
     }
     void LoadVisiblePlayerEquipment(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(remoteEquipmentJob&&remoteEquipmentJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+            return;
         std::vector<std::pair<float,const m2::net::GameActor*>> candidates;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
@@ -169,35 +263,68 @@
             return a.first==b.first?a.second->vid<b.second->vid:a.first<b.first;
         });
         const auto now=std::chrono::steady_clock::now();
-        std::set<std::string> keep;
+        std::vector<RemoteEquipmentRequest> requests;
+        std::set<std::string> seen;
         for(const auto& entry:candidates){
             const auto& actor=*entry.second;
             const auto armor=RemoteArmor(actor);
-            const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
-            const auto armorKey=armor!=armorAppearances.end()?RemoteArmorKey(armor->first):std::string{};
-            const auto weaponKey=weapon!=weaponCatalog.end()?RemoteWeaponKey(weapon->second):std::string{};
-            if(!weaponKey.empty()&&remoteGearView.HasModel(weaponKey)){
-                keep.insert(weaponKey);
-                ReadRemoteHands(actor.race);
+            if(armor!=armorAppearances.end()){
+                auto key=RemoteArmorKey(armor->first);
+                if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,&armor->second,nullptr});
             }
-            if(!armorKey.empty()&&remoteGearView.HasModel(armorKey))keep.insert(armorKey);
-            const auto missing=[&](const std::string& key){
-                const auto retry=remoteEquipmentRetry.find(key);
-                return !key.empty()&&!remoteGearView.HasModel(key)&&(retry==remoteEquipmentRetry.end()||now>=retry->second);
-            };
-            const bool loadArmor=missing(armorKey);
-            if(!loadArmor&&!missing(weaponKey))continue;
-            const auto& key=loadArmor?armorKey:weaponKey;
-            std::string error;
-            const bool loaded=loadArmor?LoadRemoteArmor(actor.race,armor->second,key,keep,error):LoadRemoteWeapon(weapon->second,key,keep,error);
-            if(loaded)remoteEquipmentRetry.erase(key);
-            else{
-                if(remoteEquipmentRetry.size()>=128)remoteEquipmentRetry.clear();
-                remoteEquipmentRetry[key]=now+std::chrono::seconds(2);
+            const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
+            if(weapon==weaponCatalog.end())continue;
+            const auto file=weaponModels.find(weapon->second.key);
+            if(file==weaponModels.end())continue;
+            auto key=RemoteWeaponKey(weapon->second);
+            if(remoteGearView.HasModel(key))ReadRemoteHands(actor.race);
+            if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,nullptr,&file->second});
+        }
+        std::set<std::string> keep;
+        if(remoteEquipmentJob){
+            auto job=std::move(*remoteEquipmentJob);
+            remoteEquipmentJob.reset();
+            if(job.cancelled->load(std::memory_order_relaxed))return;
+            const auto pending=std::find_if(requests.begin(),requests.end(),[&job](const auto& request){
+                return request.key==job.key;
+            });
+            if(pending==requests.end()||remoteGearView.HasModel(job.key)){
+                ++remoteEquipmentDiscarded;
+                return;
+            }
+            for(auto it=requests.begin();it!=pending;++it){
+                if(remoteGearView.HasModel(it->key))keep.insert(it->key);
+            }
+            try{
+                auto result=job.result.get();
+                if(result.ready&&remoteGearView.AddPreparedModel(job.key,std::move(result.model),result.error,keep,nullptr,result.cutouts)){
+                    remoteEquipmentRetry.erase(job.key);
+                    if(result.armor)remoteArmorAssets.insert_or_assign(job.key,std::move(*result.armor));
+                    else ReadRemoteHands(pending->race);
+                    ++remoteEquipmentLoads;
+                }else RetryRemoteEquipment(job.key,now,result.error);
+            }catch(const std::exception& cause){
+                RetryRemoteEquipment(job.key,now,cause.what());
             }
             for(auto it=remoteArmorAssets.begin();it!=remoteArmorAssets.end();){
                 if(!remoteGearView.HasModel(it->first))it=remoteArmorAssets.erase(it);
                 else ++it;
+            }
+            return;
+        }
+        for(const auto& request:requests){
+            if(remoteGearView.HasModel(request.key)){
+                keep.insert(request.key);
+                continue;
+            }
+            const auto retry=remoteEquipmentRetry.find(request.key);
+            if(retry!=remoteEquipmentRetry.end()&&now<retry->second)continue;
+            const auto budget=remoteGearView.AvailableModelBytes(keep);
+            if(!budget)return;
+            try{
+                StartRemoteEquipment(request,budget);
+            }catch(const std::exception& cause){
+                RetryRemoteEquipment(request.key,now,cause.what());
             }
             return;
         }
@@ -214,7 +341,7 @@
         if(!remoteGearView.HasModel(key))return {};
         const auto& clip=motion.clip;
         const auto found=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),clip);
-        const auto& skills=remoteSkillClips[actor.race];
+        const auto& skills=RemoteSkills(actor.race);
         const auto skill=skills.find(clip);
         if(found==RemoteLocomotion.end()&&skill==skills.end())return {};
         const auto& track=skill!=skills.end()?skill->second.hands:remoteHands[actor.race][found-RemoteLocomotion.begin()];

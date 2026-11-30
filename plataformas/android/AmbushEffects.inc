@@ -128,9 +128,10 @@
             it=remoteAmbushEffects.insert_or_assign(actor.vid,AmbushEffectCast{actor.race,attack.grade,attack.startedMs,actor.generation}).first;
         }
         if(it==remoteAmbushEffects.end())return;
-        const auto skill=remoteSkillClips[actor.race].find(motion.clip);
+        const auto& skills=RemoteSkills(actor.race);
+        const auto skill=skills.find(motion.clip);
         const auto locomotion=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),motion.clip);
-        const auto* track=skill!=remoteSkillClips[actor.race].end()?&skill->second.hands:
+        const auto* track=skill!=skills.end()?&skill->second.hands:
             locomotion!=RemoteLocomotion.end()?&remoteHands[actor.race][locomotion-RemoteLocomotion.begin()]:&ambushRightHand[actor.race/4];
         m2::model::FrameSample frame;m2::model::Matrix4 hand{};
         if(!SampleRemoteHandFrame(*track,motion.elapsed,motion.loop,frame)||!m2::model::SampleAttachment(*track,frame,0,hand))return;

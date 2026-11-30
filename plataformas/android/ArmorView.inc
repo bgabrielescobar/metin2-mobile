@@ -30,14 +30,18 @@
         for(unsigned race=0;race<8;++race)if(!armorAppearances.count({race,0}))return false;
         armorManifestSha=Hash(bytes.data(),bytes.size());return true;
     }
-    bool ReadArmorMesh(const ArmorAppearance& appearance,m2::model::SkinMesh& mesh,std::string& error,std::string* digest=nullptr){
+    static bool ReadArmorMesh(AAssetManager* manager,const ArmorAppearance& appearance,m2::model::SkinMesh& mesh,
+                              std::string& error,const std::atomic_bool* cancelled,std::string* digest=nullptr){
         std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("armors/models/"+appearance.key+".m2skin",bytes,error,8*1024*1024)||
+        if(!ReadAssetBytes(manager,"armors/models/"+appearance.key+".m2skin",bytes,error,8*1024*1024,cancelled)||
            !m2::model::DecodeSkinMesh(bytes.data(),bytes.size(),mesh,error))return false;
         if(digest)*digest=Hash(bytes.data(),bytes.size());
         return true;
     }
-    bool BakeArmorClip(const ArmorAppearance& appearance,const m2::model::SkinMesh& mesh,
+    bool ReadArmorMesh(const ArmorAppearance& appearance,m2::model::SkinMesh& mesh,std::string& error,std::string* digest=nullptr){
+        return ReadArmorMesh(activity?activity->assetManager:nullptr,appearance,mesh,error,nullptr,digest);
+    }
+    static bool BakeArmorClip(const ArmorAppearance& appearance,const m2::model::SkinMesh& mesh,
                       const m2::model::BoneAnimation& bones,m2::model::ModelData& data,std::string& error){
         if(!m2::model::BakeSkinAnimation(mesh,bones,data,error))return false;
         for(auto& material:data.materials){

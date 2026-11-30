@@ -65,15 +65,22 @@
         }
     }
     bool ReadWeaponMesh(const std::string& key,m2::model::ModelData& model,std::string& error){
-        std::vector<std::uint8_t> bytes;
         const auto file=weaponModels.find(key);
-        return file!=weaponModels.end()&&AssetBytes("weapons/"+file->second,bytes,error,16*1024*1024)&&
+        return file!=weaponModels.end()&&ReadWeaponMesh(activity?activity->assetManager:nullptr,file->second,model,error,nullptr);
+    }
+    static bool ReadWeaponMesh(AAssetManager* manager,const std::string& file,m2::model::ModelData& model,
+                               std::string& error,const std::atomic_bool* cancelled){
+        std::vector<std::uint8_t> bytes;
+        return ReadAssetBytes(manager,"weapons/"+file,bytes,error,16*1024*1024,cancelled)&&
             m2::model::DecodeModel(bytes.data(),bytes.size(),model,error,16*1024*1024);
     }
-    CharacterView::TextureReader WeaponTextures(){
-        return [this](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
+    static CharacterView::TextureReader WeaponTextures(AAssetManager* manager,const std::atomic_bool* cancelled){
+        return [manager,cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
             if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){error="Textura de arma incompatible";return false;}
-            return AssetBytes("weapons/"+name,data,error,16*1024*1024);};
+            return ReadAssetBytes(manager,"weapons/"+name,data,error,ActorView::MaxTextureBytes,cancelled);};
+    }
+    CharacterView::TextureReader WeaponTextures(){
+        return WeaponTextures(activity?activity->assetManager:nullptr,nullptr);
     }
     bool SampleWeaponAttachment(unsigned hand,const m2::model::FrameSample& frame,m2::model::Matrix4& local,
                                 const CharacterView::PreparedPose* prepared=nullptr)const {

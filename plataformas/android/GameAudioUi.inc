@@ -289,8 +289,9 @@
     void UpdateRemoteBowSteps(const m2::net::GameActor& actor,const m2::net::GameActorPose& pose,const ActorFrameMotion& frame){
         if(game.GetState()!=m2::net::GameState::World||frame.clip!="run_bow"){remoteBowSteps.erase(actor.vid);return;}
         const auto* cues=AnimationSoundCues(actor.race,"run_bow");
-        const auto track=remoteSkillClips[actor.race].find("run_bow");
-        if(!cues||track==remoteSkillClips[actor.race].end())return;
+        const auto& skills=RemoteSkills(actor.race);
+        const auto track=skills.find("run_bow");
+        if(!cues||track==skills.end())return;
         auto& cursor=remoteBowSteps[actor.vid];
         if(cursor.generation!=actor.generation){cursor.generation=actor.generation;cursor.sound.Reset();}
         cursor.sound.Consume(*cues,frame.elapsed,track->second.bones.duration,[&](unsigned sample){

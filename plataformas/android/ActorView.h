@@ -56,9 +56,11 @@ public:
                   const std::vector<bool>& cutouts={},const std::set<std::string>* keep=nullptr,bool* retryable=nullptr);
     // Prepare on a worker with a thread-safe reader, then publish on the GL thread.
     static bool PrepareModel(Clips&&,const TextureReader&,PreparedModel&,std::string& error,
-                             std::uint64_t expectedBytes,const std::atomic_bool& cancelled);
+                             std::uint64_t expectedBytes,const std::atomic_bool& cancelled,
+                             std::uint64_t budget=DefaultGpuBudget,const std::vector<bool>& cutouts={});
     bool AddPreparedModel(const std::string& key,PreparedModel,std::string& error,
-                          const std::set<std::string>& keep,bool* retryable);
+                          const std::set<std::string>& keep,bool* retryable,const std::vector<bool>& cutouts={});
+    std::uint64_t AvailableModelBytes(const std::set<std::string>& keep)const;
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     std::optional<CharacterView::PreparedPose> PrepareAnimation(const std::string& key,const std::string& clip,

@@ -21,7 +21,7 @@
             return interruptBow({buff->clip,std::uint32_t(frameActorTime-actor.buffCast.startedMs)/1000.,false,true});
         if(const auto cast=m2::model::SampleRemoteClassSkill(actor,pose,frameActorTime)){
             if(const auto* name=OriginalClassSkillMotion(cast->skill)){
-                const auto& catalog=remoteSkillClips[actor.race];
+                const auto& catalog=RemoteSkills(actor.race);
                 const auto clip=catalog.find(name);
                 if(clip!=catalog.end()&&cast->seconds<clip->second.bones.duration&&visual.view->HasAnimation(visual.key,name))
                     return interruptBow({name,cast->seconds,false,false,cast->heading});
@@ -30,7 +30,7 @@
         const auto motion=m2::model::SampleActorMotion(actor,pose,frameActorTime,visual.asset->durations);std::string clip=m2::model::ActorMotionName(motion.motion);if(!visual.view->HasAnimation(visual.key,clip))clip="idle";
         if(RemoteNinjaBow(actor)&&!actor.mountVnum&&!actor.dead&&!actor.stunned&&motion.loop&&
            (clip=="idle"||clip=="walk"||clip=="run")){
-            const auto& tracks=remoteSkillClips[actor.race];
+            const auto& tracks=RemoteSkills(actor.race);
             bool ready=true;
             for(auto name:m2::model::BowLocomotionClips)ready=ready&&tracks.count(name)&&visual.view->HasAnimation(visual.key,name);
             if(ready){
