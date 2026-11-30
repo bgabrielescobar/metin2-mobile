@@ -72,23 +72,24 @@ bool AnimationSet::Reset(const ModelData& idle,std::string& error){
     const auto clip=Timing(idle);
     if(clip.poseBytes>budget_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
     AnimationSet next(budget_);
-    next.geometry_.vertexCount=idle.vertexCount;next.geometry_.texCoords=idle.texCoords;
-    next.geometry_.indices=idle.indices;next.geometry_.materials=idle.materials;
+    next.geometry_=std::make_shared<const Geometry>(
+        Geometry{idle.vertexCount,idle.texCoords,idle.indices,idle.materials});
     next.clips_.emplace("idle",clip);next.poseBytes_=clip.poseBytes;next.current_="idle";
     *this=std::move(next);return true;
 }
 bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string& error){
     error.clear();
-    if(clips_.empty() || clips_.size()>=MaxClips || !ClipName(name) || clips_.find(name)!=clips_.end()){
+    if(!geometry_ || clips_.empty() || clips_.size()>=MaxClips || !ClipName(name) || clips_.find(name)!=clips_.end()){
         error="Nombre o cantidad de animaciones incompatible.";return false;
     }
     if(!Validate(data,error))return false;
-    bool same=data.vertexCount==geometry_.vertexCount && data.indices==geometry_.indices &&
-        data.texCoords.size()==geometry_.texCoords.size() && data.materials.size()==geometry_.materials.size();
+    const auto& geometry=*geometry_;
+    bool same=data.vertexCount==geometry.vertexCount && data.indices==geometry.indices &&
+        data.texCoords.size()==geometry.texCoords.size() && data.materials.size()==geometry.materials.size();
     for(std::size_t i=0;same && i<data.texCoords.size();++i)
-        same=data.texCoords[i].u==geometry_.texCoords[i].u && data.texCoords[i].v==geometry_.texCoords[i].v;
+        same=data.texCoords[i].u==geometry.texCoords[i].u && data.texCoords[i].v==geometry.texCoords[i].v;
     for(std::size_t i=0;same && i<data.materials.size();++i){
-        const auto& a=data.materials[i];const auto& b=geometry_.materials[i];
+        const auto& a=data.materials[i];const auto& b=geometry.materials[i];
         same=a.firstIndex==b.firstIndex && a.indexCount==b.indexCount && a.texture==b.texture;
     }
     if(!same){error="La animación no comparte geometría, UV, índices y materiales con el personaje.";return false;}

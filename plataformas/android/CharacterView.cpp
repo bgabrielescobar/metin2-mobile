@@ -221,14 +221,17 @@ bool CharacterView::AddAnimation(const std::string& name,const m2::model::ModelD
     // Validate with a candidate so failed validation or GPU allocation leaves
     // both the resident collection and current playback unchanged.
     auto next=a.animations;if(!next.Add(name,data,error))return false;
-    auto buffers=a.poseBuffers;
-    auto entry=buffers.emplace(name,0);
+    const auto [entry,inserted]=a.poseBuffers.emplace(name,0);
+    if(!inserted){error="El clip ya tiene un buffer de poses.";return false;}
     State state;GLuint poses=0;glGenBuffers(1,&poses);glBindBuffer(GL_ARRAY_BUFFER,poses);
     glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
     if(!poses || glGetError()!=GL_NO_ERROR){
-        if(poses)glDeleteBuffers(1,&poses);error="No se pudo cargar la animación en el presupuesto gráfico.";return false;
+        if(poses)glDeleteBuffers(1,&poses);
+        a.poseBuffers.erase(entry);
+        error="No se pudo cargar la animación en el presupuesto gráfico.";
+        return false;
     }
-    entry.first->second=poses;a.poseBuffers=std::move(buffers);
+    entry->second=poses;
     a.animations=std::move(next);a.UpdateStats();return true;
 }
 bool CharacterView::ConfigureBowSkeleton(const m2::model::SkinMesh& mesh,

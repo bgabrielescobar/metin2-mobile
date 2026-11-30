@@ -1,6 +1,7 @@
 #pragma once
 #include <m2/model/ModelData.h>
 #include <map>
+#include <memory>
 
 namespace m2::model {
 struct AnimationClip {
@@ -36,8 +37,14 @@ public:
     std::size_t PoseBytes()const{return poseBytes_;}
     std::uint32_t Changes()const{return changes_;}
 private:
+    struct Geometry {
+        std::uint32_t vertexCount;
+        std::vector<TexCoord> texCoords;
+        std::vector<std::uint32_t> indices;
+        std::vector<MaterialRange> materials;
+    };
     std::size_t budget_,poseBytes_=0;
-    ModelData geometry_;
+    std::shared_ptr<const Geometry> geometry_;
     std::map<std::string,AnimationClip> clips_;
     std::string current_,previous_;
     FrameSample previousFrame_;
