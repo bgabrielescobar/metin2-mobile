@@ -41,11 +41,12 @@ public:
     class PreparedPose {
         friend class CharacterView;
         const CharacterView* owner_=nullptr;
+        std::string clip_;
         m2::model::FrameSample sample_{};
         Transition transition_{};
-        std::array<m2::model::Matrix4,2> hands_{};
-        bool skeletal_=false;
+        const std::array<m2::model::Matrix4,2>* skeletalHands_=nullptr;
     public:
+        const std::string& Clip()const{return clip_;}
         const m2::model::FrameSample& Sample()const{return sample_;}
         bool SampleTransition(m2::model::FrameSample&,float& weight)const;
         bool SampleHand(unsigned hand,m2::model::Matrix4&)const;
@@ -88,6 +89,8 @@ public:
     const std::string& CurrentAnimation()const;
     bool SamplePose(double seconds,m2::model::FrameSample&)const;
     std::optional<PreparedPose> PreparePose(double seconds);
+    std::optional<PreparedPose> PrepareAnimation(const std::string& clip,double seconds,bool loop,
+                                                 const m2::model::ActorPoseBlend* previous)const;
     const std::string& PreviousAnimation()const;
     bool SampleTransition(double seconds,m2::model::FrameSample&,float& weight)const;
     bool DrawAttached(const std::array<float,16>& camera,const std::array<float,3>& position,float heading,
@@ -99,7 +102,7 @@ public:
     void Draw(const std::array<float,16>& worldToClip,const std::array<float,3>& position,
               float headingDegrees,double seconds,int width,int height,
               const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr);
-    void DrawPrepared(const PreparedPose&,const std::array<float,16>& worldToClip,const std::array<float,3>& position,
+    bool DrawPrepared(const PreparedPose&,const std::array<float,16>& worldToClip,const std::array<float,3>& position,
                       float heading,int width,int height,const std::array<float,3>& tint,
                       const std::array<float,16>* local,const DrawPass* pass);
     // Shared actor meshes use a caller-owned clip clock. This neither selects
@@ -112,7 +115,6 @@ public:
     bool HasAnimation(const std::string& name)const;
     bool DrawShadow(const DynamicShadowPass&,const std::array<float,3>&,float heading,const PreparedPose&,
                     const std::array<float,16>* local=nullptr);
-    bool DrawShadowAnimation(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
     bool DrawShadowAttached(const DynamicShadowPass&,const std::array<float,3>&,float heading,const std::array<float,16>&);
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);

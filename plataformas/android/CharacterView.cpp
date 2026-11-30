@@ -571,9 +571,18 @@ std::optional<CharacterView::PreparedPose> CharacterView::PreparePose(double sec
     if(!SamplePose(seconds,pose.sample_))return std::nullopt;
     auto& a=*impl_;
     pose.owner_=this;
-    pose.skeletal_=a.PrepareLocalFrame(seconds,pose.sample_);
-    if(pose.skeletal_)pose.hands_=a.localFrame.hands;
+    pose.clip_=a.animations.Current();
+    if(a.PrepareLocalFrame(seconds,pose.sample_))pose.skeletalHands_=&a.localFrame.hands;
     else pose.transition_=a.GetTransition(seconds);
+    return pose;
+}
+std::optional<CharacterView::PreparedPose> CharacterView::PrepareAnimation(
+    const std::string& clip,double seconds,bool loop,const m2::model::ActorPoseBlend* previous)const{
+    PreparedPose pose;
+    if(!Ready()||!impl_->SampleExternalClip(clip,seconds,loop,pose.sample_))return std::nullopt;
+    pose.owner_=this;
+    pose.clip_=clip;
+    pose.transition_=impl_->GetTransition(previous);
     return pose;
 }
 bool CharacterView::PreparedPose::SampleTransition(m2::model::FrameSample& frame,float& weight)const{
@@ -583,17 +592,16 @@ bool CharacterView::PreparedPose::SampleTransition(m2::model::FrameSample& frame
     return true;
 }
 bool CharacterView::PreparedPose::SampleHand(unsigned hand,m2::model::Matrix4& matrix)const{
-    if(!skeletal_||hand>=hands_.size())return false;
-    matrix=hands_[hand];
+    if(!skeletalHands_||hand>=skeletalHands_->size())return false;
+    matrix=(*skeletalHands_)[hand];
     return true;
 }
-void CharacterView::DrawPrepared(const PreparedPose& pose,const std::array<float,16>& worldToClip,
+bool CharacterView::DrawPrepared(const PreparedPose& pose,const std::array<float,16>& worldToClip,
                                  const std::array<float,3>& position,float heading,int width,int height,
                                  const std::array<float,3>& tint,const std::array<float,16>* local,const DrawPass* pass){
-    if(pose.owner_!=this||!Ready())return;
-    auto& a=*impl_;
-    a.DrawSample(a.animations.Current(),worldToClip,position,heading,pose.sample_,width,height,
-                 local,tint,pose.transition_,pose.skeletal_,pass);
+    return pose.owner_==this&&Ready()&&
+           impl_->DrawSample(pose.clip_,worldToClip,position,heading,pose.sample_,width,height,
+                             local,tint,pose.transition_,pose.skeletalHands_!=nullptr,pass);
 }
 bool CharacterView::HasAnimation(const std::string& name)const{
     const auto found=impl_->poseBuffers.find(name);
@@ -603,9 +611,8 @@ bool CharacterView::DrawAnimation(const std::string& name,const std::array<float
                                   const std::array<float,3>& position,float headingDegrees,
                                   double seconds,int width,int height,bool loop,const std::array<float,3>& tint,
                                   const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous,const DrawPass* pass){
-    m2::model::FrameSample sample;
-    if(!Ready()||!impl_->SampleExternalClip(name,seconds,loop,sample))return false;
-    return impl_->DrawSample(name,worldToClip,position,headingDegrees,sample,width,height,local,tint,impl_->GetTransition(previous),false,pass);
+    const auto pose=PrepareAnimation(name,seconds,loop,previous);
+    return pose&&DrawPrepared(*pose,worldToClip,position,headingDegrees,width,height,tint,local,pass);
 }
 bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                                     const std::array<float,3>& position,float headingDegrees,
@@ -670,13 +677,7 @@ bool CharacterView::Impl::ShadowSample(const std::string& name,const DynamicShad
 bool CharacterView::DrawShadow(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const PreparedPose& pose,
                                const std::array<float,16>* local){
     return pose.owner_==this&&Ready()&&
-           impl_->ShadowSample(CurrentAnimation(),pass,position,heading,pose.sample_,local,pose.transition_,pose.skeletal_);
-}
-bool CharacterView::DrawShadowAnimation(const std::string& name,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,
-                                        const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
-    m2::model::FrameSample sample;
-    return Ready()&&impl_->SampleExternalClip(name,seconds,loop,sample)&&
-           impl_->ShadowSample(name,pass,position,heading,sample,local,impl_->GetTransition(previous));
+           impl_->ShadowSample(pose.clip_,pass,position,heading,pose.sample_,local,pose.transition_,pose.skeletalHands_!=nullptr);
 }
 bool CharacterView::DrawShadowAttached(const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,const std::array<float,16>& attachment){
     if(!Ready()||!std::all_of(attachment.begin(),attachment.end(),[](float f){return std::isfinite(f);}))return false;return impl_->ShadowSample("idle",pass,position,heading,{0,0,0},&attachment,{});

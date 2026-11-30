@@ -276,6 +276,7 @@ struct GameResources::Impl {
         ActorFrameMotion motion;
         LocalRenderPose body;
         ActorWeaponPose weapon;
+        std::optional<CharacterView::PreparedPose> animation;
     };
     struct FrameActor {
         struct Placement {
@@ -1451,15 +1452,16 @@ struct GameResources::Impl {
             const auto& visual=candidate.visual;
             const auto& key=visual.key;
             if(!visual.view->HasModel(key)){++actorsCulled;++actorBudgetCulls;continue;}
-            const auto& [motion,body,weapon]=ResolveActorFrame(*candidate.item,visual);
+            const auto& [motion,body,weapon,animation]=ResolveActorFrame(*candidate.item,visual);
+            if(!animation)continue;
             const auto& clip=motion.clip;
             const double elapsed=motion.elapsed;
             const float x=candidate.item->placement->x,y=candidate.item->placement->y;
             const auto tint=ActorTint(x,y);
             {
                 CharacterView::DrawPass pass(width,height);
-                if(!visual.view->Draw(key,clip,terrainView.WorldToClip(),body.position,body.heading,elapsed,width,height,motion.loop,tint,
-                                      body.tilt?&*body.tilt:nullptr,&motion.previous,&pass))continue;
+                if(!visual.view->DrawPrepared(key,*animation,terrainView.WorldToClip(),body.position,body.heading,
+                                              width,height,tint,body.tilt?&*body.tilt:nullptr,&pass))continue;
                 CountActorTint(tint);
                 for(std::size_t hand=0;hand<weapon.count;++hand)
                     remoteGearView.DrawAttached(weapon.key,terrainView.WorldToClip(),body.position,body.heading,

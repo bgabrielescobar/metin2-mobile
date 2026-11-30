@@ -61,17 +61,22 @@ public:
                           const std::set<std::string>& keep,bool* retryable);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
+    std::optional<CharacterView::PreparedPose> PrepareAnimation(const std::string& key,const std::string& clip,
+        double seconds,bool loop,const m2::model::ActorPoseBlend* previous)const;
     bool Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
-              const std::array<float,3>& position,float headingDegrees,double clipSeconds,int width,int height,bool loop=true,
-              const std::array<float,3>& tint={1,1,1},const std::array<float,16>* local=nullptr,
-              const m2::model::ActorPoseBlend* previous=nullptr,const CharacterView::DrawPass* pass=nullptr);
+              const std::array<float,3>& position,float headingDegrees,double clipSeconds,int width,int height,bool loop,
+              const std::array<float,3>& tint);
+    bool DrawPrepared(const std::string& key,const CharacterView::PreparedPose&,const std::array<float,16>& worldToClip,
+                      const std::array<float,3>& position,float heading,int width,int height,const std::array<float,3>& tint,
+                      const std::array<float,16>* local,const CharacterView::DrawPass* pass);
     bool DrawAttached(const std::string& key,const std::array<float,16>& camera,const std::array<float,3>& position,
                       float heading,const std::array<float,16>& local,int width,int height,const std::array<float,3>& tint,
                       const CharacterView::DrawPass* pass=nullptr);
     bool DrawShadowAttached(const std::string& key,const DynamicShadowPass&,const std::array<float,3>& position,
                             float heading,const std::array<float,16>& local);
     const ActorViewStats& Stats()const;
-    bool DrawShadow(const std::string& key,const std::string& clip,const DynamicShadowPass&,const std::array<float,3>&,float heading,double seconds,bool loop=true,const std::array<float,16>* local=nullptr,const m2::model::ActorPoseBlend* previous=nullptr);
+    bool DrawShadow(const std::string& key,const CharacterView::PreparedPose&,const DynamicShadowPass&,
+                    const std::array<float,3>& position,float heading,const std::array<float,16>* local);
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
     void Destroy();

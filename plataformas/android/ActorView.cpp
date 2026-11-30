@@ -208,16 +208,28 @@ bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protec
     }
     return true;
 }
+std::optional<CharacterView::PreparedPose> ActorView::PrepareAnimation(const std::string& key,const std::string& clip,
+    double seconds,bool loop,const m2::model::ActorPoseBlend* previous)const{
+    const auto found=impl_->models.find(key);
+    if(found==impl_->models.end())return std::nullopt;
+    return found->second.view->PrepareAnimation(clip,seconds,loop,previous);
+}
 bool ActorView::Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
                      const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,
-                     const std::array<float,3>& tint,const std::array<float,16>* local,
-                     const m2::model::ActorPoseBlend* previous,const CharacterView::DrawPass* pass){
+                     const std::array<float,3>& tint){
+    const auto pose=PrepareAnimation(key,clip,seconds,loop,nullptr);
+    return pose&&DrawPrepared(key,*pose,worldToClip,position,headingDegrees,width,height,tint,nullptr,nullptr);
+}
+bool ActorView::DrawPrepared(const std::string& key,const CharacterView::PreparedPose& pose,
+                             const std::array<float,16>& worldToClip,const std::array<float,3>& position,
+                             float heading,int width,int height,const std::array<float,3>& tint,
+                             const std::array<float,16>* local,const CharacterView::DrawPass* pass){
     auto& a=*impl_;const auto found=a.models.find(key);if(found==a.models.end())return false;
     auto& model=found->second;
     model.view->SetFog(a.fog);
-    if(!model.view->DrawAnimation(clip,worldToClip,position,headingDegrees,seconds,width,height,loop,tint,local,previous,pass))return false;
+    if(!model.view->DrawPrepared(pose,worldToClip,position,heading,width,height,tint,local,pass))return false;
     a.RecordDraw(model);
-    const auto& draw=model.view->Stats();auto& counter=a.stats.clips.at(key).at(clip);
+    const auto& draw=model.view->Stats();auto& counter=a.stats.clips.at(key).at(pose.Clip());
     if(!counter.draws||counter.sampledFrame!=draw.sampledFrame)++counter.frameChanges;
     ++counter.draws;counter.sampledFrame=draw.sampledFrame;counter.interpolation=draw.interpolation;++a.stats.draws;++a.stats.lightingDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;return true;
 }
@@ -242,10 +254,11 @@ bool ActorView::DrawShadowAttached(const std::string& key,const DynamicShadowPas
     return true;
 }
 const ActorViewStats& ActorView::Stats()const{return impl_->stats;}
-bool ActorView::DrawShadow(const std::string& key,const std::string& clip,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
+bool ActorView::DrawShadow(const std::string& key,const CharacterView::PreparedPose& pose,const DynamicShadowPass& pass,
+                           const std::array<float,3>& position,float heading,const std::array<float,16>* local){
     auto& a=*impl_;
     const auto found=a.models.find(key);
-    if(found==a.models.end()||!found->second.view->DrawShadowAnimation(clip,pass,position,heading,seconds,loop,local,previous))return false;
+    if(found==a.models.end()||!found->second.view->DrawShadow(pass,position,heading,pose,local))return false;
     a.RecordDraw(found->second);
     ++a.stats.shadowDraws;
     return true;

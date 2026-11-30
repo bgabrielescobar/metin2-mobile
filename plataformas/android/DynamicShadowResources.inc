@@ -63,7 +63,8 @@
             auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,placement.pose,
                 {{placement.x,-placement.y,*item.ground},placement.pose.rotation},motion));
             auto weapon=SampleRemoteWeaponPose(actor,motion,body);
-            frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon)});
+            auto animation=visual.view->PrepareAnimation(visual.key,motion.clip,motion.elapsed,motion.loop,&motion.previous);
+            frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon),std::move(animation)});
             item.renderIndex=frameActorRenders.size()-1;
         }
         return frameActorRenders[*item.renderIndex];
@@ -86,9 +87,11 @@
         for(const auto& caster:casters){
             if(rendered>=96){dynamicShadow.BudgetCull();continue;}
             const auto& actor=*caster.item->actor;
-            const auto& [motion,body,weapon]=ResolveActorFrame(*caster.item,caster.visual);
-            if(caster.visual.view->DrawShadow(caster.visual.key,motion.clip,dynamicShadow.Pass(),body.position,body.heading,
-                                               motion.elapsed,motion.loop,body.tilt?&*body.tilt:nullptr,&motion.previous)){
+            const auto& render=ResolveActorFrame(*caster.item,caster.visual);
+            const auto& body=render.body;
+            const auto& weapon=render.weapon;
+            if(render.animation&&caster.visual.view->DrawShadow(caster.visual.key,*render.animation,dynamicShadow.Pass(),
+                                                                 body.position,body.heading,body.tilt?&*body.tilt:nullptr)){
                 dynamicShadow.Count(m2::net::IsCombatTargetType(actor.type)?2:3);++rendered;
                 for(std::size_t hand=0;hand<weapon.count;++hand)
                     remoteGearView.DrawShadowAttached(weapon.key,dynamicShadow.Pass(),body.position,body.heading,weapon.hands[hand]);
