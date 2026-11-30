@@ -75,13 +75,18 @@
             if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){error="Textura de arma incompatible";return false;}
             return AssetBytes("weapons/"+name,data,error,16*1024*1024);};
     }
-    bool SampleWeaponAttachment(unsigned hand,const m2::model::FrameSample& frame,m2::model::Matrix4& local)const {
-        if(characterView.SampleSkeletalAttachment(modelSeconds,frame,hand,local))return true;
+    bool SampleWeaponAttachment(unsigned hand,const m2::model::FrameSample& frame,m2::model::Matrix4& local,
+                                const CharacterView::PreparedPose* prepared=nullptr)const {
+        const bool skeletal=prepared?prepared->SampleHand(hand,local):
+            characterView.SampleSkeletalAttachment(modelSeconds,frame,hand,local);
+        if(skeletal)return true;
         const auto clip=weaponTracks.find(characterView.CurrentAnimation());
         if(clip==weaponTracks.end()||!m2::model::SampleAttachment(clip->second,frame,hand,local))return false;
         m2::model::FrameSample previous;
         float weight=0;
-        if(characterView.SampleTransition(modelSeconds,previous,weight)){
+        const bool blending=prepared?prepared->SampleTransition(previous,weight):
+            characterView.SampleTransition(modelSeconds,previous,weight);
+        if(blending){
             const auto prior=weaponTracks.find(characterView.PreviousAnimation());
             m2::model::Matrix4 start;
             if(prior!=weaponTracks.end()&&m2::model::SampleAttachment(prior->second,previous,hand,start)){
@@ -90,15 +95,14 @@
         }
         return true;
     }
-    LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose)const{
+    LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose,const CharacterView::PreparedPose& animation)const{
         LocalWeaponFrame frame;
         if(!weaponView.Ready()||weaponTracks.size()<3||!weaponHands)return frame;
-        m2::model::FrameSample sample;
-        if(!characterView.SamplePose(modelSeconds,sample))return frame;
+        const auto& sample=animation.Sample();
         frame.sampledFrame=sample.first;
         for(unsigned hand=0;hand<2;++hand)if(weaponHands&(1u<<hand)){
             m2::model::Matrix4 local;
-            if(!SampleWeaponAttachment(hand,sample,local))continue;
+            if(!SampleWeaponAttachment(hand,sample,local,&animation))continue;
             frame.attachments[frame.count++]=pose.tilt?m2::model::ComposeAttachment(*pose.tilt,local):local;
         }
         return frame;

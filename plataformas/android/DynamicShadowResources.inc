@@ -95,11 +95,12 @@
             }
         }
     }
-    void DrawDynamicShadows(const LocalRenderPose& pose,const LocalWeaponFrame& weapon){
+    void DrawDynamicShadows(const LocalRenderPose& pose,const std::optional<CharacterView::PreparedPose>& animation,
+                            const LocalWeaponFrame& weapon){
         const auto& pass=dynamicShadow.Pass();
         GLuint texture=0;
         if(dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80})){
-            if(characterView.DrawShadow(pass,pose.position,pose.heading,modelSeconds,pose.tilt?&*pose.tilt:nullptr))
+            if(animation&&characterView.DrawShadow(pass,pose.position,pose.heading,*animation,pose.tilt?&*pose.tilt:nullptr))
                 dynamicShadow.Count(0,characterView.Stats().shadowFrame);
             for(std::size_t i=0;i<weapon.count;++i){
                 if(weaponView.DrawShadowAttached(pass,pose.position,pose.heading,weapon.attachments[i]))

@@ -2336,10 +2336,12 @@ struct GameResources::Impl {
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
-        const auto localWeapon=SampleLocalWeaponFrame(renderPose);
+        const auto localAnimation=characterView.PreparePose(modelSeconds);
+        const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         terrainView.PrepareCamera(width,height);
         BeginActorFrame();
-        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose,localWeapon);
+        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();
+        DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){
             terrainView.Draw(width,height);
             objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment);
@@ -2352,10 +2354,10 @@ struct GameResources::Impl {
             const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
             characterView.SetFog(fogEnvironment);
             actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y);
-            {
+            if(localAnimation){
                 CharacterView::DrawPass pass(width,height);
-                characterView.Draw(terrainView.WorldToClip(),renderPose.position,renderPose.heading,modelSeconds,
-                                   width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr,&pass);
+                characterView.DrawPrepared(*localAnimation,terrainView.WorldToClip(),renderPose.position,renderPose.heading,
+                                           width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr,&pass);
                 if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
                 DrawWeapon(renderPose,localWeapon,pass);
             }
