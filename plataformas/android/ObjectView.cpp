@@ -23,17 +23,18 @@ struct State {
 };
 GLuint Shader(GLenum kind,const std::string& source){auto id=glCreateShader(kind);const auto* text=source.c_str();glShaderSource(id,1,&text,nullptr);glCompileShader(id);GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(id);return 0;}return id;}
 void Need(bool b,const char* message){if(!b)throw std::runtime_error(message);}
-std::size_t MipBytes(unsigned w,unsigned h){std::size_t total=0;for(;;){total+=std::size_t(w)*h*4;if(w==1&&h==1)return total;w=std::max(1u,w/2);h=std::max(1u,h/2);}}
+
 }
 struct ObjectView::Impl {
     struct Material {unsigned first=0,count=0;GLuint texture=0;bool blend=false;};
-    struct Mesh {GLuint vao=0,vertices=0,indices=0;std::array<float,3> minimum{},maximum{};std::vector<Material> materials;};
-    struct Placement {m2::world::WorldObject object;Matrix matrix;std::array<float,3> minimum{},maximum{};GLuint query=0;};
+    struct Mesh {GLuint vao=0,vertices=0,indices=0;std::vector<Material> materials;};
     GLuint program=0,instances=0,dynamicTexture=0,queryVao=0,queryVertices=0,queryIndices=0;GLint camera=-1,diffuse=-1,alpha=-1,dynamicSampler=-1,dynamicTransform=-1,dynamicEnabled=-1;
     Matrix dynamicMatrix{};m2foggl::Uniforms fog;m2lightgl::Uniforms lighting;
     m2::world::TerrainShadowLight light;bool lightingReady=false;int queryWidth=0,queryHeight=0;
     std::map<std::uint32_t,Mesh> meshes;std::map<std::string,GLuint> textures;std::vector<Placement> objects;ObjectViewStats stats;
     m2::world::ObjectOcclusion occlusion;
+    m2mapgl::TextureCursor textureUpload;
+    m2mapgl::MeshCursor meshUpload;
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
     bool OwnsContext()const{
@@ -49,7 +50,6 @@ bool ObjectView::PrepareMesh(std::uint32_t property,m2::model::ModelData&& data,
     PreparedMesh& output,std::string& error,const std::atomic_bool* cancelled){
     error.clear();
     try{
-        const auto before=gpuBytes;
         Need(property&&blend.size()==data.materials.size()&&data.frameCount==2&&data.vertexCount>=3&&
              data.poses.size()==std::size_t(data.vertexCount)*2&&data.texCoords.size()==data.vertexCount,
              "Modelo estático incompatible");
@@ -69,11 +69,10 @@ bool ObjectView::PrepareMesh(std::uint32_t property,m2::model::ModelData&& data,
             else if(!read||!read(material.texture,bytes,error)||
                     !m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,16u*1024u*1024u,cancelled))return false;
             Need(image.width>0&&image.height>0&&image.width<=2048&&image.height<=2048,"Textura de edificio incompatible");
-            charge(MipBytes(image.width,image.height));
+            charge(m2mapgl::MipBytes(image.width,image.height));
             images.emplace(material.texture,std::move(image));
         }
         PreparedMesh mesh;
-        mesh.uploadBytes=gpuBytes-before;
         mesh.property=property;
         mesh.minimum={data.minX,data.minY,data.minZ};
         mesh.maximum={data.maxX,data.maxY,data.maxZ};
@@ -136,49 +135,103 @@ result=vec4(ApplyFog(base),transparent!=0?texel.a:1.0);}
     glGenBuffers(1,&a.queryIndices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,a.queryIndices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,sizeof(cubeIndices),cubeIndices,GL_STATIC_DRAW);
     a.stats.geometryBytes+=sizeof(cube)+sizeof(cubeIndices);if(glGetError()!=GL_NO_ERROR){Destroy();error="No se pudo preparar la oclusión de edificios";return false;}return true;
 }
-bool ObjectView::AddPreparedMesh(const PreparedMesh& data,CharacterView::DecodedTextures& images,std::string& error){
-    auto& a=*impl_;error.clear();if(!a.OwnsContext()||!a.program||!data.property||a.meshes.count(data.property)||a.meshes.size()>=512||data.blend.size()!=data.materials.size()||data.vertices.size()<3){error="Modelo estático incompatible";return false;}
-    m2fxgl::State state;try{
-        const auto geometry=data.GeometryBytes();
-        Need(a.stats.geometryBytes+a.stats.textureBytes+geometry<=GpuBudget,"Los edificios exceden el presupuesto GPU");
-        Impl::Mesh mesh;mesh.minimum=data.minimum;mesh.maximum=data.maximum;
-        // Insert immediately so a failed upload is fully owned by Destroy.
-        auto& out=a.meshes.emplace(data.property,std::move(mesh)).first->second;
-        for(unsigned index=0;index<data.materials.size();++index){
-            const auto& material=data.materials[index];Need(material.firstIndex<=data.indices.size()&&material.indexCount<=data.indices.size()-material.firstIndex,"Material de edificio fuera de límites");
-            auto found=a.textures.find(material.texture);GLuint texture=0;
-            if(found!=a.textures.end())texture=found->second;
-            else{
-                const auto decoded=images.find(material.texture);
-                Need(decoded!=images.end(),"Falta textura preparada de edificio");
-                const auto& image=decoded->second;
-                const auto size=MipBytes(image.width,image.height);Need(image.width<=2048&&image.height<=2048&&a.stats.geometryBytes+a.stats.textureBytes+geometry+size<=GpuBudget,"Texturas de edificios fuera de presupuesto");
-                auto& resident=a.textures.try_emplace(material.texture,0).first->second;
-                glGenTextures(1,&resident);
-                Need(resident!=0,"No se pudo reservar una textura de edificio");
-                texture=resident;
-                glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());glGenerateMipmap(GL_TEXTURE_2D);
-                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
-                a.stats.textureBytes+=size;++a.stats.textures;
-                images.erase(decoded);
-            }
-            out.materials.push_back({material.firstIndex,material.indexCount,texture,data.blend[index]});
-        }
-        glGenVertexArrays(1,&out.vao);glBindVertexArray(out.vao);glGenBuffers(1,&out.vertices);glBindBuffer(GL_ARRAY_BUFFER,out.vertices);glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(Vertex),data.vertices.data(),GL_STATIC_DRAW);
-        for(unsigned i=0;i<3;++i)glEnableVertexAttribArray(i);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,nx)));glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
-        glBindBuffer(GL_ARRAY_BUFFER,a.instances);for(unsigned i=0;i<4;++i){glEnableVertexAttribArray(3+i);glVertexAttribPointer(3+i,4,GL_FLOAT,GL_FALSE,sizeof(Matrix),reinterpret_cast<void*>(i*4*sizeof(float)));glVertexAttribDivisor(3+i,1);}
-        glGenBuffers(1,&out.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,out.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*4,data.indices.data(),GL_STATIC_DRAW);
-        Need(glGetError()==GL_NO_ERROR,"Falló la carga de edificios en GPU");a.stats.geometryBytes+=geometry;++a.stats.models;return true;
-    }catch(const std::exception& e){error=e.what();Destroy();return false;}
+m2mapgl::Progress ObjectView::StepTextures(CharacterView::DecodedTextures& images,m2mapgl::TransferBudget& budget,std::string& error){
+    auto& a=*impl_;
+    if(!a.OwnsContext()||!a.program){
+        error="No hay contexto para las texturas del mapa";
+        return m2mapgl::Progress::Failed;
+    }
+    return a.textureUpload.Step(images,a.textures,a.stats,GpuBudget,budget,error);
 }
-bool ObjectView::SetObjects(const std::vector<m2::world::WorldObject>& objects,std::string& error){
-    auto& a=*impl_;error.clear();std::vector<Impl::Placement> next;
-    if(!a.program||objects.empty()||objects.size()>MaxInstances){error="Escena de objetos incompatible";return false;}
-    for(const auto& o:objects){auto found=a.meshes.find(o.property);if(found==a.meshes.end()){error="Objeto sin modelo original";return false;}
-        Impl::Placement p;p.object=o;if(!m2::world::WorldObjectBounds(o,found->second.minimum,found->second.maximum,p.minimum,p.maximum)){error="Límites de objeto inválidos";return false;}p.matrix=m2::world::WorldObjectMatrix(o);next.push_back(p);}
+m2mapgl::Progress ObjectView::StepMesh(const PreparedMesh& data,m2mapgl::TransferBudget& budget,std::string& error){
+    using m2mapgl::Progress;
+    auto& a=*impl_;
+    error.clear();
+    if(!a.OwnsContext()||!a.program||!data.property||
+       (a.meshUpload.property&&a.meshUpload.property!=data.property)){
+        error="Modelo estático incompatible";
+        return Progress::Failed;
+    }
+    m2fxgl::State state;
+    try{
+        const auto geometry=data.GeometryBytes();
+        if(!a.meshUpload.property){
+            Need(!a.meshes.count(data.property)&&a.meshes.size()<512&&
+                 data.blend.size()==data.materials.size()&&data.vertices.size()>=3,"Modelo estático incompatible");
+            Need(a.stats.geometryBytes+a.stats.textureBytes+geometry<=GpuBudget,"Los edificios exceden el presupuesto GPU");
+            auto& out=a.meshes[data.property];
+            for(unsigned i=0;i<data.materials.size();++i){
+                const auto& material=data.materials[i];
+                Need(material.firstIndex<=data.indices.size()&&material.indexCount<=data.indices.size()-material.firstIndex,
+                     "Material de edificio fuera de límites");
+                const auto texture=a.textures.find(material.texture);
+                Need(texture!=a.textures.end(),"Falta textura preparada de edificio");
+                out.materials.push_back({material.firstIndex,material.indexCount,texture->second,data.blend[i]});
+            }
+            glGenVertexArrays(1,&out.vao);glBindVertexArray(out.vao);glGenBuffers(1,&out.vertices);glBindBuffer(GL_ARRAY_BUFFER,out.vertices);glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(Vertex),nullptr,GL_STATIC_DRAW);
+            for(unsigned i=0;i<3;++i)glEnableVertexAttribArray(i);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,nx)));glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
+            glBindBuffer(GL_ARRAY_BUFFER,a.instances);for(unsigned i=0;i<4;++i){glEnableVertexAttribArray(3+i);glVertexAttribPointer(3+i,4,GL_FLOAT,GL_FALSE,sizeof(Matrix),reinterpret_cast<void*>(i*4*sizeof(float)));glVertexAttribDivisor(3+i,1);}
+            glGenBuffers(1,&out.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,out.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*4,nullptr,GL_STATIC_DRAW);
+            Need(out.vao&&out.vertices&&out.indices&&glGetError()==GL_NO_ERROR,"No se pudo reservar la geometría del edificio");
+            a.meshUpload.property=data.property;
+        }
+        const auto& out=a.meshes.at(data.property);
+        const auto vertexBytes=data.vertices.size()*sizeof(Vertex);
+        const auto indexBytes=data.indices.size()*sizeof(std::uint32_t);
+        m2mapgl::StepBuffer(out.vertices,data.vertices.data(),vertexBytes,a.meshUpload.vertexBytes,budget);
+        m2mapgl::StepBuffer(out.indices,data.indices.data(),indexBytes,a.meshUpload.indexBytes,budget);
+        Need(glGetError()==GL_NO_ERROR,"Falló la carga de edificios en GPU");
+        if(a.meshUpload.vertexBytes!=vertexBytes||a.meshUpload.indexBytes!=indexBytes)return Progress::Pending;
+        a.meshUpload={};
+        a.stats.geometryBytes+=geometry;
+        ++a.stats.models;
+        return Progress::Complete;
+    }catch(const std::exception& cause){
+        error=cause.what();
+        Destroy();
+        return Progress::Failed;
+    }
+}
+bool ObjectView::PreparePlacements(const std::vector<m2::world::WorldObject>& objects,const std::vector<PreparedMesh>& meshes,
+                               std::vector<Placement>& placements,std::string& error,const std::atomic_bool* cancelled){
+    if(objects.empty()||objects.size()>MaxInstances){
+        error="Escena de objetos incompatible";
+        return false;
+    }
+    std::map<std::uint32_t,const PreparedMesh*> models;
+    for(const auto& model:meshes)models.emplace(model.property,&model);
+    placements.reserve(objects.size());
+    for(const auto& object:objects){
+        if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+        const auto found=models.find(object.property);
+        if(found==models.end()){
+            error="Objeto sin modelo original";
+            return false;
+        }
+        const auto& model=*found->second;
+        Placement placement{};
+        placement.object=object;
+        if(!m2::world::WorldObjectBounds(object,model.minimum,model.maximum,placement.minimum,placement.maximum)){
+            error="Límites de objetos inválidos";
+            return false;
+        }
+        placement.matrix=m2::world::WorldObjectMatrix(object);
+        placements.push_back(placement);
+    }
+    return true;
+}
+bool ObjectView::PublishPlacements(std::vector<Placement>&& placements,std::string& error){
+    auto& a=*impl_;
+    if(!a.OwnsContext()||!a.program||placements.empty()||a.meshUpload.property){
+        error="Escena de objetos incompleta";
+        return false;
+    }
     for(auto& p:a.objects)if(p.query)glDeleteQueries(1,&p.query);
-    a.objects=std::move(next);a.occlusion.Reset(a.objects.size());a.queryWidth=a.queryHeight=0;a.stats.placements=objects.size();return true;
+    a.occlusion.Reset(placements.size());
+    a.queryWidth=a.queryHeight=0;
+    a.objects=std::move(placements);
+    a.stats.placements=a.objects.size();
+    return true;
 }
 void ObjectView::SetDynamicShadow(std::uint32_t texture,const std::array<float,16>& matrix){
     if(std::all_of(matrix.begin(),matrix.end(),[](float f){return std::isfinite(f);})){impl_->dynamicTexture=texture;impl_->dynamicMatrix=matrix;}
@@ -198,7 +251,7 @@ bool ObjectView::Draw(const Matrix& camera,const m2::world::TerrainScene::CellMa
         }
     }
     struct Candidate {std::size_t index;float depth;bool opaque;};std::vector<Candidate> candidates;
-    struct Transparent {const Impl::Placement* placement;float depth;};std::vector<Transparent> transparent;
+    struct Transparent {const Placement* placement;float depth;};std::vector<Transparent> transparent;
     std::vector<bool> eligible(a.objects.size(),false),occluder(a.objects.size(),false);
     for(std::size_t index=0;index<a.objects.size();++index){const auto& p=a.objects[index];
         if(!cells.count({p.object.cellX,p.object.cellY})){if(!transparentOnly)++a.stats.cellCulls;continue;}

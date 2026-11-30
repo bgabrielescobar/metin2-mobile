@@ -1,3 +1,7 @@
+# Hito 201 · Edificios y árboles por bloques de GPU
+
+Android **1.0.161** limita a 2 MiB por fotograma la transferencia de geometría y texturas de edificios y árboles. [Detalle del hito](HITO-201.md) · [Resumen de los hitos 151–200](RESUMEN-HITOS-151-200.md).
+
 # Hito 200 · Recuperación gráfica del mapa por etapas
 
 Android **1.0.160** reconstruye el mapa por etapas al recrear el contexto gráfico de una sesión activa. [Alcance y estado del hito](HITO-200.md).

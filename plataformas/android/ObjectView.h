@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterView.h"
+#include "MapGpuUpload.h"
 #include <m2/world/WorldObjects.h>
 #include <m2/world/TerrainScene.h>
 #include <m2/world/FogEnvironment.h>
@@ -19,8 +20,6 @@ public:
         std::vector<std::uint32_t> indices;
         std::vector<m2::model::MaterialRange> materials;
         std::vector<bool> blend;
-        // Includes textures first referenced by this mesh in catalogue order.
-        std::size_t uploadBytes=0;
         std::size_t GeometryBytes()const;
     };
     ObjectView();~ObjectView();
@@ -28,8 +27,17 @@ public:
                             const CharacterView::TextureReader&,CharacterView::DecodedTextures&,std::size_t& gpuBytes,
                             PreparedMesh&,std::string&,const std::atomic_bool* cancelled);
     bool Begin(std::string&);
-    bool AddPreparedMesh(const PreparedMesh&,CharacterView::DecodedTextures&,std::string&);
-    bool SetObjects(const std::vector<m2::world::WorldObject>&,std::string&);
+    m2mapgl::Progress StepTextures(CharacterView::DecodedTextures&,m2mapgl::TransferBudget&,std::string&);
+    m2mapgl::Progress StepMesh(const PreparedMesh&,m2mapgl::TransferBudget&,std::string&);
+    struct Placement {
+        m2::world::WorldObject object;
+        m2::world::ObjectMatrix matrix;
+        std::array<float,3> minimum{},maximum{};
+        unsigned query=0;
+    };
+    static bool PreparePlacements(const std::vector<m2::world::WorldObject>&,const std::vector<PreparedMesh>&,
+                                  std::vector<Placement>&,std::string&,const std::atomic_bool*);
+    bool PublishPlacements(std::vector<Placement>&&,std::string&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
     void SetDynamicShadow(std::uint32_t texture,const std::array<float,16>& matrix);
     bool Draw(const std::array<float,16>&,const m2::world::TerrainScene::CellMap&,int width,int height,const m2::world::FogEnvironment&,bool transparentOnly=false);

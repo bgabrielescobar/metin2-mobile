@@ -645,6 +645,7 @@ struct GameResources::Impl {
                 terrainView.Stats().materialLayers+terrainView.StagedMaterialLayers():0)
             <<",\"terrain_entry_actor_models_uploaded\":"<<(terrainEntryUpload?actorView.Stats().models:0)
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
+            <<",\"terrain_map_mesh_peak_transfer_bytes\":"<<terrainMapMeshPeakBytes
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
@@ -890,7 +891,7 @@ struct GameResources::Impl {
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
-        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=0;
+        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
@@ -1949,7 +1950,7 @@ struct GameResources::Impl {
     struct PreparedBuildings {
         std::vector<ObjectView::PreparedMesh> meshes;
         CharacterView::DecodedTextures images;
-        std::vector<m2::world::WorldObject> objects;
+        std::vector<ObjectView::Placement> placements;
         m2::world::WorldCollision collision;
         std::string manifestSha,collisionSha;
         std::size_t uploaded=0;
@@ -2017,9 +2018,11 @@ struct GameResources::Impl {
             if(!ReadAssetBytes(manager,"world-collision/models/"+key+".mdatr",bytes,failure,8*1024*1024,cancelled)||
                !m2::world::DecodeAttribute(bytes.data(),bytes.size(),attributes[id.GetUint()],failure))return false;
         }
+        std::vector<m2::world::WorldObject> objects;
         return ReadAssetBytes(manager,"world-objects/"+map+".m2objects",bytes,failure,12+8192*32,cancelled)&&
-            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
-            result.collision.Build(result.objects,attributes,failure,cancelled);
+            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),objects,failure)&&
+            ObjectView::PreparePlacements(objects,result.meshes,result.placements,failure,cancelled)&&
+            result.collision.Build(objects,attributes,failure,cancelled);
     }
     MapInstallProgress StepBuildings(PreparedBuildings& prepared){
         if(!prepared.started){
@@ -2032,7 +2035,7 @@ struct GameResources::Impl {
             return MapInstallProgress::Pending;
         }
         if(prepared.uploaded==prepared.meshes.size()){
-            if(!objectView.SetObjects(prepared.objects,terrainError))return MapInstallProgress::Failed;
+            if(!objectView.PublishPlacements(std::move(prepared.placements),terrainError))return MapInstallProgress::Failed;
             worldCollision=std::move(prepared.collision);
             objectsSha=std::move(prepared.manifestSha);
             collisionSha=std::move(prepared.collisionSha);
@@ -2044,23 +2047,25 @@ struct GameResources::Impl {
     template<class View,class Prepared>
     MapInstallProgress UploadMapMeshes(View& view,Prepared& prepared){
         constexpr unsigned MaxMeshesPerFrame=4;
-        std::size_t bytes=0;
-        for(unsigned count=0;count<MaxMeshesPerFrame&&prepared.uploaded<prepared.meshes.size();++count){
-            auto& mesh=prepared.meshes[prepared.uploaded];
-            const auto next=mesh.uploadBytes;
-            // A complete mesh and its textures are one unit on this path.
-            if(count&&(bytes>=StreamedTransferBytesPerTurn||next>StreamedTransferBytesPerTurn-bytes))break;
-            if(!view.AddPreparedMesh(mesh,prepared.images,terrainError))return MapInstallProgress::Failed;
-            mesh={};
-            ++prepared.uploaded;
-            bytes+=next;
+        m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
+        auto progress=view.StepTextures(prepared.images,budget,terrainError);
+        if(progress==m2mapgl::Progress::Complete){
+            for(unsigned count=0;count<MaxMeshesPerFrame&&budget.bytes&&budget.operations&&
+                                 prepared.uploaded<prepared.meshes.size();++count){
+                auto& mesh=prepared.meshes[prepared.uploaded];
+                progress=view.StepMesh(mesh,budget,terrainError);
+                if(progress!=m2mapgl::Progress::Complete)break;
+                mesh={};
+                ++prepared.uploaded;
+            }
         }
-        return MapInstallProgress::Pending;
+        terrainMapMeshPeakBytes=std::max(terrainMapMeshPeakBytes,StreamedTransferBytesPerTurn-budget.bytes);
+        return progress==m2mapgl::Progress::Failed?MapInstallProgress::Failed:MapInstallProgress::Pending;
     }
     struct PreparedTrees {
         std::vector<TreeView::PreparedMesh> meshes;
         CharacterView::DecodedTextures images;
-        std::vector<m2::world::WorldObject> objects;
+        std::vector<TreeView::Placement> placements;
         m2::world::WorldCollision collision;
         std::string manifestSha;
         std::size_t uploaded=0;
@@ -2105,9 +2110,11 @@ struct GameResources::Impl {
                !ReadAssetBytes(manager,"world-trees/models/"+key+".mdatr",bytes,failure,1024*1024,cancelled)||
                !m2::world::DecodeAttribute(bytes.data(),bytes.size(),attributes[id.GetUint()],failure))return false;
         }
+        std::vector<m2::world::WorldObject> objects;
         return ReadAssetBytes(manager,"world-trees/"+map+".m2objects",bytes,failure,12+4096*32,cancelled)&&
-            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
-            result.collision.Build(result.objects,attributes,failure,cancelled);
+            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),objects,failure)&&
+            TreeView::PreparePlacements(objects,result.meshes,result.placements,failure,cancelled)&&
+            result.collision.Build(objects,attributes,failure,cancelled);
     }
     MapInstallProgress StepTrees(PreparedTrees& prepared){
         if(!prepared.started){
@@ -2116,7 +2123,7 @@ struct GameResources::Impl {
             return MapInstallProgress::Pending;
         }
         if(prepared.uploaded<prepared.meshes.size())return UploadMapMeshes(treeView,prepared);
-        if(!treeView.SetObjects(prepared.objects,terrainError))return MapInstallProgress::Failed;
+        if(!treeView.PublishPlacements(std::move(prepared.placements),terrainError))return MapInstallProgress::Failed;
         treeCollision=std::move(prepared.collision);
         treesSha=std::move(prepared.manifestSha);
         treesMap=terrainScene.Center().mapName;
@@ -2193,6 +2200,7 @@ struct GameResources::Impl {
     bool terrainRecoveryPending=false;
     std::optional<TerrainEntryJob> terrainEntryJob;
     std::optional<TerrainEntryUpload> terrainEntryUpload;
+    std::size_t terrainMapMeshPeakBytes=0;
     std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0,terrainEntryInstallPeakUs=0;
     const char* TerrainEntryStageName()const{
         if(!terrainEntryUpload)return terrainEntryJob?"preparing":"idle";
@@ -2488,7 +2496,7 @@ struct GameResources::Impl {
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
         try{
-            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=0;
+            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=0;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto* manager=activity?activity->assetManager:nullptr;
             TerrainEntryTarget target{world.vid,world.x,world.y,{}};

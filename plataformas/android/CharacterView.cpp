@@ -1,5 +1,6 @@
 #include "CharacterView.h"
 #include "DynamicShadowView.h"
+#include "EffectGlState.h"
 #include <m2/assets/TextureDecoder.h>
 #include <m2/model/AttachmentPose.h>
 #include <m2/model/BowLocomotion.h>
@@ -45,30 +46,6 @@ struct TextureUnitZeroBinding {
         glBindTexture(GL_TEXTURE_2D,texture);
         glBindSampler(0,sampler);
         glActiveTexture(active);
-    }
-};
-// CPU pointers must remain CPU pointers even when another pass uses a PBO.
-// Only texture uploads touch unpack state, so drawing poses avoids these queries.
-struct TextureUnpackState {
-    GLint buffer=0,alignment=0,rowLength=0,skipRows=0,skipPixels=0;
-    TextureUnpackState(){
-        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&buffer);
-        glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
-        glGetIntegerv(GL_UNPACK_ROW_LENGTH,&rowLength);
-        glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skipRows);
-        glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skipPixels);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
-        glPixelStorei(GL_UNPACK_SKIP_ROWS,0);
-        glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);
-    }
-    ~TextureUnpackState(){
-        glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,rowLength);
-        glPixelStorei(GL_UNPACK_SKIP_ROWS,skipRows);
-        glPixelStorei(GL_UNPACK_SKIP_PIXELS,skipPixels);
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,buffer);
     }
 };
 void SetCharacterTextureSampling(){
@@ -384,7 +361,7 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     std::size_t textureBytes=0;
     GLint textureLimit=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&textureLimit);
     TextureUnitZeroBinding textures;
-    TextureUnpackState unpack;
+    m2fxgl::TextureUnpackState unpack;
     for(const auto& material:data.materials){
         if(material.firstIndex>data.indices.size() || material.indexCount>data.indices.size()-material.firstIndex){error="Material del personaje fuera de límites.";a.Destroy();return false;}
         auto found=cache.find(material.texture);GLuint texture=0;
@@ -534,7 +511,7 @@ bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,un
         return false;
     }
     TextureUnitZeroBinding textures;
-    TextureUnpackState unpack;
+    m2fxgl::TextureUnpackState unpack;
     if(!continuing){
         GLint limit=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);

@@ -2,6 +2,29 @@
 #include <GLES3/gl3.h>
 namespace m2fxgl {
 inline void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisable(state);}
+// Detach any PBO while passing a CPU pointer to GL.
+struct TextureUnpackState {
+    GLint buffer=0,alignment=0,rowLength=0,skipRows=0,skipPixels=0;
+    TextureUnpackState(){
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING,&buffer);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH,&rowLength);
+        glGetIntegerv(GL_UNPACK_SKIP_ROWS,&skipRows);
+        glGetIntegerv(GL_UNPACK_SKIP_PIXELS,&skipPixels);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS,0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS,0);
+    }
+    ~TextureUnpackState(){
+        glPixelStorei(GL_UNPACK_ALIGNMENT,alignment);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH,rowLength);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS,skipRows);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS,skipPixels);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER,buffer);
+    }
+};
 // The surrounding d3dlite renderer caches state. Restore every state directly
 // touched here, including the entry VAO's EBO and the active texture unit.
 struct State {

@@ -1,5 +1,6 @@
 #pragma once
 #include "CharacterView.h"
+#include "MapGpuUpload.h"
 #include <m2/world/TreeGeometry.h>
 #include <m2/world/WorldObjects.h>
 #include <m2/world/TerrainScene.h>
@@ -24,7 +25,6 @@ public:
         m2::world::TreeGeometry data;
         std::vector<Vertex> vertices;
         std::vector<bool> leaves;
-        std::size_t uploadBytes=0;
         std::uint64_t weightedVertices=0;
         float probeScore=-1;
         m2::world::TreeVertex probe;
@@ -39,8 +39,17 @@ public:
     static bool PrepareMesh(std::uint32_t,m2::world::TreeGeometry&&,const CharacterView::TextureReader&,
                             CharacterView::DecodedTextures&,PreparationBudget&,PreparedMesh&,std::string&,
                             const std::atomic_bool* cancelled);
-    bool AddPreparedMesh(PreparedMesh&,CharacterView::DecodedTextures&,std::string&);
-    bool SetObjects(const std::vector<m2::world::WorldObject>&,std::string&);
+    m2mapgl::Progress StepTextures(CharacterView::DecodedTextures&,m2mapgl::TransferBudget&,std::string&);
+    m2mapgl::Progress StepMesh(PreparedMesh&,m2mapgl::TransferBudget&,std::string&);
+    struct Placement {
+        m2::world::WorldObject object;
+        std::array<float,3> minimum{},maximum{};
+        unsigned lod=0;
+        bool hasLod=false;
+    };
+    static bool PreparePlacements(const std::vector<m2::world::WorldObject>&,const std::vector<PreparedMesh>&,
+                                  std::vector<Placement>&,std::string&,const std::atomic_bool*);
+    bool PublishPlacements(std::vector<Placement>&&,std::string&);
     bool Draw(const std::array<float,16>&,const m2::world::TerrainScene::CellMap&,int,int,const m2::world::FogEnvironment&,const std::array<float,3>& eye,float time);
     bool Ready()const;void Destroy();const TreeViewStats& Stats()const;
 private:struct Impl;std::unique_ptr<Impl> impl_;

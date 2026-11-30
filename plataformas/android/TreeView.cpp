@@ -24,15 +24,16 @@ struct State {
     ~State(){glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,texture1);glBindSampler(1,sampler1);glActiveTexture(GL_TEXTURE0);}
 };
 GLuint Shader(GLenum kind,const std::string& source){auto id=glCreateShader(kind);const auto* text=source.c_str();glShaderSource(id,1,&text,nullptr);glCompileShader(id);GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(id);return 0;}return id;}
-std::size_t MipBytes(unsigned w,unsigned h){std::size_t bytes=0;for(;;){bytes+=std::size_t(w)*h*4;if(w==1&&h==1)return bytes;w=std::max(1u,w/2);h=std::max(1u,h/2);}}
+
 }
 struct TreeView::Impl {
     struct Part {m2::world::TreePart range;GLuint texture=0,shadow=0;bool leaves=false;};
-    struct Mesh {GLuint vao=0,vertices=0,indices=0;V minimum{},maximum{};std::vector<Part> parts;m2::world::TreeGeometry pose;};
-    struct Placement {m2::world::WorldObject object;V minimum{},maximum{};unsigned lod=0;bool hasLod=false;};
+    struct Mesh {GLuint vao=0,vertices=0,indices=0;std::vector<Part> parts;m2::world::TreeGeometry pose;};
     GLuint program=0,instances=0,white=0;GLint camera=-1,diffuse=-1,shadow=-1,useShadow=-1,alpha=-1,leaves=-1,wind=-1;
     m2foggl::Uniforms fog;std::map<std::uint32_t,Mesh> meshes;std::map<std::string,GLuint> textures;
     std::vector<Placement> objects;TreeViewStats stats;V previousDirection{};m2::world::TreeWind windState;float probeScore=-1;
+    m2mapgl::TextureCursor textureUpload;
+    m2mapgl::MeshCursor meshUpload;
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
     bool OwnsContext()const{
@@ -79,7 +80,6 @@ bool TreeView::PrepareMesh(std::uint32_t id,m2::world::TreeGeometry&& data,const
     error.clear();
     try{
         Need(id&&!data.vertices.empty()&&!data.parts.empty(),"Modelo de árbol incompatible");
-        const auto before=budget.gpuBytes;
         const auto charge=[&](std::size_t bytes){
             Need(budget.gpuBytes<=GpuBudget&&bytes<=GpuBudget-budget.gpuBytes,"Árboles fuera de presupuesto");
             budget.gpuBytes+=bytes;
@@ -95,7 +95,7 @@ bool TreeView::PrepareMesh(std::uint32_t id,m2::world::TreeGeometry&& data,const
             if(!read||!read(name,bytes,error)||
                !m2::assets::DecodeTexture(bytes.data(),bytes.size(),image,error,16u*1024u*1024u,cancelled))return false;
             Need(image.width>0&&image.height>0&&image.width<=2048&&image.height<=2048,"Textura de árbol incompatible");
-            charge(MipBytes(image.width,image.height));
+            charge(m2mapgl::MipBytes(image.width,image.height));
             images.emplace(name,std::move(image));
             return true;
         };
@@ -123,57 +123,68 @@ bool TreeView::PrepareMesh(std::uint32_t id,m2::world::TreeGeometry&& data,const
         }
         std::vector<m2::world::TreeVertex>{}.swap(data.vertices);
         mesh.data=std::move(data);
-        mesh.uploadBytes=budget.gpuBytes-before;
         output=std::move(mesh);
         return true;
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
-bool TreeView::AddPreparedMesh(PreparedMesh& prepared,CharacterView::DecodedTextures& images,std::string& error){
+m2mapgl::Progress TreeView::StepTextures(CharacterView::DecodedTextures& images,m2mapgl::TransferBudget& budget,std::string& error){
+    auto& a=*impl_;
+    if(!a.OwnsContext()||!a.program){
+        error="No hay contexto para las texturas del mapa";
+        return m2mapgl::Progress::Failed;
+    }
+    return a.textureUpload.Step(images,a.textures,a.stats,GpuBudget,budget,error);
+}
+m2mapgl::Progress TreeView::StepMesh(PreparedMesh& prepared,m2mapgl::TransferBudget& budget,std::string& error){
+    using m2mapgl::Progress;
     auto& a=*impl_;
     auto& data=prepared.data;
     error.clear();
-    if(!a.OwnsContext()||!a.program||!prepared.id||a.meshes.count(prepared.id)||prepared.vertices.empty()||
-       data.parts.empty()||prepared.leaves.size()!=data.parts.size()){
+    if(!a.OwnsContext()||!a.program||!prepared.id||
+       (a.meshUpload.property&&a.meshUpload.property!=prepared.id)){
         error="Modelo de árbol incompatible";
-        return false;
+        return Progress::Failed;
     }
-    State state;
+    m2fxgl::State state;
     try{
-        const auto geometry=prepared.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint32_t);
+        const auto vertexBytes=prepared.vertices.size()*sizeof(Vertex);
+        const auto indexBytes=data.indices.size()*sizeof(std::uint32_t);
         const auto leafBytes=data.leafTables.size()*sizeof(float);
-        Need(a.stats.geometryBytes+a.stats.textureBytes+prepared.uploadBytes<=GpuBudget&&
-             a.stats.leafTableBytes+leafBytes<=4*1024*1024,"Árboles fuera de presupuesto");
-        auto& mesh=a.meshes[prepared.id];
-        mesh.minimum=data.minimum;mesh.maximum=data.maximum;
+        if(!a.meshUpload.property){
+            Need(!a.meshes.count(prepared.id)&&!prepared.vertices.empty()&&!data.parts.empty()&&
+                 prepared.leaves.size()==data.parts.size(),"Modelo de árbol incompatible");
+            Need(a.stats.geometryBytes+a.stats.textureBytes+vertexBytes+indexBytes<=GpuBudget&&
+                 a.stats.leafTableBytes+leafBytes<=4*1024*1024,"Árboles fuera de presupuesto");
+            auto& mesh=a.meshes[prepared.id];
+            const auto texture=[&](const std::string& name){
+                if(name.empty())return a.white;
+                const auto found=a.textures.find(name);
+                Need(found!=a.textures.end(),"Falta textura preparada de árbol");
+                return found->second;
+            };
+            for(std::size_t i=0;i<data.parts.size();++i){
+                const auto& part=data.parts[i];
+                mesh.parts.push_back({part,texture(data.textures[part.texture]),
+                                      part.shadow?texture(data.textures[2]):a.white,prepared.leaves[i]});
+            }
+            glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);glGenBuffers(1,&mesh.vertices);glBindBuffer(GL_ARRAY_BUFFER,mesh.vertices);glBufferData(GL_ARRAY_BUFFER,prepared.vertices.size()*sizeof(Vertex),nullptr,GL_STATIC_DRAW);
+            for(unsigned i=0;i<8;++i)glEnableVertexAttribArray(i);
+            glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,uv)));glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,shadow)));glVertexAttribPointer(3,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,color)));glVertexAttribPointer(4,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,leaf)));glVertexAttribPointer(6,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,windIndex)));glVertexAttribPointer(7,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,windWeight)));
+            glBindBuffer(GL_ARRAY_BUFFER,a.instances);glVertexAttribPointer(5,3,GL_FLOAT,GL_FALSE,sizeof(V),nullptr);glVertexAttribDivisor(5,1);
+            glGenBuffers(1,&mesh.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,mesh.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*4,nullptr,GL_STATIC_DRAW);
+            Need(mesh.vao&&mesh.vertices&&mesh.indices&&glGetError()==GL_NO_ERROR,"No se pudo reservar la geometría del árbol");
+            a.meshUpload.property=prepared.id;
+        }
+
+        auto& mesh=a.meshes.at(prepared.id);
+        m2mapgl::StepBuffer(mesh.vertices,prepared.vertices.data(),vertexBytes,a.meshUpload.vertexBytes,budget);
+        m2mapgl::StepBuffer(mesh.indices,data.indices.data(),indexBytes,a.meshUpload.indexBytes,budget);
+        Need(glGetError()==GL_NO_ERROR,"Falló la carga de árboles en GPU");
+        if(a.meshUpload.vertexBytes!=vertexBytes||a.meshUpload.indexBytes!=indexBytes)return Progress::Pending;
+
         mesh.pose.tableFloats=data.tableFloats;mesh.pose.pitchSamples=data.pitchSamples;
         mesh.pose.pitchStep=data.pitchStep;mesh.pose.leafScalar=data.leafScalar;
         mesh.pose.leafTables=std::move(data.leafTables);mesh.pose.levels=std::move(data.levels);
-        const auto texture=[&](const std::string& name){
-            if(name.empty())return a.white;
-            const auto existing=a.textures.find(name);
-            if(existing!=a.textures.end())return existing->second;
-            const auto decoded=images.find(name);
-            Need(decoded!=images.end(),"Falta textura preparada de árbol");
-            const auto& image=decoded->second;
-            const auto size=MipBytes(image.width,image.height);
-            auto& t=a.textures.try_emplace(name,0).first->second;
-            glGenTextures(1,&t);
-            Need(t!=0,"No se pudo reservar una textura de árbol");
-            glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,t);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-            glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
-            glGenerateMipmap(GL_TEXTURE_2D);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
-            a.stats.textureBytes+=size;++a.stats.textures;
-            images.erase(decoded);
-            return t;
-        };
-        for(std::size_t i=0;i<data.parts.size();++i){
-            const auto& part=data.parts[i];
-            mesh.parts.push_back({part,texture(data.textures[part.texture]),
-                                  part.shadow?texture(data.textures[2]):a.white,prepared.leaves[i]});
-        }
         a.stats.windVertices+=prepared.vertices.size();
         a.stats.windWeightedVertices+=prepared.weightedVertices;
         if(prepared.probeScore>a.probeScore){
@@ -182,19 +193,53 @@ bool TreeView::AddPreparedMesh(PreparedMesh& prepared,CharacterView::DecodedText
             a.stats.windProbeWeight=prepared.probe.windWeight;
             a.stats.windProbeMatrix=prepared.probe.windMatrix;
         }
-        glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);glGenBuffers(1,&mesh.vertices);glBindBuffer(GL_ARRAY_BUFFER,mesh.vertices);glBufferData(GL_ARRAY_BUFFER,prepared.vertices.size()*sizeof(Vertex),prepared.vertices.data(),GL_STATIC_DRAW);
-        for(unsigned i=0;i<8;++i)glEnableVertexAttribArray(i);
-        glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,uv)));glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,shadow)));glVertexAttribPointer(3,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,color)));glVertexAttribPointer(4,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,leaf)));glVertexAttribPointer(6,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,windIndex)));glVertexAttribPointer(7,1,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,windWeight)));
-        glBindBuffer(GL_ARRAY_BUFFER,a.instances);glVertexAttribPointer(5,3,GL_FLOAT,GL_FALSE,sizeof(V),nullptr);glVertexAttribDivisor(5,1);
-        glGenBuffers(1,&mesh.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,mesh.indices);glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*4,data.indices.data(),GL_STATIC_DRAW);
-        Need(glGetError()==GL_NO_ERROR&&mesh.vao&&mesh.vertices&&mesh.indices,"Falló la carga de árboles en GPU");
-        a.stats.geometryBytes+=geometry;a.stats.leafTableBytes+=leafBytes;++a.stats.models;return true;
-    }catch(const std::exception& e){error=e.what();Destroy();return false;}
+        a.meshUpload={};
+        a.stats.geometryBytes+=vertexBytes+indexBytes;
+        a.stats.leafTableBytes+=leafBytes;
+        ++a.stats.models;
+        return Progress::Complete;
+    }catch(const std::exception& cause){
+        error=cause.what();
+        Destroy();
+        return Progress::Failed;
+    }
 }
-bool TreeView::SetObjects(const std::vector<m2::world::WorldObject>& objects,std::string& error){
-    error.clear();auto& a=*impl_;std::vector<Impl::Placement> next;if(!a.program||objects.empty()||objects.size()>MaxInstances){error="Escena de árboles incompatible";return false;}
-    for(const auto& o:objects){auto it=a.meshes.find(o.property);if(it==a.meshes.end()||o.rotation!=V{}){error="Árbol sin modelo o con rotación ajena al original";return false;}Impl::Placement p;p.object=o;if(!m2::world::WorldObjectBounds(o,it->second.minimum,it->second.maximum,p.minimum,p.maximum)){error="Límites de árbol inválidos";return false;}next.push_back(p);}
-    a.objects=std::move(next);a.stats.placements=a.objects.size();return true;
+bool TreeView::PreparePlacements(const std::vector<m2::world::WorldObject>& objects,const std::vector<PreparedMesh>& meshes,
+                               std::vector<Placement>& placements,std::string& error,const std::atomic_bool* cancelled){
+    if(objects.empty()||objects.size()>MaxInstances){
+        error="Escena de árboles incompatible";
+        return false;
+    }
+    std::map<std::uint32_t,const PreparedMesh*> models;
+    for(const auto& model:meshes)models.emplace(model.id,&model);
+    placements.reserve(objects.size());
+    for(const auto& object:objects){
+        if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+        const auto found=models.find(object.property);
+        if(found==models.end()||object.rotation!=V{}){
+            error="Árbol sin modelo o con rotación ajena al original";
+            return false;
+        }
+        const auto& model=found->second->data;
+        Placement placement{};
+        placement.object=object;
+        if(!m2::world::WorldObjectBounds(object,model.minimum,model.maximum,placement.minimum,placement.maximum)){
+            error="Límites de árboles inválidos";
+            return false;
+        }
+        placements.push_back(placement);
+    }
+    return true;
+}
+bool TreeView::PublishPlacements(std::vector<Placement>&& placements,std::string& error){
+    auto& a=*impl_;
+    if(!a.OwnsContext()||!a.program||placements.empty()||a.meshUpload.property){
+        error="Escena de árboles incompleta";
+        return false;
+    }
+    a.objects=std::move(placements);
+    a.stats.placements=a.objects.size();
+    return true;
 }
 bool TreeView::Draw(const std::array<float,16>& camera,const m2::world::TerrainScene::CellMap& cells,int width,int height,const m2::world::FogEnvironment& fog,const V& eye,float time){
     auto& a=*impl_;a.stats.visible=a.stats.cellCulls=a.stats.frustumCulls=0;a.stats.drawnIndices=0;a.stats.lodInstances.fill(0);a.stats.lodIndices.fill(0);if(!Ready()||width<=0||height<=0||a.wind<0||!m2::world::ValidFog(fog))return false;
