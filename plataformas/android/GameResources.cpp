@@ -2134,6 +2134,9 @@ struct GameResources::Impl {
     struct TerrainEntryResult {
         m2::world::TerrainScene scene;
         TerrainEnvironment environment;
+        TerrainLighting lighting;
+        TerrainView::ShadowImages shadows;
+        PreparedActorShadows actorShadows;
         PreparedBuildings buildings;
         PreparedTrees trees;
         PreparedWater water;
@@ -2153,7 +2156,7 @@ struct GameResources::Impl {
         std::future<TerrainEntryResult> result;
     };
     enum class TerrainEntryStage {
-        Cells, Terrain, Environment, TerrainShadows, ActorShadows, DynamicShadows, Buildings, Trees, Water, Actors, Count
+        Cells, Terrain, Environment, ActorShadows, DynamicShadows, Buildings, Trees, Water, Actors, Count
     };
     struct TerrainEntryUpload {
         TerrainEntryTarget target;
@@ -2166,7 +2169,7 @@ struct GameResources::Impl {
     const char* TerrainEntryStageName()const{
         if(!terrainEntryUpload)return terrainEntryJob?"preparing":"idle";
         constexpr std::array<const char*,static_cast<std::size_t>(TerrainEntryStage::Count)> names{
-            "cells","terrain","environment","terrain_shadows","actor_shadows","dynamic_shadows","buildings","trees","water","actors"};
+            "cells","terrain","environment","actor_shadows","dynamic_shadows","buildings","trees","water","actors"};
         return names[static_cast<std::size_t>(terrainEntryUpload->stage)];
     }
     void CancelTerrainEntry(bool clearInstalled=true){
@@ -2193,6 +2196,9 @@ struct GameResources::Impl {
         const auto read=TerrainReader(packs,result.resources,&cancelled);
         result.ready=result.scene.Load(read,x,y,result.failure,&cancelled)&&
             ReadTerrainEnvironment(manager,result.scene.Center().mapName,result.environment,result.failure,&cancelled)&&
+            ReadTerrainLighting(manager,result.scene.Center().mapName,result.lighting,result.failure,&cancelled)&&
+            ReadTerrainShadows(manager,result.scene,result.shadows,result.failure,cancelled)&&
+            ReadActorShadows(manager,result.scene,result.actorShadows,result.failure,&cancelled)&&
             ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
             ReadTrees(manager,result.scene.Center().mapName,result.trees,result.failure,&cancelled)&&
             ReadWater(manager,result.scene,result.water,result.failure,&cancelled)&&
@@ -2203,14 +2209,18 @@ struct GameResources::Impl {
     }
     bool InstallTerrainEntryStage(TerrainEntryUpload& upload){
         switch(upload.stage){
-            case TerrainEntryStage::Terrain:
+            case TerrainEntryStage::Terrain:{
+                auto reader=TerrainShadowReader(activity?activity->assetManager:nullptr);
                 terrainScene.Swap(upload.prepared.scene);
-                if(terrainView.CommitLoad(terrainScene.Revision(),terrainError))return true;
-                terrainScene.Clear();
-                return false;
+                if(!terrainView.CommitLoad(terrainScene.Revision(),upload.prepared.lighting.background,std::move(reader),terrainError))
+                    return false;
+                PublishTerrainLighting(std::move(upload.prepared.lighting));
+                return true;
+            }
             case TerrainEntryStage::Environment: return InstallTerrainEnvironment(std::move(upload.prepared.environment));
-            case TerrainEntryStage::TerrainShadows: return PrepareTerrainShadows();
-            case TerrainEntryStage::ActorShadows: return PrepareActorShadows();
+            case TerrainEntryStage::ActorShadows:
+                PublishActorShadows(std::move(upload.prepared.actorShadows));
+                return true;
             case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
             case TerrainEntryStage::Actors: return LoadActors();
             default: return false;
@@ -2227,7 +2237,7 @@ struct GameResources::Impl {
     void StepTerrainEntryCells(){
         auto& upload=*terrainEntryUpload;
         const auto started=std::chrono::steady_clock::now();
-        const auto progress=terrainView.StepLoad(upload.prepared.scene,terrainError);
+        const auto progress=terrainView.StepLoad(upload.prepared.scene,upload.prepared.shadows,terrainError);
         const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count());
         terrainEntryPublishUs+=elapsed;

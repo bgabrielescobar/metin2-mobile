@@ -1,3 +1,7 @@
+# Hito 189 · Carga de sombras fijas en Android
+
+La versión **1.0.149** prepara en segundo plano las sombras fijas y los mapas de tinte de personajes. La sombra fija se sube con su celda inicial y la iluminación entra en servicio al publicar el terreno. [Alcance y estado del hito](HITO-189.md).
+
 # Hito 188 · Carga de agua en Android
 
 La versión **1.0.148** prepara en segundo plano las texturas animadas y la geometría de agua. Sube las imágenes y las celdas en turnos separados antes de activar el agua del mapa. [Alcance y estado del hito](HITO-188.md).

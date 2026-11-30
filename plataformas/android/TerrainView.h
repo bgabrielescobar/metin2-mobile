@@ -28,13 +28,14 @@ public:
     bool Load(const m2::world::TerrainScene&,std::string& error);
     bool Sync(const m2::world::TerrainScene&,std::string& error);
     enum class LoadProgress { Pending, Complete, Failed };
+    using ShadowImages=std::map<m2::world::TerrainScene::CellKey,m2::assets::DecodedTexture>;
+    using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     // Keep the same CPU scene until committing or cancelling this upload.
-    LoadProgress StepLoad(const m2::world::TerrainScene&,std::string& error);
-    bool CommitLoad(std::uint64_t revision,std::string& error);
+    LoadProgress StepLoad(const m2::world::TerrainScene&,ShadowImages&,std::string& error);
+    bool CommitLoad(std::uint64_t revision,const m2::world::TerrainShadowLight&,ShadowReader,std::string& error);
     std::size_t StagedCells()const;
     void CancelLoad();
     bool SetMaterials(const std::vector<TerrainMaterial>&,std::string& error);
-    using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     bool SetShadows(const m2::world::TerrainScene&,const m2::world::TerrainShadowLight&,const ShadowReader&,std::string&);
     const TerrainViewStats& Stats()const;
     void Draw(int width,int height);

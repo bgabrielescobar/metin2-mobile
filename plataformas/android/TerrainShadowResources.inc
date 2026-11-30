@@ -1,15 +1,57 @@
-    bool PrepareTerrainShadows() {
-        std::vector<std::uint8_t> bytes;if(!AssetBytes("terrain-shadows/manifest.json",bytes,terrainError,1024*1024))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());const auto name=terrainScene.Center().mapName;
-        rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2terrain-shadow-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(name.c_str())){terrainError="Catálogo de sombras incompatible";return false;}
+    struct TerrainLighting {
         m2::world::TerrainShadowLight background,character;
-        if(!AssetBytes("terrain-shadows/"+name+".m2shadow",bytes,terrainError,84)||!m2::world::DecodeTerrainShadow(bytes.data(),bytes.size(),background,terrainError)||
-           !AssetBytes("terrain-shadows/"+name+".character.m2shadow",bytes,terrainError,84)||!m2::world::DecodeTerrainShadow(bytes.data(),bytes.size(),character,terrainError))return false;
-        const auto reader=[this](const m2::world::TerrainData& cell,m2::assets::DecodedTexture& out,std::string& error){
-            char code[16];std::snprintf(code,sizeof(code),"%03u%03u",cell.cellX,cell.cellY);std::vector<std::uint8_t> b;
-            return AssetBytes("terrain-shadows/cells/"+cell.mapName+"/"+code+".dds",b,error,1024*1024)&&m2::assets::DecodeTexture(b.data(),b.size(),out,error,256*256*4);
+        std::string digest;
+    };
+    static bool ReadTerrainLighting(AAssetManager* manager,const std::string& map,TerrainLighting& out,
+                                    std::string& error,const std::atomic_bool* cancelled=nullptr){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"terrain-shadows/manifest.json",bytes,error,1024*1024,cancelled))return false;
+        out.digest=Hash(bytes.data(),bytes.size());
+        rapidjson::Document catalog;
+        catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string_view(catalog["format"].GetString())!="m2terrain-shadow-v1"||
+           !catalog.HasMember("maps")||!catalog["maps"].IsObject()||!catalog["maps"].HasMember(map.c_str())){
+            error="Catálogo de sombras incompatible";
+            return false;
+        }
+        return ReadAssetBytes(manager,"terrain-shadows/"+map+".m2shadow",bytes,error,84,cancelled)&&
+            m2::world::DecodeTerrainShadow(bytes.data(),bytes.size(),out.background,error)&&
+            ReadAssetBytes(manager,"terrain-shadows/"+map+".character.m2shadow",bytes,error,84,cancelled)&&
+            m2::world::DecodeTerrainShadow(bytes.data(),bytes.size(),out.character,error);
+    }
+    static TerrainView::ShadowReader TerrainShadowReader(AAssetManager* manager,const std::atomic_bool* cancelled=nullptr){
+        return [manager,cancelled](const m2::world::TerrainData& cell,m2::assets::DecodedTexture& out,std::string& error){
+            char code[16];std::snprintf(code,sizeof(code),"%03u%03u",cell.cellX,cell.cellY);
+            std::vector<std::uint8_t> bytes;
+            if(!ReadAssetBytes(manager,"terrain-shadows/cells/"+cell.mapName+"/"+code+".dds",bytes,error,1024*1024,cancelled)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),out,error,256*256*4,cancelled))return false;
+            if(out.width!=256||out.height!=256){
+                error="Mapa de sombra incompatible";
+                return false;
+            }
+            return true;
         };
-        if(!terrainView.SetShadows(terrainScene,background,reader,terrainError))return false;
-        backgroundLight=background;characterLight=character;terrainShadowSha=digest;terrainShadowMap=name;return true;
+    }
+    static bool ReadTerrainShadows(AAssetManager* manager,const m2::world::TerrainScene& scene,
+                                   TerrainView::ShadowImages& images,std::string& error,const std::atomic_bool& cancelled){
+        const auto read=TerrainShadowReader(manager,&cancelled);
+        for(const auto& [key,cell]:scene.Cells()){
+            if(!read(cell,images[key],error))return false;
+        }
+        return true;
+    }
+    void PublishTerrainLighting(TerrainLighting lighting){
+        backgroundLight=lighting.background;
+        characterLight=lighting.character;
+        terrainShadowSha=std::move(lighting.digest);
+        terrainShadowMap=terrainScene.Center().mapName;
+    }
+    bool PrepareTerrainShadows(){
+        auto* manager=activity?activity->assetManager:nullptr;
+        TerrainLighting lighting;
+        if(!ReadTerrainLighting(manager,terrainScene.Center().mapName,lighting,terrainError)||
+           !terrainView.SetShadows(terrainScene,lighting.background,TerrainShadowReader(manager),terrainError))return false;
+        PublishTerrainLighting(std::move(lighting));
+        return true;
     }

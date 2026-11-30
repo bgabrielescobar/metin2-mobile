@@ -167,7 +167,8 @@ void main(){
         GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
         if(data.minimap.width>unsigned(maximum)||data.minimap.height>unsigned(maximum)){error="Textura fuera del límite del dispositivo.";return false;}return true;
     }
-    bool UploadValidated(const m2::world::TerrainData& data,Cell& cell,std::string& error){
+    bool UploadValidated(const m2::world::TerrainData& data,Cell& cell,std::string& error,
+                         const m2::assets::DecodedTexture* shadow=nullptr){
         std::vector<m2::world::TerrainVertex> vertices;
         const auto* source=data.vertices.data();
         if(mapLocal){vertices=data.vertices;for(auto& v:vertices){v.x+=float(data.cellX*25600);v.y-=float(data.cellY*25600);}source=vertices.data();}
@@ -179,6 +180,7 @@ void main(){
         glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,x)));
         glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
         glEnableVertexAttribArray(2);glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,nx)));
+        glActiveTexture(GL_TEXTURE0);
         glGenTextures(1,&cell.texture);glBindTexture(GL_TEXTURE_2D,cell.texture);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
@@ -186,22 +188,24 @@ void main(){
         glGenTextures(1,&cell.tiles);glBindTexture(GL_TEXTURE_2D,cell.tiles);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);glTexImage2D(GL_TEXTURE_2D,0,GL_R8UI,258,258,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,data.tiles.data());
         if(!cell.vao||!cell.vertices||!cell.indices||!cell.texture||!cell.tiles||glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del terreno.";Delete(cell);return false;}
-        if(shadowReader&&!ShadowTexture(data,shadowReader,cell.shadow,error)){Delete(cell);return false;}
+        if(shadow){
+            if(!ShadowTexture(*shadow,cell.shadow,error)){Delete(cell);return false;}
+        }else if(shadowReader&&!ShadowTexture(data,shadowReader,cell.shadow,error)){Delete(cell);return false;}
         cell.count=GLsizei(data.indices.size());cell.geometry=data.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint16_t);cell.image=data.minimap.rgba.size()+data.tiles.size()+(cell.shadow?256*256*4:0);return true;
     }
     bool AddCell(const Key& key,const m2::world::TerrainData& data,std::map<Key,Cell>& target,
-                 std::size_t& usedBytes,std::string& error){
+                 std::size_t& usedBytes,std::string& error,const m2::assets::DecodedTexture* shadow=nullptr){
         if(!Valid(data,error))return false;
         const auto bytes=data.vertices.size()*sizeof(m2::world::TerrainVertex)+
             data.indices.size()*sizeof(std::uint16_t)+data.minimap.rgba.size()+
-            data.tiles.size()+(shadowReader?256*256*4:0);
+            data.tiles.size()+(shadow||shadowReader?256*256*4:0);
         if(usedBytes>Budget||bytes>Budget-usedBytes){
             error="El terreno excede el presupuesto GPU de 64 MiB.";
             return false;
         }
         auto inserted=target.try_emplace(key);
         if(!inserted.second){error="La celda del terreno ya está cargada.";return false;}
-        if(!UploadValidated(data,inserted.first->second,error))return false;
+        if(!UploadValidated(data,inserted.first->second,error,shadow))return false;
         usedBytes+=bytes;
         return true;
     }
@@ -213,7 +217,10 @@ void main(){
         spawn=focus={center.cellX*size+center.spawnX,-(center.cellY*size+center.spawnY),center.spawnHeight};
     }
     static bool ShadowTexture(const m2::world::TerrainData& data,const ShadowReader& reader,GLuint& texture,std::string& error){
-        m2::assets::DecodedTexture image;if(!reader||!reader(data,image,error))return false;
+        m2::assets::DecodedTexture image;
+        return reader&&reader(data,image,error)&&ShadowTexture(image,texture,error);
+    }
+    static bool ShadowTexture(const m2::assets::DecodedTexture& image,GLuint& texture,std::string& error){
         if(image.width!=256||image.height!=256||image.rgba.size()!=256*256*4){error="Mapa de sombra incompatible";return false;}
         glActiveTexture(GL_TEXTURE3);glBindSampler(3,0);glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,256,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
@@ -261,13 +268,14 @@ bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
     if(!next->Initialize(error)||!next->Sync(scene,error))return false;
     impl_.swap(next);return true;
 }
-TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,std::string& error){
+TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,ShadowImages& shadows,std::string& error){
     error.clear();
     try{
         if(eglGetCurrentContext()==EGL_NO_CONTEXT||!scene.Ready()||scene.Cells().size()>m2::world::TerrainScene::MaxCells)
             throw std::runtime_error("No hay una escena gráfica válida para cargar el terreno.");
         State state;
         if(!staged_){
+            if(shadows.size()!=scene.Cells().size())throw std::runtime_error("Faltan sombras para la ventana inicial.");
             auto pending=std::make_unique<StagedLoad>();
             pending->source=&scene;
             pending->revision=scene.Revision();
@@ -283,9 +291,12 @@ TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& s
             throw std::runtime_error("Cambió la escena durante la subida de terreno.");
         if(next.cells.size()==staged_->total)return LoadProgress::Complete;
         const auto cell=std::next(scene.Cells().begin(),next.cells.size());
+        const auto shadow=shadows.find(cell->first);
+        if(shadow==shadows.end())throw std::runtime_error("Falta la sombra de una celda de terreno.");
         std::size_t usedBytes=next.stats.geometryBytes+next.stats.textureBytes;
         if(impl_->OwnsContext())usedBytes+=impl_->stats.geometryBytes+impl_->stats.textureBytes;
-        if(!next.AddCell(cell->first,cell->second,next.cells,usedBytes,error))throw std::runtime_error(error);
+        if(!next.AddCell(cell->first,cell->second,next.cells,usedBytes,error,&shadow->second))throw std::runtime_error(error);
+        shadows.erase(shadow);
         ++next.stats.uploads;
         next.Counts();
         return next.cells.size()==staged_->total?LoadProgress::Complete:LoadProgress::Pending;
@@ -295,12 +306,16 @@ TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& s
         return LoadProgress::Failed;
     }
 }
-bool TerrainView::CommitLoad(std::uint64_t revision,std::string& error){
-    if(!staged_||StagedCells()!=staged_->total||!staged_->view->OwnsContext()){
+bool TerrainView::CommitLoad(std::uint64_t revision,const m2::world::TerrainShadowLight& light,ShadowReader reader,
+                             std::string& error){
+    if(!staged_||StagedCells()!=staged_->total||staged_->view->stats.shadowCells!=staged_->total||
+       !staged_->view->OwnsContext()||!m2::world::ValidTerrainShadow(light)||!reader){
         error="Faltan celdas para publicar el terreno.";
         return false;
     }
     staged_->view->stats.revision=revision;
+    staged_->view->shadowLight=light;
+    staged_->view->shadowReader=std::move(reader);
     impl_.swap(staged_->view);
     CancelLoad();
     return true;
