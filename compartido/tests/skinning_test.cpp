@@ -41,6 +41,18 @@ void Contracts(){auto mb=MeshBytes(),bb=BoneBytes();SkinMesh mesh;BoneAnimation 
         }
     }
     const auto capacity=streamed.capacity();
+    auto sparse=mesh;
+    auto& sparseVertex=sparse.vertices[1];
+    sparseVertex.weights={0,128,0,127};
+    sparseVertex.bones={0,0,0,1};
+    PreparedSkinMesh sparsePrepared;
+    Check(sparsePrepared.Prepare(sparse,error),"prepare a mesh with gaps between active weights");
+    const std::vector<std::array<float,16>> second(bones.matrices.begin()+bones.bones,bones.matrices.end());
+    std::vector<PoseVertex> direct;
+    Check(DeformSkinPose(sparse,second,direct,error)&&sparsePrepared.Deform(second,streamed,error),
+          "both paths deform sparse weights");
+    Check(streamed[1].x==direct[1].x&&streamed[1].y==direct[1].y&&streamed[1].nz==direct[1].nz,
+          "compaction preserves weight and bone association");
     auto broken=mesh;
     broken.indices[0]=static_cast<unsigned>(broken.vertices.size());
     Check(!prepared.Prepare(broken,error),"invalid replacement is rejected");

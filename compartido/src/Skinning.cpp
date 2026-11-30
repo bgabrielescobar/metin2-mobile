@@ -66,22 +66,24 @@ bool DecodeBoneAnimation(const void* bytes,std::size_t size,BoneAnimation& out,s
     }catch(const std::exception& e){out={};error=e.what();return false;}
 }
 namespace {
-void DeformValidatedMesh(const std::vector<SkinVertex>& vertices,const std::vector<bool>& drawn,
+template<typename Vertex,typename VisitInfluences>
+void DeformValidatedMesh(const std::vector<Vertex>& vertices,const std::vector<bool>& drawn,
                          std::uint32_t boneCount,const std::vector<std::array<float,16>>& matrices,
-                         std::vector<PoseVertex>& out){
+                         std::vector<PoseVertex>& out,VisitInfluences visitInfluences){
         Need(!vertices.empty()&&drawn.size()==vertices.size()&&boneCount>0&&matrices.size()==boneCount,
              "Malla y pose local no coinciden.");
         for(const auto& matrix:matrices)for(float v:matrix)Need(std::isfinite(v)&&std::abs(v)<=1e6f,"Matriz local inválida.");
         out.reserve(vertices.size());
         for(const auto& v:vertices){PoseVertex p{};p.nz=0;
-            for(unsigned k=0;k<4;++k)if(v.weights[k]){const auto& a=matrices[v.bones[k]];const float w=v.weights[k]/255.f;
+            visitInfluences(v,[&](std::uint16_t bone,float w){
+                const auto& a=matrices[bone];
                 p.x+=w*(v.bind.x*a[0]+v.bind.y*a[4]+v.bind.z*a[8]+a[12]);
                 p.y+=w*(v.bind.x*a[1]+v.bind.y*a[5]+v.bind.z*a[9]+a[13]);
                 p.z+=w*(v.bind.x*a[2]+v.bind.y*a[6]+v.bind.z*a[10]+a[14]);
                 p.nx+=w*(v.bind.nx*a[0]+v.bind.ny*a[4]+v.bind.nz*a[8]);
                 p.ny+=w*(v.bind.nx*a[1]+v.bind.ny*a[5]+v.bind.nz*a[9]);
                 p.nz+=w*(v.bind.nx*a[2]+v.bind.ny*a[6]+v.bind.nz*a[10]);
-            }
+            });
             for(float f:{p.x,p.y,p.z,p.nx,p.ny,p.nz})Need(std::isfinite(f),"Vértice local no finito.");
             Need(std::abs(p.x)<=1e7f&&std::abs(p.y)<=1e7f&&std::abs(p.z)<=1e7f,"Vértice local fuera de límites.");
             const double norm=double(p.nx)*p.nx+double(p.ny)*p.ny+double(p.nz)*p.nz;
@@ -94,7 +96,10 @@ bool DeformSkinPose(const SkinMesh& mesh,const std::vector<std::array<float,16>>
     error.clear();
     try{
         const auto drawn=ValidateMesh(mesh);
-        DeformValidatedMesh(mesh.vertices,drawn,mesh.boneCount,matrices,out);
+        DeformValidatedMesh(mesh.vertices,drawn,mesh.boneCount,matrices,out,[](const SkinVertex& v,auto apply){
+            for(unsigned k=0;k<4;++k)
+                if(v.weights[k])apply(v.bones[k],v.weights[k]/255.f);
+        });
         return true;
     }catch(const std::exception& e){out.clear();error=e.what();return false;}
 }
@@ -102,7 +107,19 @@ bool PreparedSkinMesh::Prepare(const SkinMesh& mesh,std::string& error){
     error.clear();
     try{
         auto drawn=ValidateMesh(mesh);
-        auto vertices=mesh.vertices;
+        std::vector<Vertex> vertices;
+        vertices.reserve(mesh.vertices.size());
+        for(const auto& source:mesh.vertices){
+            Vertex vertex;
+            vertex.bind=source.bind;
+            for(unsigned k=0;k<4;++k){
+                if(source.weights[k]==0)continue;
+                vertex.weights[vertex.influences]=source.weights[k]/255.f;
+                vertex.bones[vertex.influences]=source.bones[k];
+                ++vertex.influences;
+            }
+            vertices.push_back(vertex);
+        }
         vertices_=std::move(vertices);
         drawn_=std::move(drawn);
         boneCount_=mesh.boneCount;
@@ -114,7 +131,9 @@ bool PreparedSkinMesh::Deform(const std::vector<std::array<float,16>>& matrices,
     out.clear();
     error.clear();
     try{
-        DeformValidatedMesh(vertices_,drawn_,boneCount_,matrices,out);
+        DeformValidatedMesh(vertices_,drawn_,boneCount_,matrices,out,[](const Vertex& v,auto apply){
+            for(unsigned k=0;k<v.influences;++k)apply(v.bones[k],v.weights[k]);
+        });
         return true;
     }catch(const std::exception& e){out.clear();error=e.what();return false;}
 }

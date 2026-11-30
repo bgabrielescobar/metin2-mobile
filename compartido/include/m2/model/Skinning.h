@@ -42,8 +42,14 @@ public:
     bool Deform(const std::vector<std::array<float,16>>&,
                 std::vector<PoseVertex>&,std::string&)const;
 private:
+    struct Vertex {
+        PoseVertex bind;
+        std::array<float,4> weights{};
+        std::array<std::uint16_t,4> bones{};
+        unsigned influences=0;
+    };
     std::uint32_t boneCount_=0;
-    std::vector<SkinVertex> vertices_;
+    std::vector<Vertex> vertices_;
     std::vector<bool> drawn_;
 };
 }
