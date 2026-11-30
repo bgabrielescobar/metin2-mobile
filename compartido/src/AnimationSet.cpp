@@ -128,8 +128,12 @@ bool AnimationSet::SampleTransition(double seconds,FrameSample& previous,float& 
     weight=1.f-t*t*(3.f-2.f*t);
     return true;
 }
+const AnimationClip* AnimationSet::FindClip(const std::string& name)const{
+    const auto found=clips_.find(name);
+    return found==clips_.end()?nullptr:&found->second;
+}
 const AnimationClip* AnimationSet::CurrentClip()const{
-    const auto found=clips_.find(current_);return found==clips_.end()?nullptr:&found->second;
+    return FindClip(current_);
 }
 bool AnimationSet::Sample(double seconds,FrameSample& output)const{
     output={};const auto* clip=CurrentClip();if(!clip || !std::isfinite(seconds) || seconds<0)return false;

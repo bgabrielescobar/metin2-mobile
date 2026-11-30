@@ -27,6 +27,7 @@ public:
     // Metadata for an outgoing control. Current playback still uses seconds.
     bool SetPlaybackRate(double rate);
     bool Sample(double seconds,FrameSample& output)const;
+    const AnimationClip* FindClip(const std::string& name)const;
     const AnimationClip* CurrentClip()const;
     const std::string& Previous()const{return previous_;}
     bool SampleTransition(double seconds,FrameSample& previous,float& weight,double blendClock=-1)const;
