@@ -52,6 +52,8 @@ public final class GameActivity extends NativeActivity {
     private static native void nativeAction(int action,int field);
     private static native void nativeImeChanged(boolean visible,int bottom);
     private static native void nativeSystemInsets(int left,int top,int right,int bottom);
+    private static native void nativeSetStreamingPaused(boolean paused);
+    private static native void nativeRequestModelTrim();
 
     private final InputFilter controlFilter=new InputFilter() {
         @Override public CharSequence filter(CharSequence source,int start,int end,Spanned destination,int dstart,int dend) {
@@ -272,6 +274,7 @@ public final class GameActivity extends NativeActivity {
 
     @Override protected void onResume() {
         super.onResume();paused=false;
+        nativeSetStreamingPaused(false);
         if(audio!=null)audio.resume();
         if(editor!=null&&activeField==NONE){clearEditor();restoreGameFocus();requestKeyboardHide();}
         if(decor!=null)decor.post(()-> {
@@ -290,12 +293,18 @@ public final class GameActivity extends NativeActivity {
 
     @Override protected void onPause() {
         paused=true;
+        nativeSetStreamingPaused(true);
         if(audio!=null)audio.pause();
         if(editor!=null){hideOnUiThread(false);clearEditor();}
         lastImeVisible=false;lastImeBottom=0;
         nativeImeChanged(false,0);
         nativeAction(BACKGROUND,NONE);
         super.onPause();
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if(level>=TRIM_MEMORY_UI_HIDDEN)nativeRequestModelTrim();
     }
 
     @Override protected void onDestroy() {

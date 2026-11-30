@@ -60,6 +60,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <EGL/egl.h>
+#include <jni.h>
 #include <cstdio>
 #include <chrono>
 #include <cmath>
@@ -124,6 +126,16 @@ std::string Hash(const unsigned char* bytes, std::size_t size) {
     return out;
 }
 bool Inside(Rect r, float x, float y) { return x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h; }
+std::atomic_bool streamingPaused{false};
+std::atomic_bool modelTrimRequested{false};
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nativeSetStreamingPaused(
+    JNIEnv*,jclass,jboolean paused){
+    streamingPaused.store(paused==JNI_TRUE,std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nativeRequestModelTrim(JNIEnv*,jclass){
+    modelTrimRequested.store(true,std::memory_order_relaxed);
 }
 
 struct GameResources::Impl {
@@ -275,6 +287,7 @@ struct GameResources::Impl {
     std::array<std::function<void()>,ModelUploadCount> modelPreparationRequests;
     std::size_t nextModelPreparation=0;
     unsigned peakModelPreparations=0;
+    std::uint64_t modelCacheTrims=0,modelTrimEvictedBytes=0;
     bool modelUploadUsed=false;
     struct ActorFrameMotion {
         std::string clip;
@@ -1311,6 +1324,9 @@ struct GameResources::Impl {
         std::uint64_t changes=0;for(const auto& model:actorView.Stats().clips)for(const auto& clip:model.second)changes+=clip.second.frameChanges;return changes;
     }
     void BeginActorFrame(){
+        actorView.BeginFrame();
+        remoteGearView.BeginFrame();
+        groundView.BeginFrame();
         frameActors.clear();
         frameDarkSummonRaces={};
         frameActorRenders.clear();
@@ -2699,7 +2715,7 @@ struct GameResources::Impl {
     }
     void UpdateStreamedModels(const std::vector<GroundCandidate>& ground){
         modelUploadUsed=false;
-        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(streamingPaused.load(std::memory_order_relaxed)||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto first=nextModelUpload;
         for(std::size_t offset=0;offset<ModelUploadCount;++offset){
             switch(static_cast<ModelUpload>((first+offset)%ModelUploadCount)){
@@ -2720,6 +2736,24 @@ struct GameResources::Impl {
     void CancelUnneededPreparation(ModelUpload kind,std::atomic_bool& cancelled){
         if(!cancelled.exchange(true,std::memory_order_relaxed))
             ++modelUploadStats[static_cast<std::size_t>(kind)].preparationCancelled;
+    }
+    void TrimModelCaches(){
+        ++modelCacheTrims;
+        if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
+        if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
+        if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
+        if(groundLoadJob)groundLoadJob->cancelled->store(true,std::memory_order_relaxed);
+        if(darkSummonModelJob)darkSummonModelJob->cancelled->store(true,std::memory_order_relaxed);
+        pendingActorUpload.reset();
+        remotePlayerUpload.reset();
+        remoteEquipmentUpload.reset();
+        groundUpload.reset();
+        darkSummonModelUpload.reset();
+        if(eglGetCurrentContext()==EGL_NO_CONTEXT)return;
+        if(streamActorModels)modelTrimEvictedBytes+=actorView.TrimUnusedModels();
+        modelTrimEvictedBytes+=remoteGearView.TrimUnusedModels();
+        modelTrimEvictedBytes+=groundView.TrimUnusedModels();
+        PruneRemoteArmorAssets();
     }
     unsigned OutstandingModelPreparations()const{
         return unsigned(bool(actorDecodeJob||pendingActorUpload))+
@@ -2750,6 +2784,8 @@ struct GameResources::Impl {
         constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons"};
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
+           <<",\"streamed_model_cache_trims\":"<<modelCacheTrims
+           <<",\"streamed_model_trim_evicted_bytes\":"<<modelTrimEvictedBytes
            <<",\"streamed_model_preparations\":"<<OutstandingModelPreparations()
            <<",\"streamed_model_preparations_peak\":"<<peakModelPreparations
            <<",\"streamed_model_uploads\":{";
@@ -3014,6 +3050,7 @@ void GameResources::Resize(int width,int height,const ARect& content) {
 void GameResources::Draw(d3dlite::Device& dev) {
     auto& a=*impl_;
     a.Pump();
+    if(modelTrimRequested.exchange(false,std::memory_order_relaxed))a.TrimModelCaches();
     a.ReapCancelledActorDecode();
     a.ReapCancelledPlayerModel();
     a.ReapCancelledEquipment();
@@ -3403,5 +3440,9 @@ bool GameResources::Key(int key) {
     if(a.page==0&&(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER)){a.ShowLogin();return true;}
     return false;
 }
-void GameResources::Pause(){impl_->CancelEntry(true);}
+void GameResources::Pause(){
+    modelTrimRequested.exchange(false,std::memory_order_relaxed);
+    impl_->TrimModelCaches();
+    impl_->CancelEntry(true);
+}
 bool GameResources::PollingNeeded()const{return impl_->auth.Busy() || impl_->game.Busy() || impl_->game.Connected();}

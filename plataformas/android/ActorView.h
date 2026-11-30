@@ -97,6 +97,8 @@ public:
                     const std::array<float,3>& position,float heading,const std::array<float,16>* local);
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
+    void BeginFrame();
+    std::uint64_t TrimUnusedModels();
     void Destroy();
     void Clear(){Destroy();}
 private:

@@ -15,17 +15,34 @@ struct ActorView::Impl {
     struct ResidentModel {
         std::unique_ptr<CharacterView> view;
         std::uint64_t lastDraw=0;
+        std::uint64_t lastDrawFrame=0;
     };
     // Keep the linked shader across model evictions for this view's GL lifetime.
     std::shared_ptr<const CharacterView::Program> program;
     std::map<std::string,ResidentModel> models;
     std::uint64_t drawOrder=0;
+    std::uint64_t frame=1;
     ActorViewStats stats;
     m2::world::FogEnvironment fog;
     m2::world::TerrainShadowLight light;bool lightingReady=false;
     std::size_t budget;
     explicit Impl(std::size_t value):budget(std::min(value,DefaultGpuBudget)){}
-    void RecordDraw(ResidentModel& model){model.lastDraw=++drawOrder;}
+    void RecordDraw(ResidentModel& model){model.lastDraw=++drawOrder;model.lastDrawFrame=frame;}
+    using ModelIterator=decltype(models.begin());
+    void Evict(ModelIterator it){
+        const auto& gpu=it->second.view->Stats();
+        const auto released=gpu.poseBytes+gpu.textureBytes+gpu.geometryBytes;
+        --stats.models;
+        ++stats.evictions;
+        stats.evictedBytes+=released;
+        stats.animations-=gpu.animations;
+        stats.poseBytes-=gpu.poseBytes;
+        stats.textureBytes-=gpu.textureBytes;
+        stats.geometryBytes-=gpu.geometryBytes;
+        stats.totalBytes-=released;
+        stats.clips.erase(it->first);
+        models.erase(it);
+    }
 };
 ActorView::ActorView(std::size_t gpuBudget):impl_(new Impl(gpuBudget)){}
 ActorView::~ActorView()=default;
@@ -307,21 +324,7 @@ bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protec
         ++evictions;
     }
     if(remaining>maximum||modelsRemaining>=MaxResidentModels)return false;
-    for(std::size_t i=0;i<evictions;++i){
-        const auto it=candidates[i];
-        const auto& stats=it->second.view->Stats();
-        const auto released=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
-        --a.stats.models;
-        ++a.stats.evictions;
-        a.stats.evictedBytes+=released;
-        a.stats.animations-=stats.animations;
-        a.stats.poseBytes-=stats.poseBytes;
-        a.stats.textureBytes-=stats.textureBytes;
-        a.stats.geometryBytes-=stats.geometryBytes;
-        a.stats.totalBytes-=released;
-        a.stats.clips.erase(it->first);
-        a.models.erase(it);
-    }
+    for(std::size_t i=0;i<evictions;++i)a.Evict(candidates[i]);
     return true;
 }
 std::optional<CharacterView::PreparedPose> ActorView::PrepareAnimation(const std::string& key,const std::string& clip,
@@ -383,8 +386,19 @@ void ActorView::Destroy(){
     a.models.clear();
     a.program.reset();
     a.drawOrder=0;
+    a.frame=1;
     a.stats={};
     a.fog={};
     a.light={};
     a.lightingReady=false;
+}
+void ActorView::BeginFrame(){++impl_->frame;}
+std::uint64_t ActorView::TrimUnusedModels(){
+    auto& a=*impl_;
+    const auto before=a.stats.totalBytes;
+    for(auto it=a.models.begin();it!=a.models.end();){
+        const auto candidate=it++;
+        if(candidate->second.lastDrawFrame!=a.frame)a.Evict(candidate);
+    }
+    return before-a.stats.totalBytes;
 }
