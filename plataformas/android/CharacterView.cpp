@@ -304,9 +304,9 @@ void CharacterView::Impl::BindLocalFrame(bool normals){
     }
     BindPose(localBuffer,{0,0,0},0,3,normals);
 }
-bool CharacterView::SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4& out)const{
-    m2::model::FrameSample sample;
-    if(hand>1||!impl_->localBuffer||!SamplePose(seconds,sample)||!impl_->PrepareLocalFrame(seconds,sample))return false;
+bool CharacterView::SampleSkeletalAttachment(double seconds,const m2::model::FrameSample& sample,
+                                             unsigned hand,m2::model::Matrix4& out)const{
+    if(hand>1||!impl_->localBuffer||!Ready()||!impl_->PrepareLocalFrame(seconds,sample))return false;
     out=impl_->localFrame.hands[hand];
     return true;
 }

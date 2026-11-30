@@ -39,7 +39,9 @@ public:
     // Local protagonist only: original Ninja bow attack and locomotion clips.
     bool ConfigureBowSkeleton(const m2::model::SkinMesh&,
                               const std::map<std::string,m2::model::LocalPoseAnimation>&,std::string&);
-    bool SampleSkeletalAttachment(double seconds,unsigned hand,m2::model::Matrix4&)const;
+    // Reuse the active clip sample obtained with SamplePose for these seconds.
+    bool SampleSkeletalAttachment(double seconds,const m2::model::FrameSample& sample,
+                                  unsigned hand,m2::model::Matrix4&)const;
     bool SampleSkeletalClipAttachment(const std::string&,const m2::model::FrameSample&,unsigned hand,m2::model::Matrix4&)const;
     bool SetAnimation(const std::string& name,double seconds=0,double blendSeconds=0,bool loop=true,bool restart=false,double playbackRate=-1);
     bool SetPlaybackRate(double rate);
