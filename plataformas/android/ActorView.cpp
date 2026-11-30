@@ -17,6 +17,8 @@ struct ActorView::Impl {
         std::unique_ptr<CharacterView> view;
         std::uint64_t lastDraw=0;
     };
+    // Keep the linked shader across model evictions for this view's GL lifetime.
+    std::shared_ptr<const CharacterView::Program> program;
     std::map<std::string,ResidentModel> models;
     std::uint64_t drawOrder=0;
     ActorViewStats stats;
@@ -141,7 +143,7 @@ bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedMo
         return false;
     }
     if(!candidate->LoadDecoded(clips[prepared.idleIndex].second,cached,error,cutouts,
-                               std::move(prepared.animations),clips))return false;
+                               std::move(prepared.animations),clips,&a.program))return false;
     Need(candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
     const auto& gpu=candidate->Stats();
     Need(gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
@@ -248,4 +250,13 @@ bool ActorView::SetLighting(const m2::world::TerrainShadowLight& light){
     if(!m2::world::ValidTerrainShadow(light))return false;impl_->light=light;impl_->lightingReady=true;
     for(auto& model:impl_->models)if(!model.second.view->SetLighting(light))return false;return true;
 }
-void ActorView::Destroy(){impl_->models.clear();impl_->drawOrder=0;impl_->stats={};impl_->fog={};impl_->light={};impl_->lightingReady=false;}
+void ActorView::Destroy(){
+    auto& a=*impl_;
+    a.models.clear();
+    a.program.reset();
+    a.drawOrder=0;
+    a.stats={};
+    a.fog={};
+    a.light={};
+    a.lightingReady=false;
+}

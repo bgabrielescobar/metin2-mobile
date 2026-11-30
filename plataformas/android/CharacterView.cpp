@@ -86,13 +86,27 @@ std::array<float,16> ModelMatrix(const std::array<float,3>& position,float angle
     return {c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1};
 }
 }
+struct CharacterView::Program {
+    EGLDisplay display=eglGetCurrentDisplay();
+    EGLContext context=eglGetCurrentContext();
+    GLuint id=0;
+    GLint camera=-1,model=-1,blend=-1,previousBlend=-1,previousWeight=-1,diffuse=-1,alphaCutout=-1,tint=-1;
+    m2foggl::Uniforms fog;
+    m2lightgl::Uniforms lighting;
+
+    bool MatchesContext()const{
+        return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
+    }
+    ~Program(){if(id&&MatchesContext())glDeleteProgram(id);}
+    static std::shared_ptr<const Program> Create(std::string& error);
+};
 struct CharacterView::Impl {
     double transitionClock=-1;
     static double RealTime(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
     double TransitionTime()const{return transitionClock>=0?transitionClock:RealTime();}
     struct Material {std::uint32_t first=0,count=0;GLuint texture=0;bool cutout=true;};
-    GLuint program=0,vao=0,uv=0,indices=0;
-    GLint camera=-1,model=-1,blend=-1,previousBlend=-1,previousWeight=-1,diffuse=-1,alphaCutout=-1,tint=-1;
+    std::shared_ptr<const Program> program;
+    GLuint vao=0,uv=0,indices=0;
     std::vector<GLuint> textures;std::vector<Material> materials;
     std::map<std::string,GLuint> poseBuffers;
     m2::model::PreparedSkinMesh skin;
@@ -107,8 +121,8 @@ struct CharacterView::Impl {
     bool PrepareLocalFrame(double seconds,const m2::model::FrameSample& sample);
     void BindLocalFrame(bool normals);
     m2::model::AnimationSet animations;CharacterViewStats stats;
-    m2::world::FogEnvironment fog; m2foggl::Uniforms fogUniforms;
-    m2::world::TerrainShadowLight light;m2lightgl::Uniforms lighting;bool lightingReady=false;
+    m2::world::FogEnvironment fog;
+    m2::world::TerrainShadowLight light;bool lightingReady=false;
     std::uint32_t previousFrame=std::numeric_limits<std::uint32_t>::max();
     struct Transition {GLuint buffer=0;m2::model::FrameSample frame{};float weight=0;};
     Transition GetTransition(double seconds)const;
@@ -153,10 +167,11 @@ struct CharacterView::Impl {
             if(indices)glDeleteBuffers(1,&indices);if(uv)glDeleteBuffers(1,&uv);
             if(localBuffer)glDeleteBuffers(1,&localBuffer);
             for(const auto& clip:poseBuffers)if(clip.second)glDeleteBuffers(1,&clip.second);
-            if(vao)glDeleteVertexArrays(1,&vao);if(program)glDeleteProgram(program);
+            if(vao)glDeleteVertexArrays(1,&vao);
         }
-        program=vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();animations=m2::model::AnimationSet{};
-        stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lighting={};lightingReady=false;transitionClock=-1;
+        program.reset();
+        vao=uv=indices=0;textures.clear();materials.clear();poseBuffers.clear();animations=m2::model::AnimationSet{};
+        stats={};previousFrame=std::numeric_limits<std::uint32_t>::max();light={};lightingReady=false;transitionClock=-1;
         localCurrent=localPrevious=nullptr;
         skin={};localClips.clear();localBuffer=0;localFrame={};localVertices.clear();localWeight=-1;localDirty=false;
     }
@@ -172,16 +187,8 @@ bool CharacterView::Load(const m2::model::ModelData& data,const TextureReader& r
     };
     return LoadDecoded(data,decode,error,alphaCutouts);
 }
-bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
-                                std::string& error,const std::vector<bool>& alphaCutouts,
-                                m2::model::AnimationSet animations,const ClipModels& clips){
-    auto& a=*impl_;a.Destroy();error.clear();
-    if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
-    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
-    if(!animations.Count()&&!animations.Reset(data,error))return false;
-    a.textures.reserve(data.materials.size());
-    a.materials.reserve(data.materials.size());
-    State state;
+std::shared_ptr<const CharacterView::Program> CharacterView::Program::Create(std::string& error){
+    auto program=std::make_shared<Program>();
     const std::string vertex=std::string("#version 300 es\n")+m2foggl::Vertex+m2lightgl::Vertex+R"(
 layout(location=0) in vec3 positionA;
 layout(location=1) in vec3 normalA;
@@ -218,20 +225,49 @@ in vec3 light;
 out vec4 color;
 void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0.3)discard;color=vec4(ApplyFog(texel.rgb*light*tint),alphaCutout!=0?texel.a:1.0);}
 )";
-    const auto vs=Shader(GL_VERTEX_SHADER,vertex.c_str(),error);if(!vs)return false;
-    const auto fs=Shader(GL_FRAGMENT_SHADER,fragment.c_str(),error);if(!fs){glDeleteShader(vs);return false;}
-    a.program=glCreateProgram();
-    if(!a.program){
+    const auto vs=Shader(GL_VERTEX_SHADER,vertex.c_str(),error);if(!vs)return {};
+    const auto fs=Shader(GL_FRAGMENT_SHADER,fragment.c_str(),error);if(!fs){glDeleteShader(vs);return {};}
+    const auto id=program->id=glCreateProgram();
+    if(!id){
         glDeleteShader(vs);
         glDeleteShader(fs);
         error="No se pudo reservar el programa gráfico del personaje.";
-        return false;
+        return {};
     }
-    glAttachShader(a.program,vs);glAttachShader(a.program,fs);glLinkProgram(a.program);glDeleteShader(vs);glDeleteShader(fs);
-    GLint okay=0;glGetProgramiv(a.program,GL_LINK_STATUS,&okay);if(!okay){error="No se pudo enlazar el shader del personaje.";a.Destroy();return false;}
-    a.camera=glGetUniformLocation(a.program,"camera");a.model=glGetUniformLocation(a.program,"model");a.blend=glGetUniformLocation(a.program,"frameBlend");a.diffuse=glGetUniformLocation(a.program,"diffuse");
-    a.previousBlend=glGetUniformLocation(a.program,"previousBlend");a.previousWeight=glGetUniformLocation(a.program,"previousWeight");
-    a.alphaCutout=glGetUniformLocation(a.program,"alphaCutout");a.tint=glGetUniformLocation(a.program,"tint");a.fogUniforms.Find(a.program);a.lighting.Find(a.program);
+    glAttachShader(id,vs);glAttachShader(id,fs);glLinkProgram(id);glDeleteShader(vs);glDeleteShader(fs);
+    GLint okay=0;
+    glGetProgramiv(id,GL_LINK_STATUS,&okay);
+    if(!okay){error="No se pudo enlazar el shader del personaje.";return {};}
+    program->camera=glGetUniformLocation(id,"camera");
+    program->model=glGetUniformLocation(id,"model");
+    program->blend=glGetUniformLocation(id,"frameBlend");
+    program->diffuse=glGetUniformLocation(id,"diffuse");
+    program->previousBlend=glGetUniformLocation(id,"previousBlend");
+    program->previousWeight=glGetUniformLocation(id,"previousWeight");
+    program->alphaCutout=glGetUniformLocation(id,"alphaCutout");
+    program->tint=glGetUniformLocation(id,"tint");
+    program->fog.Find(id);
+    program->lighting.Find(id);
+    return program;
+}
+bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
+                                std::string& error,const std::vector<bool>& alphaCutouts,
+                                m2::model::AnimationSet animations,const ClipModels& clips,
+                                std::shared_ptr<const Program>* sharedProgram){
+    auto& a=*impl_;a.Destroy();error.clear();
+    if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
+    if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
+    if(!animations.Count()&&!animations.Reset(data,error))return false;
+    a.textures.reserve(data.materials.size());
+    a.materials.reserve(data.materials.size());
+    State state;
+    if(sharedProgram&&*sharedProgram&&(*sharedProgram)->MatchesContext()){
+        a.program=*sharedProgram;
+    }else{
+        a.program=Program::Create(error);
+        if(!a.program)return false;
+        if(sharedProgram)*sharedProgram=a.program;
+    }
     glGenVertexArrays(1,&a.vao);glBindVertexArray(a.vao);
     glGenBuffers(1,&a.uv);glBindBuffer(GL_ARRAY_BUFFER,a.uv);glBufferData(GL_ARRAY_BUFFER,data.texCoords.size()*sizeof(m2::model::TexCoord),data.texCoords.data(),GL_STATIC_DRAW);
     glEnableVertexAttribArray(2);glVertexAttribPointer(2,2,GL_FLOAT,GL_FALSE,sizeof(m2::model::TexCoord),nullptr);
@@ -491,7 +527,7 @@ bool CharacterView::DrawAnimation(const std::string& name,const std::array<float
 bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<float,16>& worldToClip,
                                     const std::array<float,3>& position,float headingDegrees,
                                     const m2::model::FrameSample& sample,int width,int height,const std::array<float,16>* attachment,const std::array<float,3>& tint,const Transition& transition,bool skeletal){
-    auto& a=*this;if(eglGetCurrentContext()==EGL_NO_CONTEXT || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
+    auto& a=*this;if(eglGetCurrentContext()==EGL_NO_CONTEXT || !a.program || !a.lightingReady || width<=0 || height<=0 || !std::isfinite(headingDegrees) ||
         !std::all_of(worldToClip.begin(),worldToClip.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(position.begin(),position.end(),[](float value){return std::isfinite(value);}) ||
         !std::all_of(tint.begin(),tint.end(),[](float value){return std::isfinite(value)&&value>=0&&value<=1;}))return false;
@@ -500,14 +536,27 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
     glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
     glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
     glDisable(GL_BLEND);glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    glUseProgram(a.program);a.fogUniforms.Bind(a.fog);a.lighting.Bind(a.light);glUniformMatrix4fv(a.camera,1,GL_FALSE,worldToClip.data());auto model=ModelMatrix(position,headingDegrees);
-    if(attachment)model=m2::model::ComposeAttachment(model,*attachment);glUniformMatrix4fv(a.model,1,GL_FALSE,model.data());
-    glUniform1f(a.blend,skeletal?0.f:sample.alpha);glUniform1i(a.diffuse,0);glUniform3fv(a.tint,1,tint.data());glBindVertexArray(a.vao);
+    const auto& shader=*a.program;
+    glUseProgram(shader.id);
+    shader.fog.Bind(a.fog);
+    shader.lighting.Bind(a.light);
+    glUniformMatrix4fv(shader.camera,1,GL_FALSE,worldToClip.data());
+    auto model=ModelMatrix(position,headingDegrees);
+    if(attachment)model=m2::model::ComposeAttachment(model,*attachment);
+    glUniformMatrix4fv(shader.model,1,GL_FALSE,model.data());
+    glUniform1f(shader.blend,skeletal?0.f:sample.alpha);
+    glUniform1i(shader.diffuse,0);
+    glUniform3fv(shader.tint,1,tint.data());
+    glBindVertexArray(a.vao);
     const Transition active=skeletal?Transition{}:transition;
     if(skeletal){a.BindLocalFrame(true);++a.stats.skeletonDraws;}else a.BindPose(clip->second,sample,0,3,true);
-    a.BindTransition(active,a.previousBlend,a.previousWeight,true);
+    a.BindTransition(active,shader.previousBlend,shader.previousWeight,true);
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
-    for(const auto& material:a.materials){glUniform1i(a.alphaCutout,material.cutout?1:0);glBindTexture(GL_TEXTURE_2D,material.texture);glDrawElements(GL_TRIANGLES,material.count,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(material.first)*4));}
+    for(const auto& material:a.materials){
+        glUniform1i(shader.alphaCutout,material.cutout?1:0);
+        glBindTexture(GL_TEXTURE_2D,material.texture);
+        glDrawElements(GL_TRIANGLES,material.count,GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(material.first)*4));
+    }
     a.UnbindTransition(active,true);
     ++a.stats.draws;++a.stats.lightingDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;if(a.previousFrame!=sample.first){++a.stats.frameChanges;a.previousFrame=sample.first;}
     a.stats.sampledFrame=sample.first;a.stats.interpolation=sample.alpha;
