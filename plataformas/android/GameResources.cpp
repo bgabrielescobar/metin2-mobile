@@ -59,11 +59,14 @@
 #include <unistd.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <future>
 #include <map>
+#include <memory>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -226,6 +229,17 @@ struct GameResources::Impl {
         std::uint64_t gpuBytes=0;
         bool declaredBounds=false;
     };
+    struct ActorDecodeResult {
+        ActorView::Clips clips;
+        std::string failure;
+        std::uint64_t elapsedUs=0;
+        bool ready=false;
+    };
+    struct ActorDecodeJob {
+        std::string key;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<ActorDecodeResult> result;
+    };
     static constexpr std::size_t ActorDecodeLimit=64u*1024u*1024u;
     std::map<std::string,ActorAsset> actorAssets;
     std::array<std::optional<ActorAsset>,8> playerAssets;
@@ -233,6 +247,8 @@ struct GameResources::Impl {
     bool streamActorModels=false;
     std::set<std::string> unavailableActorModels;
     std::map<std::string,std::chrono::steady_clock::time_point> actorModelRetries;
+    std::optional<ActorDecodeJob> actorDecodeJob;
+    std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
     std::map<std::uint32_t,ActorClock> actorClocks;
@@ -543,6 +559,9 @@ struct GameResources::Impl {
             <<",\"actor_animation_changes\":"<<ActorFrameChanges()
             <<",\"actor_gpu_bytes\":"<<actorView.Stats().totalBytes<<",\"actor_model_evictions\":"<<actorView.Stats().evictions
             <<",\"actor_model_evicted_bytes\":"<<actorView.Stats().evictedBytes
+            <<",\"actor_decode_pending\":"<<(actorDecodeJob?"true":"false")
+            <<",\"actor_decode_jobs\":"<<actorDecodeJobs<<",\"actor_decode_discarded\":"<<actorDecodeDiscarded
+            <<",\"actor_decode_total_us\":"<<actorDecodeTotalUs
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"target_selected\":"<<(SelectedActor()?"true":"false")<<",\"target_kind\":"<<Quote(TargetKind())
@@ -633,6 +652,7 @@ struct GameResources::Impl {
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
         pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
         camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
+        ResetActorDecoding();
         actorView.Destroy();darkSummonView.Destroy();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
@@ -693,19 +713,29 @@ struct GameResources::Impl {
         }
         return true;
     }
-    bool AssetBytes(const std::string& path,std::vector<std::uint8_t>& bytes,std::string& failure,std::size_t maximum=64*1024*1024) {
-        AAsset* asset=AAssetManager_open(activity->assetManager,path.c_str(),AASSET_MODE_STREAMING);
+    static bool ReadAssetBytes(AAssetManager* manager,const std::string& path,std::vector<std::uint8_t>& bytes,
+                               std::string& failure,std::size_t maximum,const std::atomic_bool* cancelled=nullptr){
+        if(!manager){failure="No hay acceso al catálogo de recursos.";return false;}
+        if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+        std::unique_ptr<AAsset,decltype(&AAsset_close)> asset(
+            AAssetManager_open(manager,path.c_str(),AASSET_MODE_STREAMING),AAsset_close);
         if(!asset){failure="Falta un modelo original convertido";return false;}
-        const auto length=AAsset_getLength64(asset);
-        if(length<1 || std::uint64_t(length)>maximum){AAsset_close(asset);failure="Tamaño de recurso inválido";return false;}
+        const auto length=AAsset_getLength64(asset.get());
+        if(length<1||std::uint64_t(length)>maximum){failure="Tamaño de recurso inválido";return false;}
         bytes.resize(static_cast<std::size_t>(length));std::size_t offset=0;
         while(offset<bytes.size()){
-            const int count=AAsset_read(asset,bytes.data()+offset,std::min<std::size_t>(65536,bytes.size()-offset));
-            if(count<=0)break;offset+=count;
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
+            const int count=AAsset_read(asset.get(),bytes.data()+offset,std::min<std::size_t>(65536,bytes.size()-offset));
+            if(count<=0)break;
+            offset+=count;
         }
-        AAsset_close(asset);
+        if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
         if(offset!=bytes.size()){failure="Recurso incompleto";return false;}
         return true;
+    }
+    bool AssetBytes(const std::string& path,std::vector<std::uint8_t>& bytes,std::string& failure,
+                    std::size_t maximum=64*1024*1024){
+        return ReadAssetBytes(activity?activity->assetManager:nullptr,path,bytes,failure,maximum);
     }
     bool ModelBytes(const std::string& path,std::vector<std::uint8_t>& bytes){return AssetBytes(path,bytes,modelError);}
     bool MotionSpeed(const std::string& path,float& speed) {
@@ -750,14 +780,16 @@ struct GameResources::Impl {
             return true;
         };
     }
-    bool ReadActorClips(const ActorAsset& asset,ActorView::Clips& clips,std::string& failure){
+    static bool ReadActorClips(AAssetManager* manager,const ActorAsset& asset,ActorView::Clips& clips,
+                               std::string& failure,const std::atomic_bool* cancelled){
         std::vector<std::uint8_t> bytes;
         for(const auto& clip:asset.files){
-            if(!AssetBytes(clip.file,bytes,failure,clip.bytes))return false;
+            if(!ReadAssetBytes(manager,clip.file,bytes,failure,clip.bytes,cancelled))return false;
             if(bytes.size()!=clip.bytes||Hash(bytes.data(),bytes.size())!=clip.sha){
                 failure="El archivo de animación no coincide con el catálogo.";
                 return false;
             }
+            if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             m2::model::ModelData data;
             if(!m2::model::DecodeModel(bytes.data(),bytes.size(),data,failure))return false;
             if(asset.declaredBounds&&
@@ -771,7 +803,18 @@ struct GameResources::Impl {
         }
         return true;
     }
+    bool ReadActorClips(const ActorAsset& asset,ActorView::Clips& clips,std::string& failure){
+        return ReadActorClips(activity?activity->assetManager:nullptr,asset,clips,failure,nullptr);
+    }
+    void ResetActorDecoding(){
+        if(actorDecodeJob){
+            actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
+            actorDecodeJob.reset(); // Wait for the asset reader before ending this activity.
+        }
+        actorDecodeJobs=actorDecodeDiscarded=actorDecodeTotalUs=0;
+    }
     bool PrepareActors() {
+        ResetActorDecoding();
         actorView.Destroy();ResetPlayerModels();unavailableActorModels.clear();actorModelRetries.clear();actorError.clear();
         playerView.SetLighting(characterLight);remoteGearView.SetLighting(characterLight);
         if(!actorView.SetLighting(characterLight)){actorError="Luz Character original inválida";return false;}
@@ -1155,6 +1198,8 @@ struct GameResources::Impl {
     }
     void UpdateActorResidency(){
         if(!streamActorModels||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        if(actorDecodeJob&&actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+            return;
         std::vector<m2::model::ActorModelRequest> requests;
         const auto& terrain=terrainScene.Center();
         for(const auto& [vid,actor]:game.Actors()){
@@ -1176,29 +1221,63 @@ struct GameResources::Impl {
         }
         const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget);
         const auto now=std::chrono::steady_clock::now();
+        if(actorDecodeJob){
+            auto job=std::move(*actorDecodeJob);
+            actorDecodeJob.reset();
+            try{
+                auto decoded=job.result.get(); // The zero-duration poll above already completed.
+                actorDecodeTotalUs+=decoded.elapsedUs;
+                if(std::find(plan.begin(),plan.end(),job.key)==plan.end()||actorView.HasModel(job.key)){
+                    ++actorDecodeDiscarded;
+                    return;
+                }
+                const std::set<std::string> keep(plan.begin(),plan.end());
+                const auto& asset=actorAssets.at(job.key);
+                bool retryable=false;
+                if(!decoded.ready||
+                   !actorView.AddModel(job.key,decoded.clips,ActorTextures(),decoded.failure,asset.gpuBytes,{},&keep,&retryable)){
+                    actorError=job.key+": "+(decoded.failure.empty()?"No se pudo cargar el modelo.":decoded.failure);
+                    if(retryable){
+                        actorModelRetries[job.key]=now+std::chrono::seconds(2);
+                        return;
+                    }
+                    unavailableActorModels.insert(job.key);
+                }
+                actorModelRetries.erase(job.key);
+            }catch(const std::exception& cause){
+                actorError=job.key+": "+cause.what();
+                actorModelRetries[job.key]=now+std::chrono::seconds(2);
+            }
+            return;
+        }
+
         const auto next=std::find_if(plan.begin(),plan.end(),[this,now](const auto& key){
             if(actorView.HasModel(key))return false;
             const auto retry=actorModelRetries.find(key);
             return retry==actorModelRetries.end()||now>=retry->second;
         });
         if(next==plan.end())return;
-        const std::set<std::string> keep(plan.begin(),plan.end());
-        const auto& asset=actorAssets.at(*next);
-        // The render thread uploads at most one new model before the two
-        // passes, so both body and shadow use the same resident models.
-        std::string failure;
-        ActorView::Clips clips;
-        bool retryable=false;
-        if(!ReadActorClips(asset,clips,failure)||
-           !actorView.AddModel(*next,clips,ActorTextures(),failure,asset.gpuBytes,{},&keep,&retryable)){
-            actorError=*next+": "+(failure.empty()?"No se pudo reservar memoria gráfica.":failure);
-            if(retryable){
-                actorModelRetries[*next]=now+std::chrono::seconds(2);
-                return;
-            }
-            unavailableActorModels.insert(*next);
+        try{
+            ActorDecodeJob job;
+            job.key=*next;
+            job.cancelled=std::make_shared<std::atomic_bool>(false);
+            // Copy catalog metadata and share only the asset manager handle.
+            // Each worker opens its own AAsset. The GL view and packs stay on the render thread.
+            job.result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,asset=actorAssets.at(*next),cancelled=job.cancelled]{
+                    ActorDecodeResult decoded;
+                    const auto started=std::chrono::steady_clock::now();
+                    decoded.ready=ReadActorClips(manager,asset,decoded.clips,decoded.failure,cancelled.get());
+                    decoded.elapsedUs=std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now()-started).count();
+                    return decoded;
+                });
+            actorDecodeJob.emplace(std::move(job));
+            ++actorDecodeJobs;
+        }catch(const std::exception& cause){
+            actorError=*next+": "+cause.what();
+            actorModelRetries[*next]=now+std::chrono::seconds(2);
         }
-        actorModelRetries.erase(*next);
     }
 #include "RemotePlayers.inc"
 #include "RemoteEquipment.inc"
@@ -2362,7 +2441,7 @@ struct GameResources::Impl {
 };
 
 GameResources::GameResources():impl_(new Impl){}
-GameResources::~GameResources()=default;
+GameResources::~GameResources(){impl_->ResetActorDecoding();}
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;a.activity=activity;a.directory=activity->internalDataPath?activity->internalDataPath:"";
     a.error.clear();a.ready=false;a.textures.clear();a.sprites.clear();a.records.clear();a.packs.clear();a.exitPressed=false;
@@ -2533,7 +2612,10 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     }
     a.Report();a.GameReport();a.WorldReport();return a.ready;
 }
-void GameResources::Term() { auto& a=*impl_;a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+void GameResources::Term() {
+    auto& a=*impl_;
+    a.ResetActorDecoding();
+    a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);
