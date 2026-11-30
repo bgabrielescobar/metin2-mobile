@@ -369,11 +369,13 @@
             if(retry!=remoteEquipmentRetry.end()&&now<retry->second)continue;
             const auto budget=remoteGearView.AvailableModelBytes(keep);
             if(!budget)return;
-            try{
-                StartRemoteEquipment(request,budget);
-            }catch(const std::exception& cause){
-                RetryRemoteEquipment(request.key,now,cause.what());
-            }
+            RequestModelPreparation(ModelUpload::Equipment,[this,request,budget,now]{
+                try{
+                    StartRemoteEquipment(request,budget);
+                }catch(const std::exception& cause){
+                    RetryRemoteEquipment(request.key,now,cause.what());
+                }
+            });
             return;
         }
     }

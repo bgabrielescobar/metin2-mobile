@@ -264,10 +264,16 @@ struct GameResources::Impl {
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
+        std::uint64_t preparationDeferred=0;
     };
     static constexpr auto ModelUploadCount=static_cast<std::size_t>(ModelUpload::Count);
     std::array<ModelUploadStats,ModelUploadCount> modelUploadStats{};
     std::size_t nextModelUpload=0;
+    // Count ready results and partial uploads too: both may still hold CPU buffers.
+    static constexpr unsigned MaxOutstandingModelPreparations=2;
+    std::array<std::function<void()>,ModelUploadCount> modelPreparationRequests;
+    std::size_t nextModelPreparation=0;
+    unsigned peakModelPreparations=0;
     bool modelUploadUsed=false;
     struct ActorFrameMotion {
         std::string clip;
@@ -910,6 +916,9 @@ struct GameResources::Impl {
         modelUploadStats={};
         modelUploadUsed=false;
         nextModelUpload=0;
+        modelPreparationRequests={};
+        nextModelPreparation=0;
+        peakModelPreparations=0;
     }
     void JoinActorDecoding(){
         if(actorDecodeJob){
@@ -1456,15 +1465,20 @@ struct GameResources::Impl {
 
         const auto next=std::find_if(plan.begin(),plan.end(),[this](const auto& key){return !actorView.HasModel(key);});
         if(next==plan.end())return;
+        RequestModelPreparation(ModelUpload::Actor,[this,key=*next,now]{
+            StartActorDecode(key,now);
+        });
+    }
+    void StartActorDecode(const std::string& key,std::chrono::steady_clock::time_point now){
         try{
             ActorDecodeJob job;
-            job.key=*next;
-            job.observedTarget=selectedVid;
+            job.key=key;
+            job.observedTarget=game.Target().requestedVid;
             job.cancelled=std::make_shared<std::atomic_bool>(false);
             // Each worker owns its AAsset handles and diagnostic records.
             // PackReader permits concurrent reads. Init and Term join before reopening or closing packs.
             job.result=std::async(std::launch::async,
-                [manager=activity?activity->assetManager:nullptr,asset=actorAssets.at(*next),cancelled=job.cancelled,
+                [manager=activity?activity->assetManager:nullptr,asset=actorAssets.at(key),cancelled=job.cancelled,
                  npc=&npcPack,monster=&monsterPack]{
                     ActorDecodeResult decoded;
                     const auto started=std::chrono::steady_clock::now();
@@ -1481,8 +1495,7 @@ struct GameResources::Impl {
             actorDecodeJob.emplace(std::move(job));
             ++actorDecodeJobs;
         }catch(const std::exception& cause){
-            actorError=*next+": "+cause.what();
-            actorModelRetries[*next]=now+std::chrono::seconds(2);
+            FailActorLoad(key,cause.what(),true,now);
         }
     }
 #include "RemoteEquipment.inc"
@@ -2682,16 +2695,50 @@ struct GameResources::Impl {
                 case ModelUpload::Count: break;
             }
         }
+        StartRequestedModelPreparations();
+    }
+    void RequestModelPreparation(ModelUpload kind,std::function<void()> start){
+        // Admission happens after all categories have polled their current uploads.
+        modelPreparationRequests[static_cast<std::size_t>(kind)]=std::move(start);
+    }
+    unsigned OutstandingModelPreparations()const{
+        return unsigned(bool(actorDecodeJob||pendingActorUpload))+
+               unsigned(bool(remotePlayerJob||remotePlayerUpload))+
+               unsigned(bool(remoteEquipmentJob||remoteEquipmentUpload))+
+               unsigned(bool(groundLoadJob||groundUpload))+
+               unsigned(bool(darkSummonModelJob||darkSummonModelUpload));
+    }
+    void StartRequestedModelPreparations(){
+        const auto first=nextModelPreparation;
+        for(std::size_t offset=0;offset<ModelUploadCount;++offset){
+            const auto index=(first+offset)%ModelUploadCount;
+            auto start=std::exchange(modelPreparationRequests[index],{});
+            if(!start)continue;
+            const auto kind=static_cast<ModelUpload>(index);
+            const bool remoteBusy=(kind==ModelUpload::Player&&remoteEquipmentJob)||
+                                  (kind==ModelUpload::Equipment&&remotePlayerJob);
+            if(remoteBusy||OutstandingModelPreparations()>=MaxOutstandingModelPreparations){
+                ++modelUploadStats[index].preparationDeferred;
+                continue;
+            }
+            nextModelPreparation=(index+1)%ModelUploadCount;
+            start();
+            peakModelPreparations=std::max(peakModelPreparations,OutstandingModelPreparations());
+        }
     }
     std::string ModelUploadReport()const{
         constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons"};
         std::ostringstream out;
-        out<<",\"streamed_model_uploads\":{";
+        out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
+           <<",\"streamed_model_preparations\":"<<OutstandingModelPreparations()
+           <<",\"streamed_model_preparations_peak\":"<<peakModelPreparations
+           <<",\"streamed_model_uploads\":{";
         for(std::size_t i=0;i<names.size();++i){
             if(i)out<<',';
             const auto& stats=modelUploadStats[i];
             out<<Quote(names[i])<<":{\"attempts\":"<<stats.attempts<<",\"total_us\":"<<stats.totalUs
-               <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred<<'}';
+               <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred
+               <<",\"preparation_deferred_frames\":"<<stats.preparationDeferred<<'}';
         }
         out<<'}';
         return out.str();

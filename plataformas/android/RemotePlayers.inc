@@ -209,6 +209,11 @@
 
         const auto budget=playerView.AvailableModelBytes(keep);
         if(!budget)return;
+        RequestModelPreparation(ModelUpload::Player,[this,candidate,budget]{
+            StartRemotePlayerPreparation(candidate,budget);
+        });
+    }
+    void StartRemotePlayerPreparation(unsigned candidate,std::uint64_t budget){
         try{
             RemotePlayerJob job;
             job.race=candidate;

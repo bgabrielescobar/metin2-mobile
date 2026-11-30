@@ -148,17 +148,20 @@
             if(!wanted[index]||darkSummonActors[index]||failedDarkSummonModels[index]||now<darkSummonRetry[index])continue;
             const auto budget=darkSummonView.AvailableModelBytes(keep);
             if(!budget)return;
-            try{
-                DarkSummonModelJob job{index,std::make_shared<std::atomic_bool>(false),{}};
-                job.result=std::async(std::launch::async,
-                    [manager=activity?activity->assetManager:nullptr,index,budget,cancelled=job.cancelled]{
-                        return PrepareDarkSummonModel(manager,index,budget,*cancelled);
-                    });
-                darkSummonModelJob.emplace(std::move(job));
-            }catch(const std::exception& cause){
-                FailDarkSummonModel(index,cause.what(),true);
-            }
+            RequestModelPreparation(ModelUpload::Summon,[this,index,budget]{StartDarkSummonPreparation(index,budget);});
             return;
+        }
+    }
+    void StartDarkSummonPreparation(unsigned index,std::uint64_t budget){
+        try{
+            DarkSummonModelJob job{index,std::make_shared<std::atomic_bool>(false),{}};
+            job.result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,index,budget,cancelled=job.cancelled]{
+                    return PrepareDarkSummonModel(manager,index,budget,*cancelled);
+                });
+            darkSummonModelJob.emplace(std::move(job));
+        }catch(const std::exception& cause){
+            FailDarkSummonModel(index,cause.what(),true);
         }
     }
 

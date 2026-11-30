@@ -155,24 +155,27 @@
             if(groundUnavailable.count(key))continue;
             const auto retry=groundRetry.find(key);
             if(retry!=groundRetry.end()&&now<retry->second)continue;
-            try{
-                GroundLoadJob job;
-                job.key=key;
-                job.cancelled=std::make_shared<std::atomic_bool>(false);
-                job.result=std::async(std::launch::async,
-                    [manager=activity?activity->assetManager:nullptr,asset=groundModels.at(key),cancelled=job.cancelled]{
-                        return PrepareGroundModel(manager,asset,*cancelled);
-                    });
-                groundLoadJob.emplace(std::move(job));
-            }catch(const std::exception& cause){
-                FailGroundLoad(key,cause.what(),true);
-            }
+            RequestModelPreparation(ModelUpload::Ground,[this,key]{StartGroundPreparation(key);});
             return;
         }
         if(groundLoadJob||groundUpload){
             groundLoadJob.reset();
             groundUpload.reset();
             ++groundLoadDiscarded;
+        }
+    }
+    void StartGroundPreparation(const std::string& key){
+        try{
+            GroundLoadJob job;
+            job.key=key;
+            job.cancelled=std::make_shared<std::atomic_bool>(false);
+            job.result=std::async(std::launch::async,
+                [manager=activity?activity->assetManager:nullptr,asset=groundModels.at(key),cancelled=job.cancelled]{
+                    return PrepareGroundModel(manager,asset,*cancelled);
+                });
+            groundLoadJob.emplace(std::move(job));
+        }catch(const std::exception& cause){
+            FailGroundLoad(key,cause.what(),true);
         }
     }
     std::vector<GroundCandidate> CollectGroundItems(){
