@@ -5,6 +5,10 @@
 
 namespace m2::model {
 namespace {
+bool UnitWeight(float weight){
+    return std::isfinite(weight)&&weight>=0&&weight<=1;
+}
+
 bool ValidTransform(const LocalTransform& t){
     if(t.flags&~7u)return false;
     for(float v:t.position)if(!std::isfinite(v)||std::abs(v)>1e6f)return false;
@@ -40,9 +44,42 @@ bool ValidBinding(const LocalPoseAnimation& clip){
 }
 
 bool ValidBoneWeights(const std::vector<float>& weights,std::size_t boneCount){
-    return boneCount<=512&&weights.size()==boneCount&&std::all_of(weights.begin(),weights.end(),[](float weight){
-        return std::isfinite(weight)&&weight>=0&&weight<=1;
-    });
+    return boneCount<=512&&weights.size()==boneCount&&std::all_of(weights.begin(),weights.end(),UnitWeight);
+}
+
+bool BuildBoneWeights(const std::vector<SkeletonBone>& skeleton,float defaultWeight,
+                      const std::vector<BoneBranchWeight>& overrides,
+                      std::vector<float>& output,std::string& error){
+    output.clear();
+    error.clear();
+    const auto fail=[&](const char* reason){error=reason;return false;};
+    const auto count=skeleton.size();
+    if(count==0||count>512||overrides.size()>count||!UnitWeight(defaultWeight))
+        return fail("Dimensiones o peso base inválidos para la máscara");
+
+    std::vector<float> weights(count,-1.f);
+    for(const auto& rule:overrides){
+        if(rule.bone.empty()||!UnitWeight(rule.weight))
+            return fail("Nombre o peso inválido en la máscara");
+        std::size_t index=count;
+        for(std::size_t i=0;i<count;++i){
+            if(skeleton[i].name!=rule.bone)continue;
+            if(index!=count)return fail("Nombre de hueso ambiguo en la máscara");
+            index=i;
+        }
+        if(index==count)return fail("Hueso de máscara ausente en el esqueleto");
+        if(weights[index]>=0)return fail("Hueso de máscara repetido");
+        weights[index]=rule.weight;
+    }
+
+    for(std::size_t i=0;i<count;++i){
+        const int parent=skeleton[i].parent;
+        if(parent< -1||parent>=static_cast<int>(i))
+            return fail("Jerarquía inválida para la máscara");
+        if(weights[i]<0)weights[i]=parent<0?defaultWeight:weights[parent];
+    }
+    output=std::move(weights);
+    return true;
 }
 
 bool SampleLocalControls(const LocalPoseAnimation& reference,
@@ -55,7 +92,7 @@ bool SampleLocalControls(const LocalPoseAnimation& reference,
     std::vector<const LocalPoseAnimation*> validated{&reference};
     std::vector<const WeightedLocalControl*> active;
     for(const auto& control:controls){
-        if(!std::isfinite(control.weight)||control.weight<0||control.weight>1)return fail();
+        if(!UnitWeight(control.weight))return fail();
         if(control.boneWeights&&!ValidBoneWeights(*control.boneWeights,reference.skeleton.size()))return fail();
         if(control.weight<=.001f)continue;
         if(!control.clip)return fail();

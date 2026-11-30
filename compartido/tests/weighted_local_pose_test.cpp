@@ -118,10 +118,13 @@ void CheckBoneMasks(){
     const auto locomotion=Fixture(4,8,true);
     auto gesture=Fixture(30,40,true);
     gesture.transforms[1]=Translation(0,14);
-    const auto torsoOnly=std::make_shared<const std::vector<float>>(std::initializer_list<float>{0,1});
-    const auto partialTorso=std::make_shared<const std::vector<float>>(std::initializer_list<float>{0,.5f});
     SkeletalPose pose;
     std::string error;
+    std::vector<float> weights;
+    Check(BuildBoneWeights(locomotion.skeleton,0,{{"tip",1}},weights,error),"Build the gesture mask by name");
+    const auto torsoOnly=std::make_shared<const std::vector<float>>(weights);
+    Check(BuildBoneWeights(locomotion.skeleton,0,{{"tip",.5f}},weights,error),"Build a fractional branch mask");
+    const auto partialTorso=std::make_shared<const std::vector<float>>(weights);
     Check(SampleLocalControls(locomotion,{{&locomotion,{0,1,.5f},1},{&gesture,{},1,torsoOnly}},pose,error),
           "Mix a masked gesture over a walking pose");
     Near(pose.world[0][12],6,"The gesture cannot change root locomotion");
@@ -135,12 +138,44 @@ void CheckBoneMasks(){
           "Mask size must match the skeleton");
 
     LocalPosePlayback playback;
-    Check(playback.Play(gesture,0,0,1,{0,1}),"Register a masked control");
+    Check(playback.Play(gesture,0,0,1,*torsoOnly),"Register a mask built from the hierarchy");
     Check(!playback.Play(locomotion,.25,1,1,{1,-1}),"Invalid mask leaves playback intact");
     Check(playback.Play(locomotion,.5,1,1),"Fade from a masked control to a full clip");
     Check(playback.Evaluate(locomotion,1,pose,error),"Evaluate masked outgoing control");
     Near(pose.world[0][12],6,"The outgoing mask persists through its fade");
     Near(pose.world[1][13],12,"The outgoing control can still affect the torso");
+}
+
+void CheckBranchMaskInheritance(){
+    std::vector<SkeletonBone> skeleton(8);
+    skeleton[0].name="root";
+    skeleton[1].name="torso"; skeleton[1].parent=0;
+    skeleton[2].name="leg"; skeleton[2].parent=0;
+    skeleton[3].name="arm"; skeleton[3].parent=1;
+    skeleton[4].name="hand"; skeleton[4].parent=3;
+    skeleton[5].name="finger"; skeleton[5].parent=4;
+    skeleton[6].name="other_root";
+    skeleton[7].name="head"; skeleton[7].parent=1;
+
+    std::vector<float> weights;
+    std::string error;
+    const std::vector<float> expected{0,1,0,1,0,0,0,.5f};
+    Check(BuildBoneWeights(skeleton,0,{{"hand",0},{"head",.5f},{"torso",1}},weights,error)&&weights==expected,
+          "Nested exclusions and partial weights override the torso only in their branches");
+    Check(BuildBoneWeights(skeleton,0,{{"torso",1},{"head",.5f},{"hand",0}},weights,error)&&weights==expected,
+          "Branch mask meaning is independent of override order");
+    Check(!BuildBoneWeights(skeleton,0,{{"missing",1}},weights,error)&&weights.empty()&&!error.empty(),
+          "Unknown bone clears previous mask");
+    Check(!BuildBoneWeights(skeleton,0,{{"hand",0},{"hand",1}},weights,error),"Duplicate override fails");
+    Check(!BuildBoneWeights(skeleton,0,{{"arm",std::numeric_limits<float>::quiet_NaN()}},weights,error),
+          "Non-finite branch weight fails");
+    skeleton[6].name="torso";
+    Check(!BuildBoneWeights(skeleton,0,{{"torso",1}},weights,error),"Ambiguous bone name fails");
+    skeleton[6].name="other_root";
+    Check(BuildBoneWeights(skeleton,.25f,{},weights,error)&&weights==std::vector<float>(8,.25f)&&error.empty(),
+          "Every root and its descendants inherit the default without overrides");
+    skeleton[0].parent=4;
+    Check(!BuildBoneWeights(skeleton,0,{},weights,error)&&weights.empty(),"Invalid hierarchy fails");
 }
 }
 int main(){
@@ -177,6 +212,7 @@ int main(){
         CheckInterruptedPlayback();
         CheckRateChanges();
         CheckBoneMasks();
+        CheckBranchMaskInheritance();
         std::cout<<"PASS weighted local poses, sparse tracks, hierarchy, quaternion signs and input validation\n";
         return 0;
     }catch(const std::exception& error){
