@@ -1,37 +1,83 @@
     ActorView darkSummonView;
-    std::array<bool,2> darkSummonLoadAttempted{};
-    std::array<ActorAsset,2> darkSummonActors;
+    std::array<bool,2> failedDarkSummonModels{};
+    std::array<std::optional<ActorAsset>,2> darkSummonActors;
 
+    struct DarkSummonModelResult {
+        ActorView::PreparedModel model;
+        ActorAsset asset;
+        std::string error;
+        bool ready=false;
+    };
+    struct DarkSummonModelJob {
+        unsigned index;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<DarkSummonModelResult> result;
+    };
+    struct DarkSummonModelUpload {
+        unsigned index;
+        std::unique_ptr<ActorView::PendingUpload> model;
+        ActorAsset asset;
+    };
+    std::optional<DarkSummonModelJob> darkSummonModelJob;
+    std::optional<DarkSummonModelUpload> darkSummonModelUpload;
+    std::array<std::chrono::steady_clock::time_point,2> darkSummonRetry{};
+    std::string darkSummonModelError;
+
+    static std::string DarkSummonModelKey(unsigned index){
+        return "summon_"+std::to_string(m2::net::DarkSummonMaleRace+index);
+    }
+    void ReapCancelledDarkSummonLoad(){
+        if(darkSummonModelJob&&darkSummonModelJob->cancelled->load(std::memory_order_relaxed)&&
+           darkSummonModelJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            darkSummonModelJob.reset();
+    }
+    void JoinDarkSummonLoad(){
+        darkSummonModelUpload.reset();
+        if(!darkSummonModelJob)return;
+        darkSummonModelJob->cancelled->store(true,std::memory_order_relaxed);
+        darkSummonModelJob.reset();
+    }
     void ResetDarkSummonModels(){
+        if(darkSummonModelJob)darkSummonModelJob->cancelled->store(true,std::memory_order_relaxed);
+        ReapCancelledDarkSummonLoad();
+        darkSummonModelUpload.reset();
         darkSummonView.Destroy();
         darkSummonActors={};
-        darkSummonLoadAttempted={};
+        failedDarkSummonModels={};
+        darkSummonRetry={};
+        darkSummonModelError.clear();
         darkSummonView.SetLighting(characterLight);
     }
 
-    bool EnsureDarkSummonModel(unsigned race){
+    static DarkSummonModelResult PrepareDarkSummonModel(AAssetManager* manager,unsigned index,
+        std::uint64_t budget,const std::atomic_bool& cancelled){
         using namespace m2::model;
-        const auto i=race-m2::net::DarkSummonMaleRace;
-        const auto key=std::to_string(race);
-        if(darkSummonLoadAttempted[i])return darkSummonView.HasModel(key);
-        darkSummonLoadAttempted[i]=true;
-        const auto reader=[this](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& error){
+        DarkSummonModelResult result;
+        const auto race=std::to_string(m2::net::DarkSummonMaleRace+index);
+        const auto reader=[manager,&cancelled](const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& error){
             if(entry.rfind("ymir work/monster/dark_sura/",0)!=0&&entry.rfind("ymir work/monster/dark_sura_w/",0)!=0){
                 error="Textura fuera del catálogo de Invocación oscura";
                 return false;
             }
-            return AssetBytes("dark-summon/textures/"+entry,bytes,error,16*1024*1024);
+            return ReadAssetBytes(manager,"dark-summon/textures/"+entry,bytes,error,ActorView::MaxTextureBytes,&cancelled);
         };
         constexpr std::array clips{ActorMotion::Idle,ActorMotion::Walk,ActorMotion::Run,ActorMotion::Attack,
                                    ActorMotion::Attack2,ActorMotion::Damage,ActorMotion::Dead};
-        auto& asset=darkSummonActors[i];
+        auto& asset=result.asset;
         ActorView::Clips animations;
+        std::uint64_t poseBytes=0;
         for(auto motion:clips){
             const std::string name=ActorMotionName(motion);
             std::vector<std::uint8_t> bytes;
             ModelData clip;
-            if(!AssetBytes("dark-summon/"+key+"/"+name+".m2model",bytes,actorError,16*1024*1024)||
-               !DecodeModel(bytes.data(),bytes.size(),clip,actorError))return false;
+            if(!ReadAssetBytes(manager,"dark-summon/"+race+"/"+name+".m2model",bytes,result.error,16*1024*1024,&cancelled)||
+               !DecodeModel(bytes.data(),bytes.size(),clip,result.error,DefaultModelByteLimit,&cancelled))return result;
+            const auto clipBytes=clip.poses.size()*sizeof(PoseVertex);
+            if(clipBytes>budget-poseBytes){
+                result.error="Las poses de la invocación exceden el presupuesto";
+                return result;
+            }
+            poseBytes+=clipBytes;
             const std::array<float,3> low{clip.minX,clip.minY,clip.minZ},high{clip.maxX,clip.maxY,clip.maxZ};
             for(unsigned axis=0;axis<3;++axis){
                 asset.minimum[axis]=animations.empty()?low[axis]:std::min(asset.minimum[axis],low[axis]);
@@ -40,7 +86,80 @@
             asset.durations[unsigned(motion)]=clip.duration;
             animations.emplace_back(name,std::move(clip));
         }
-        return darkSummonView.AddModel(key,animations,reader,actorError);
+        result.ready=ActorView::PrepareModel(std::move(animations),reader,result.model,result.error,0,cancelled,budget);
+        return result;
+    }
+    void FailDarkSummonModel(unsigned index,const std::string& error,bool retryable){
+        darkSummonModelError=DarkSummonModelKey(index)+": "+(error.empty()?"No se pudo cargar la invocación.":error);
+        if(retryable)darkSummonRetry[index]=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        else failedDarkSummonModels[index]=true;
+    }
+    void UpdateDarkSummonModels(){
+        const auto& wanted=frameDarkSummonRaces;
+        if(darkSummonModelUpload){
+            auto& upload=*darkSummonModelUpload;
+            if(!wanted[upload.index]){
+                darkSummonModelUpload.reset();
+                return;
+            }
+            if(DeferModelUpload(ModelUpload::Summon))return;
+            std::string error;
+            const auto progress=StepStreamedModel(ModelUpload::Summon,darkSummonView,*upload.model,error);
+            if(progress==ActorView::UploadProgress::Pending)return;
+            if(progress==ActorView::UploadProgress::Complete)darkSummonActors[upload.index]=std::move(upload.asset);
+            else FailDarkSummonModel(upload.index,error,false);
+            darkSummonModelUpload.reset();
+            return;
+        }
+        if(darkSummonModelJob){
+            if(!wanted[darkSummonModelJob->index])darkSummonModelJob->cancelled->store(true,std::memory_order_relaxed);
+            ReapCancelledDarkSummonLoad();
+            if(darkSummonModelJob&&(darkSummonModelJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready||
+                                   DeferModelUpload(ModelUpload::Summon)))return;
+        }
+        std::set<std::string> keep;
+        for(unsigned index=0;index<darkSummonActors.size();++index){
+            if(darkSummonActors[index])keep.insert(DarkSummonModelKey(index));
+        }
+        if(darkSummonModelJob){
+            auto job=std::move(*darkSummonModelJob);
+            darkSummonModelJob.reset();
+            if(job.cancelled->load(std::memory_order_relaxed))return;
+            const auto key=DarkSummonModelKey(job.index);
+            try{
+                auto result=job.result.get();
+                bool retryable=false;
+                if(result.ready&&result.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                    auto pending=BeginStreamedModel(ModelUpload::Summon,darkSummonView,key,std::move(result.model),
+                        result.error,keep,&retryable);
+                    if(pending)darkSummonModelUpload.emplace(DarkSummonModelUpload{job.index,std::move(pending),std::move(result.asset)});
+                    else FailDarkSummonModel(job.index,result.error,retryable);
+                }else if(result.ready&&UploadStreamedModel(ModelUpload::Summon,darkSummonView,key,std::move(result.model),
+                                                           result.error,keep,&retryable)){
+                    darkSummonActors[job.index]=std::move(result.asset);
+                }else FailDarkSummonModel(job.index,result.error,retryable);
+            }catch(const std::exception& cause){
+                FailDarkSummonModel(job.index,cause.what(),true);
+            }
+            return;
+        }
+        const auto now=std::chrono::steady_clock::now();
+        for(unsigned index=0;index<wanted.size();++index){
+            if(!wanted[index]||darkSummonActors[index]||failedDarkSummonModels[index]||now<darkSummonRetry[index])continue;
+            const auto budget=darkSummonView.AvailableModelBytes(keep);
+            if(!budget)return;
+            try{
+                DarkSummonModelJob job{index,std::make_shared<std::atomic_bool>(false),{}};
+                job.result=std::async(std::launch::async,
+                    [manager=activity?activity->assetManager:nullptr,index,budget,cancelled=job.cancelled]{
+                        return PrepareDarkSummonModel(manager,index,budget,*cancelled);
+                    });
+                darkSummonModelJob.emplace(std::move(job));
+            }catch(const std::exception& cause){
+                FailDarkSummonModel(index,cause.what(),true);
+            }
+            return;
+        }
     }
 
     static LocalRenderPose ScaleSummonActor(const m2::net::GameActor& actor,LocalRenderPose pose){

@@ -260,7 +260,7 @@ struct GameResources::Impl {
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
-    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Count };
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
@@ -300,6 +300,7 @@ struct GameResources::Impl {
         std::optional<std::size_t> renderIndex;
     };
     std::vector<FrameActor> frameActors;
+    std::array<bool,2> frameDarkSummonRaces{};
     std::vector<FrameActorRender> frameActorRenders;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
@@ -626,6 +627,9 @@ struct GameResources::Impl {
             <<ModelUploadReport()
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
+            <<",\"dark_summon_models\":"<<darkSummonView.Stats().models
+            <<",\"dark_summon_model_pending\":"<<((darkSummonModelJob||darkSummonModelUpload)?"true":"false")
+            <<",\"dark_summon_model_error\":"<<Quote(darkSummonModelError)
             <<",\"remote_player_pending\":"<<(remotePlayerJob&&!remotePlayerJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"remote_player_upload_pending\":"<<(remotePlayerUpload?"true":"false")
             <<",\"remote_player_upload_sliced\":"<<remotePlayerSliced
@@ -727,7 +731,7 @@ struct GameResources::Impl {
         pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
         camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
         ResetActorDecoding();
-        actorView.Destroy();darkSummonView.Destroy();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
+        actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();streamActorModels=false;unavailableActorModels.clear();actorModelRetries.clear();actorAssets.clear();actorRaces.clear();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();actorManifestSha.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
         enemyWalkDraws=enemyRunDraws=0;
@@ -1298,11 +1302,16 @@ struct GameResources::Impl {
     }
     void BeginActorFrame(){
         frameActors.clear();
+        frameDarkSummonRaces={};
         frameActorRenders.clear();
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto& actors=game.Actors();
         frameActors.reserve(actors.size());
-        for(const auto& entry:actors)frameActors.push_back({&entry.second,{},false,{},{}});
+        for(const auto& entry:actors){
+            const auto& actor=entry.second;
+            frameActors.push_back({&actor,{},false,{},{}});
+            if(m2::net::IsDarkSummonRace(actor.race))frameDarkSummonRaces[actor.race-m2::net::DarkSummonMaleRace]=true;
+        }
     }
     const FrameActor* FindFrameActor(std::uint32_t vid)const{
         const auto found=std::lower_bound(frameActors.begin(),frameActors.end(),vid,
@@ -2669,12 +2678,13 @@ struct GameResources::Impl {
                 case ModelUpload::Player: LoadVisiblePlayerModel(); break;
                 case ModelUpload::Equipment: LoadVisiblePlayerEquipment(); break;
                 case ModelUpload::Ground: UpdateGroundLoads(ground); break;
+                case ModelUpload::Summon: UpdateDarkSummonModels(); break;
                 case ModelUpload::Count: break;
             }
         }
     }
     std::string ModelUploadReport()const{
-        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground"};
+        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons"};
         std::ostringstream out;
         out<<",\"streamed_model_uploads\":{";
         for(std::size_t i=0;i<names.size();++i){
@@ -2722,6 +2732,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinDarkSummonLoad();
     impl_->JoinGroundLoad();
     impl_->JoinRemotePlayer();
     impl_->JoinRemoteEquipment();
@@ -2729,6 +2740,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
     a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
@@ -2907,6 +2919,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
     a.ResetGroundModels();
     a.ResetActorDecoding();
@@ -2937,6 +2950,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.ReapCancelledPlayerModel();
     a.ReapCancelledEquipment();
     a.ReapCancelledGroundLoad();
+    a.ReapCancelledDarkSummonLoad();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);

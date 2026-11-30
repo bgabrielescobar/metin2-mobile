@@ -226,9 +226,9 @@
     struct ActorVisual {ActorView* view=nullptr;const ActorAsset* asset=nullptr;std::string key;};
     ActorVisual FindActorVisual(const m2::net::GameActor& actor){
         if(m2::net::IsDarkSummonRace(actor.race)){
-            if(!EnsureDarkSummonModel(actor.race))return {};
-            const auto& asset=darkSummonActors[actor.race-m2::net::DarkSummonMaleRace];
-            return {&darkSummonView,&asset,std::to_string(actor.race)};
+            const auto index=actor.race-m2::net::DarkSummonMaleRace;
+            const auto& asset=darkSummonActors[index];
+            return asset?ActorVisual{&darkSummonView,&*asset,DarkSummonModelKey(index)}:ActorVisual{};
         }
         if(m2::net::IsPlayerActor(actor)){
             const auto armor=RemoteArmor(actor);
