@@ -20,6 +20,7 @@ public:
     // are borrowed for this call only. A false result prevents publication.
     using WindowCheck=std::function<bool(const CellRefs&,std::string&)>;
     struct NeighborPlan {
+        std::shared_ptr<const MapTerrain::Map> source;
         TerrainData map;
         CellKey target{};
         std::vector<CellKey> missing;
@@ -59,10 +60,11 @@ public:
     bool Path(TerrainPoint start,TerrainPoint goal,std::vector<TerrainPoint>& out,std::string& error,
               const std::function<bool(TerrainPoint,TerrainPoint)>& edgeFree={})const;
 private:
-    bool Build(const ResourceReader&,TerrainData seed,bool reuse,std::string& error,
+    bool Build(const ResourceReader&,const MapTerrain::Map&,TerrainData seed,bool reuse,std::string& error,
                const std::atomic_bool* cancelled=nullptr,CellMap* prepared=nullptr,const WindowCheck& check={});
     const TerrainData* At(float mapX,float mapY,float& localX,float& localY)const;
     CellMap cells_;
+    std::shared_ptr<const MapTerrain::Map> map_;
     CellKey center_{};
     std::uint64_t revision_=0;
 };

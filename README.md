@@ -1,3 +1,7 @@
+# Hito 193 · Lectura del atlas y configuración del terreno
+
+La versión **1.0.153** comparte el atlas resuelto y la configuración del mapa entre la entrada, los cruces y la precarga de celdas. [Alcance y estado del hito](HITO-193.md).
+
 # Hito 192 · Publicación conjunta de celdas en Android
 
 La versión **1.0.152** publica juntos el terreno, el agua, las sombras y los datos de paso al cruzar entre celdas. Si falla la preparación, conserva la ventana anterior. [Alcance y estado del hito](HITO-192.md).

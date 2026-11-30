@@ -40,12 +40,12 @@ void Validate(const TerrainData& data,const TerrainData& info,TerrainScene::Cell
     }),"Geometría de celda no finita");
     Need(std::all_of(data.indices.begin(),data.indices.end(),[&](std::uint16_t i){return i<data.vertices.size();}),"Índice de celda inválido");
 }
-bool ReadCell(const ResourceReader& reader,const TerrainData& map,TerrainScene::CellKey key,
+bool ReadCell(const ResourceReader& reader,const MapTerrain::Map& source,const TerrainData& map,TerrainScene::CellKey key,
               TerrainData& data,std::string& error,const std::atomic_bool* cancelled){
     const auto x=std::int64_t(map.baseX)+std::int64_t(key.first)*Extent+Extent/2;
     const auto y=std::int64_t(map.baseY)+std::int64_t(key.second)*Extent+Extent/2;
     Need(x<=INT32_MAX&&y<=INT32_MAX,"Centro de celda desbordado");
-    return MapTerrain::Load(reader,static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),data,error,cancelled);
+    return MapTerrain::LoadCell(reader,source,static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),data,error,cancelled);
 }
 TerrainData UpdateSeed(const TerrainData& current,unsigned x,unsigned y,std::int32_t worldX,std::int32_t worldY){
     auto seed=Metadata(current);
@@ -59,34 +59,39 @@ const TerrainData& TerrainScene::Center()const{
     const auto found=cells_.find(center_);if(found!=cells_.end())return found->second;
     static const TerrainData empty;return empty;
 }
-void TerrainScene::Clear(){cells_.clear();center_={};++revision_;}
+void TerrainScene::Clear(){cells_.clear();map_.reset();center_={};++revision_;}
 void TerrainScene::Swap(TerrainScene& prepared) noexcept{
     if(this==&prepared)return;
     cells_.swap(prepared.cells_);
+    map_.swap(prepared.map_);
     std::swap(center_,prepared.center_);
     ++revision_;
     ++prepared.revision_;
 }
 bool TerrainScene::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error,
                         const std::atomic_bool* cancelled){
-    TerrainData seed;if(!MapTerrain::Load(reader,worldX,worldY,seed,error,cancelled))return false;
-    return Build(reader,std::move(seed),false,error,cancelled);
+    auto map=MapTerrain::Resolve(reader,worldX,worldY,error,cancelled);
+    TerrainData seed;
+    if(!map||!MapTerrain::LoadCell(reader,*map,worldX,worldY,seed,error,cancelled)||
+       !Build(reader,*map,std::move(seed),false,error,cancelled))return false;
+    map_=std::move(map);
+    return true;
 }
 bool TerrainScene::Update(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error,
                          const WindowCheck& check){
-    error.clear();if(!Ready()){error="No hay un mapa cargado";return false;}
+    error.clear();if(!Ready()||!map_){error="No hay un mapa cargado";return false;}
     const auto& current=Center();unsigned x=0,y=0;
     if(!Position(current,worldX,worldY,x,y)){error="La posición requiere cargar otro mapa";return false;}
     if(CellKey{x,y}==center_)return true;
-    return Build(reader,UpdateSeed(current,x,y,worldX,worldY),true,error,nullptr,nullptr,check);
+    return Build(reader,*map_,UpdateSeed(current,x,y,worldX,worldY),true,error,nullptr,nullptr,check);
 }
 bool TerrainScene::PlanNeighbor(std::int32_t worldX,std::int32_t worldY,NeighborPlan& plan)const{
     unsigned x=0,y=0;
-    if(!Ready()||!Position(Center(),worldX,worldY,x,y)||CellKey{x,y}==center_||
+    if(!Ready()||!map_||!Position(Center(),worldX,worldY,x,y)||CellKey{x,y}==center_||
        !cells_.count({x,y}))return false;
     const auto residentBytes=Bytes(cells_);
     if(residentBytes>=MaxCpuBytes)return false;
-    plan={Metadata(Center()),{x,y},{},MaxCpuBytes-residentBytes,revision_};
+    plan={map_,Metadata(Center()),{x,y},{},MaxCpuBytes-residentBytes,revision_};
     for(unsigned ny=y?y-1:0;ny<=std::min(y+1,plan.map.mapCellsY-1);++ny){
         for(unsigned nx=x?x-1:0;nx<=std::min(x+1,plan.map.mapCellsX-1);++nx){
             if(!cells_.count({nx,ny}))plan.missing.emplace_back(nx,ny);
@@ -98,12 +103,13 @@ bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan
                                  std::string& error,const std::atomic_bool* cancelled){
     error.clear();
     try{
+        Need(bool(plan.source),"Falta el mapa validado para leer las celdas vecinas");
         CellMap pending;
         std::size_t remaining=plan.availableBytes;
         for(const auto& key:plan.missing){
             Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Precarga de terreno cancelada");
             TerrainData data;
-            if(!ReadCell(reader,plan.map,key,data,error,cancelled))return false;
+            if(!ReadCell(reader,*plan.source,plan.map,key,data,error,cancelled))return false;
             Validate(data,plan.map,key);
             const auto bytes=Bytes(data);
             Need(bytes<=remaining,"La precarga del terreno excede el presupuesto CPU de 64 MiB");
@@ -117,14 +123,14 @@ bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan
 bool TerrainScene::UpdatePrepared(const NeighborPlan& plan,CellMap&& cells,std::int32_t worldX,std::int32_t worldY,
                                   std::string& error,const WindowCheck& check){
     unsigned x=0,y=0;
-    if(!Ready()||plan.revision!=revision_||!SameMap(plan.map,Center())||
+    if(!Ready()||!map_||plan.source!=map_||plan.revision!=revision_||!SameMap(plan.map,Center())||
        !Position(Center(),worldX,worldY,x,y)||plan.target!=CellKey{x,y}||plan.target==center_){
         error="La precarga no corresponde a la ventana actual del terreno";
         return false;
     }
-    return Build({},UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells,check);
+    return Build({},*map_,UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells,check);
 }
-bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reuse,std::string& error,
+bool TerrainScene::Build(const ResourceReader& reader,const MapTerrain::Map& source,TerrainData seed,bool reuse,std::string& error,
                          const std::atomic_bool* cancelled,CellMap* prepared,const WindowCheck& check){
     error.clear();
     try{
@@ -137,11 +143,12 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
         const unsigned maxX=std::min(seed.mapCellsX-1,seed.cellX+1),maxY=std::min(seed.mapCellsY-1,seed.cellY+1);
         CellMap pending;std::vector<CellKey> retained;
         std::size_t retainedBytes=0,pendingBytes=0;
+        const auto residentBytes=Bytes(cells_);
         for(unsigned y=minY;y<=maxY;++y)for(unsigned x=minX;x<=maxX;++x){
             Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada");
             const CellKey key{x,y};const auto previous=cells_.find(key);
             if(reuse&&previous!=cells_.end()){
-                Validate(previous->second,info,key);retained.push_back(key);retainedBytes+=Bytes(previous->second);continue;
+                retained.push_back(key);retainedBytes+=Bytes(previous->second);continue;
             }
             TerrainData data;
             if(key==nextCenter&&!seed.vertices.empty())data=std::move(seed);
@@ -151,14 +158,14 @@ bool TerrainScene::Build(const ResourceReader& reader,TerrainData seed,bool reus
                 data=std::move(node.mapped());
             }else{
                 std::string cause;
-                if(!ReadCell(reader,info,key,data,cause,cancelled))
+                if(!ReadCell(reader,source,info,key,data,cause,cancelled))
                     throw std::runtime_error("No se pudo cargar la celda vecina: "+cause);
             }
             Validate(data,info,key);pendingBytes+=Bytes(data);
             Need(retainedBytes+pendingBytes<=MaxCpuBytes,"El terreno excede el presupuesto CPU de 64 MiB");
             // Account for currently resident cells while the transaction loads
             // new cells. Existing buffers are transferred by map node handle.
-            Need(Bytes(cells_)+pendingBytes<=MaxCpuBytes,"La recarga del terreno excede el presupuesto CPU de 64 MiB");
+            Need(residentBytes+pendingBytes<=MaxCpuBytes,"La recarga del terreno excede el presupuesto CPU de 64 MiB");
             pending.emplace(key,std::move(data));
         }
         Need(pending.size()+retained.size()<=MaxCells,"Demasiadas celdas de terreno");

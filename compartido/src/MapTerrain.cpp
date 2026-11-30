@@ -50,7 +50,8 @@ Settings Setting(const Bytes& bytes){
     Require(integer(field("cellscale",1)[0])==MapTerrain::CellScale,"Escala de celda incompatible.");
     const auto& size=field("mapsize",2);const auto width=integer(size[0]),height=integer(size[1]);
     const auto& base=field("baseposition",2);const auto x=integer(base[0]),y=integer(base[1]);
-    Require(width>0 && height>0 && width<=64 && height<=64 && x>=0 && y>=0 && x+width*MapTerrain::CellSize<=INT32_MAX && y+height*MapTerrain::CellSize<=INT32_MAX,"Dimensiones del mapa inválidas.");
+    Require(width>0 && height>0 && width<=64 && height<=64 && x>=0 && y>=0 && x<=INT32_MAX && y<=INT32_MAX &&
+            x+width*MapTerrain::CellSize<=INT32_MAX && y+height*MapTerrain::CellSize<=INT32_MAX,"Dimensiones del mapa inválidas.");
     std::size_t used=0;const auto& scale=field("heightscale",1)[0];const float heightScale=std::stof(scale,&used);
     Require(used==scale.size() && std::isfinite(heightScale) && heightScale>0 && heightScale<=100,"Escala de altura inválida.");
     return {static_cast<unsigned>(width),static_cast<unsigned>(height),static_cast<std::int32_t>(x),static_cast<std::int32_t>(y),heightScale};
@@ -66,68 +67,119 @@ const SupportedMap& MapResources(const std::string& name){
     for(const auto& map:maps)if(name==map.name)return map;
     throw std::runtime_error("Este mapa todavía no está incluido en la base Android.");
 }
-Region FindRegion(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY){
+std::vector<Region> ReadAtlas(const ResourceReader& reader){
     Bytes bytes;
     std::string error;
     Require(reader && reader("root.pck","atlasinfo.txt",bytes,error),"No se pudo leer el atlas del mundo.");
-    const auto regions=Atlas(bytes);
+    return Atlas(bytes);
+}
+std::int64_t EndX(const Region& r){return r.x+std::int64_t(r.width)*MapTerrain::CellSize;}
+std::int64_t EndY(const Region& r){return r.y+std::int64_t(r.height)*MapTerrain::CellSize;}
+bool Contains(const Region& r,std::int32_t x,std::int32_t y){
+    return x>=r.x&&y>=r.y&&x<EndX(r)&&y<EndY(r);
+}
+const Region& FindRegion(const std::vector<Region>& regions,std::int32_t worldX,std::int32_t worldY){
     const Region* found=nullptr;
     for(const auto& region:regions){
-        if(worldX<region.x || worldY<region.y || std::int64_t(worldX)>=region.x+std::int64_t(region.width)*MapTerrain::CellSize ||
-           std::int64_t(worldY)>=region.y+std::int64_t(region.height)*MapTerrain::CellSize)continue;
+        if(!Contains(region,worldX,worldY))continue;
         Require(!found,"Coordenadas ambiguas en atlas.");
         found=&region;
     }
     Require(found,"La posición del personaje no pertenece al atlas.");
     return *found;
 }
+void CheckCancellation(const std::atomic_bool* cancelled){
+    Require(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada.");
 }
+Bytes ReadResource(const ResourceReader& reader,const std::string& pack,const std::string& entry,
+                   std::size_t maximum,const std::atomic_bool* cancelled){
+    CheckCancellation(cancelled);
+    Bytes bytes;std::string cause;
+    Require(reader&&reader(pack,entry,bytes,cause),"No se pudo leer un recurso del mapa.");
+    Require(bytes.size()<=maximum,"Recurso de mapa demasiado grande.");
+    return bytes;
+}
+}
+
+struct MapTerrain::Map {
+    Region region;
+    std::vector<Region> overlaps;
+    const SupportedMap* resources=nullptr;
+    Settings settings;
+};
 
 bool MapTerrain::SupportsPosition(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,int expectedMapIndex){
     try{
-        const auto& map=MapResources(FindRegion(reader,worldX,worldY).name);
+        const auto atlas=ReadAtlas(reader);
+        const auto& map=MapResources(FindRegion(atlas,worldX,worldY).name);
         return !expectedMapIndex||expectedMapIndex==map.index;
     }
     catch(const std::exception&){return false;}
 }
+std::shared_ptr<const MapTerrain::Map> MapTerrain::Resolve(const ResourceReader& reader,std::int32_t worldX,
+    std::int32_t worldY,std::string& error,const std::atomic_bool* cancelled){
+    error.clear();
+    try{
+        CheckCancellation(cancelled);
+        auto map=std::make_shared<Map>();
+        const auto atlas=ReadAtlas(reader);
+        const auto& region=FindRegion(atlas,worldX,worldY);
+        map->region=region;
+        map->resources=&MapResources(region.name);
+        map->settings=Setting(ReadResource(reader,map->resources->pack,region.name+"/setting.txt",MaxText,cancelled));
+        const auto& settings=map->settings;
+        Require(settings.x==region.x&&settings.y==region.y&&settings.width==region.width&&settings.height==region.height,
+                "Atlas y configuración del mapa no coinciden.");
+        // Preserve ambiguous-position checks for neighbor cells using only
+        // regions that can overlap the selected map.
+        for(const auto& other:atlas){
+            if(&other!=&region&&other.x<EndX(region)&&region.x<EndX(other)&&
+               other.y<EndY(region)&&region.y<EndY(other))map->overlaps.push_back(other);
+        }
+        CheckCancellation(cancelled);
+        return map;
+    }catch(const std::exception& exception){error=exception.what();return {};}
+}
 bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,TerrainData& output,std::string& error,
                      const std::atomic_bool* cancelled){
+    const auto map=Resolve(reader,worldX,worldY,error,cancelled);
+    if(!map){output={};return false;}
+    return LoadCell(reader,*map,worldX,worldY,output,error,cancelled);
+}
+bool MapTerrain::LoadCell(const ResourceReader& reader,const Map& map,std::int32_t worldX,std::int32_t worldY,
+                          TerrainData& output,std::string& error,const std::atomic_bool* cancelled){
     output={};error.clear();
     try{
         Require(bool(reader),"No hay lector de recursos del mapa.");
-        const auto checkCancellation=[cancelled]{
-            Require(!cancelled||!cancelled->load(std::memory_order_relaxed),"Carga de terreno cancelada.");
+        CheckCancellation(cancelled);
+        const auto& region=map.region;
+        Require(Contains(region,worldX,worldY),"La celda pertenece a otro mapa.");
+        Require(std::none_of(map.overlaps.begin(),map.overlaps.end(),[&](const Region& other){
+            return Contains(other,worldX,worldY);
+        }),"Coordenadas ambiguas en atlas.");
+        TerrainData data;data.mapName=region.name;data.packName=map.resources->pack;
+        const auto& settings=map.settings;
+        const auto read=[&](const std::string& filename,std::size_t maximum){
+            return ReadResource(reader,data.packName,data.cellPath+"/"+filename,maximum,cancelled);
         };
-        auto read=[&](const std::string& pack,const std::string& entry,std::size_t maximum){
-            checkCancellation();
-            Bytes bytes;std::string cause;
-            Require(reader(pack,entry,bytes,cause),"No se pudo leer un recurso del mapa.");
-            Require(bytes.size()<=maximum,"Recurso de mapa demasiado grande.");
-            return bytes;
-        };
-        checkCancellation();
-        const auto region=FindRegion(reader,worldX,worldY);
-        TerrainData data;data.mapName=region.name;data.packName=MapResources(data.mapName).pack;
-        const auto settings=Setting(read(data.packName,data.mapName+"/setting.txt",MaxText));
-        Require(settings.x==region.x && settings.y==region.y && settings.width==region.width && settings.height==region.height,"Atlas y configuración del mapa no coinciden.");
         data.baseX=settings.x;data.baseY=settings.y;data.mapCellsX=settings.width;data.mapCellsY=settings.height;data.heightScale=settings.heightScale;
         const auto localX=worldX-settings.x,localY=worldY-settings.y;data.cellX=localX/CellSize;data.cellY=localY/CellSize;
         data.spawnX=static_cast<float>(localX%CellSize);data.spawnY=static_cast<float>(localY%CellSize);
         char cell[16];std::snprintf(cell,sizeof(cell),"%06u",data.cellX*1000+data.cellY);data.cellPath=data.mapName+"/"+cell;
-        auto height=read(data.packName,data.cellPath+"/height.raw",RawHeights*RawHeights*2);
+        auto height=read("height.raw",RawHeights*RawHeights*2);
         Require(height.size()==RawHeights*RawHeights*2,"Tamaño de height.raw incompatible.");
-        auto attributes=read(data.packName,data.cellPath+"/attr.atr",6+Attributes*Attributes);
+        auto attributes=read("attr.atr",6+Attributes*Attributes);
         Require(attributes.size()==6+Attributes*Attributes && U16(attributes,0)==2634 && U16(attributes,2)==Attributes && U16(attributes,4)==Attributes,"Cabecera attr.atr incompatible.");
         data.attributes.assign(attributes.begin()+6,attributes.end());
-        data.tiles=read(data.packName,data.cellPath+"/tile.raw",RawTiles*RawTiles);
+        data.tiles=read("tile.raw",RawTiles*RawTiles);
         Require(data.tiles.size()==RawTiles*RawTiles,"Tamaño de tile.raw incompatible.");
-        auto image=read(data.packName,data.cellPath+"/minimap.dds",4*1024*1024);
+        auto image=read("minimap.dds",4*1024*1024);
         Require(m2::assets::DecodeTexture(image.data(),image.size(),data.minimap,error,4*1024*1024,cancelled),"No se pudo decodificar el minimapa original.");
         Require(data.minimap.width>0 && data.minimap.height>0 && data.minimap.width<=1024 && data.minimap.height<=1024,"Dimensiones de minimapa incompatibles.");
         const auto sample=[&](unsigned x,unsigned y){return U16(height,((y+1)*RawHeights+x+1)*2)*settings.heightScale;};
         data.minHeight=std::numeric_limits<float>::max();data.maxHeight=std::numeric_limits<float>::lowest();data.vertices.reserve((Quads+1)*(Quads+1));
         for(unsigned y=0;y<=Quads;++y)for(unsigned x=0;x<=Quads;++x){
-            if(x==0)checkCancellation();
+            if(x==0)CheckCancellation(cancelled);
             const float z=sample(x,y);
             const float dx=(U16(height,((y+1)*RawHeights+x+2)*2)-float(U16(height,((y+1)*RawHeights+x)*2)))*settings.heightScale/(2*CellScale);
             const float dy=(U16(height,((y+2)*RawHeights+x+1)*2)-float(U16(height,(y*RawHeights+x+1)*2)))*settings.heightScale/(2*CellScale);
@@ -137,7 +189,7 @@ bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int3
         }
         data.indices.reserve(Quads*Quads*6);
         for(unsigned y=0;y<Quads;++y)for(unsigned x=0;x<Quads;++x){
-            if(x==0)checkCancellation();
+            if(x==0)CheckCancellation(cancelled);
             const auto top=static_cast<std::uint16_t>(y*(Quads+1)+x),bottom=static_cast<std::uint16_t>(top+Quads+1);
             for(auto index:{top,bottom,std::uint16_t(bottom+1),top,std::uint16_t(bottom+1),std::uint16_t(top+1)})data.indices.push_back(index);
         }
@@ -147,7 +199,7 @@ bool MapTerrain::Load(const ResourceReader& reader,std::int32_t worldX,std::int3
         const float h00=sample(sx,sy),h11=sample(sx+1,sy+1);
         if(fx<=fy){const float h01=sample(sx,sy+1);data.spawnHeight=h00+(h11-h01)*fx+(h01-h00)*fy;}
         else{const float h10=sample(sx+1,sy);data.spawnHeight=h00+(h10-h00)*fx+(h11-h10)*fy;}
-        checkCancellation();
+        CheckCancellation(cancelled);
         output=std::move(data);error.clear();return true;
     }catch(const std::exception& exception){output={};error=exception.what();return false;}
 }
