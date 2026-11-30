@@ -542,6 +542,7 @@ struct GameResources::Impl {
             <<",\"actor_enemy_walk_draws\":"<<enemyWalkDraws<<",\"actor_enemy_run_draws\":"<<enemyRunDraws
             <<",\"actor_animation_changes\":"<<ActorFrameChanges()
             <<",\"actor_gpu_bytes\":"<<actorView.Stats().totalBytes<<",\"actor_model_evictions\":"<<actorView.Stats().evictions
+            <<",\"actor_model_evicted_bytes\":"<<actorView.Stats().evictedBytes
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"target_selected\":"<<(SelectedActor()?"true":"false")<<",\"target_kind\":"<<Quote(TargetKind())

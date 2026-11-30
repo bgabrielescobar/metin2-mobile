@@ -14,7 +14,7 @@ struct ActorViewStats {
     std::uint32_t models=0,animations=0;
     std::uint64_t draws=0,fogDraws=0,lightingDraws=0,poseBytes=0,textureBytes=0,geometryBytes=0,totalBytes=0;
     std::uint64_t shadowDraws=0;
-    std::uint64_t evictions=0;
+    std::uint64_t evictions=0,evictedBytes=0;
     // Asset keys and clip names only; no actor identifiers or player names.
     std::map<std::string,std::map<std::string,ActorClipDrawStats>> clips;
 };

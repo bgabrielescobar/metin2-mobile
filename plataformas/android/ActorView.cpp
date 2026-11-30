@@ -16,20 +16,26 @@ bool Key(const std::string& name){
 void Need(bool okay,const char* message){if(!okay)throw std::runtime_error(message);}
 }
 struct ActorView::Impl {
-    std::map<std::string,std::unique_ptr<CharacterView>> models;
+    struct ResidentModel {
+        std::unique_ptr<CharacterView> view;
+        std::uint64_t lastDraw=0;
+    };
+    std::map<std::string,ResidentModel> models;
+    std::uint64_t drawOrder=0;
     ActorViewStats stats;
     m2::world::FogEnvironment fog;
     m2::world::TerrainShadowLight light;bool lightingReady=false;
     std::size_t budget;
     explicit Impl(std::size_t value):budget(std::min(value,DefaultGpuBudget)){}
+    void RecordDraw(ResidentModel& model){model.lastDraw=++drawOrder;}
 };
 ActorView::ActorView(std::size_t gpuBudget):impl_(new Impl(gpuBudget)){}
 ActorView::~ActorView()=default;
 bool ActorView::HasModel(const std::string& key)const{
-    const auto found=impl_->models.find(key);return found!=impl_->models.end()&&found->second->Ready();
+    const auto found=impl_->models.find(key);return found!=impl_->models.end()&&found->second.view->Ready();
 }
 bool ActorView::HasAnimation(const std::string& key,const std::string& clip)const{
-    const auto found=impl_->models.find(key);return found!=impl_->models.end()&&found->second->HasAnimation(clip);
+    const auto found=impl_->models.find(key);return found!=impl_->models.end()&&found->second.view->HasAnimation(clip);
 }
 bool ActorView::AddModel(const std::string& key,const Clips& clips,const TextureReader& reader,std::string& error,std::uint64_t expectedBytes,
                          const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable){
@@ -38,6 +44,7 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
     try{
         Need(Key(key)&&a.models.find(key)==a.models.end()&&(keep||a.models.size()<MaxResidentModels),
              "Nombre o cantidad de modelos de actor inválidos.");
+        Need(expectedBytes<=a.budget,"El tamaño declarado del actor excede el presupuesto GPU.");
         if(eglGetCurrentContext()==EGL_NO_CONTEXT){
             if(retryable)*retryable=true;
             error="No hay contexto gráfico para cargar el actor.";
@@ -99,7 +106,7 @@ bool ActorView::AddModel(const std::string& key,const Clips& clips,const Texture
         const auto& gpu=candidate->Stats();
         Need(gpu.poseBytes==poses&&gpu.textureBytes==textures&&gpu.geometryBytes==geometry,
              "Los datos GPU del actor no coinciden con el presupuesto validado.");
-        const auto model=a.models.emplace(key,std::move(candidate));
+        const auto model=a.models.emplace(key,Impl::ResidentModel{std::move(candidate)});
         Need(model.second,"Modelo de actor duplicado al publicar.");
         try{
             Need(a.stats.clips.emplace(key,std::move(counters)).second,"Contadores de actor duplicados.");
@@ -122,24 +129,36 @@ bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protec
     const auto maximum=a.budget-bytes;
     auto remaining=a.stats.totalBytes;
     auto modelsRemaining=a.models.size();
-    std::vector<decltype(a.models.begin())> evictions;
-    for(auto it=a.models.begin();it!=a.models.end()&&(remaining>maximum||modelsRemaining>=MaxResidentModels);++it){
-        if(protectedModels.count(it->first))continue;
-        const auto& stats=it->second->Stats();
+    if(remaining<=maximum&&modelsRemaining<MaxResidentModels)return true;
+
+    std::vector<decltype(a.models.begin())> candidates;
+    candidates.reserve(a.models.size());
+    for(auto it=a.models.begin();it!=a.models.end();++it)
+        if(!protectedModels.count(it->first))candidates.push_back(it);
+    std::stable_sort(candidates.begin(),candidates.end(),[](const auto& left,const auto& right){
+        return left->second.lastDraw<right->second.lastDraw;
+    });
+    std::size_t evictions=0;
+    for(const auto it:candidates){
+        if(remaining<=maximum&&modelsRemaining<MaxResidentModels)break;
+        const auto& stats=it->second.view->Stats();
         remaining-=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
         --modelsRemaining;
-        evictions.push_back(it);
+        ++evictions;
     }
     if(remaining>maximum||modelsRemaining>=MaxResidentModels)return false;
-    for(const auto it:evictions){
-        const auto& stats=it->second->Stats();
+    for(std::size_t i=0;i<evictions;++i){
+        const auto it=candidates[i];
+        const auto& stats=it->second.view->Stats();
+        const auto released=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
         --a.stats.models;
         ++a.stats.evictions;
+        a.stats.evictedBytes+=released;
         a.stats.animations-=stats.animations;
         a.stats.poseBytes-=stats.poseBytes;
         a.stats.textureBytes-=stats.textureBytes;
         a.stats.geometryBytes-=stats.geometryBytes;
-        a.stats.totalBytes-=stats.poseBytes+stats.textureBytes+stats.geometryBytes;
+        a.stats.totalBytes-=released;
         a.stats.clips.erase(it->first);
         a.models.erase(it);
     }
@@ -148,9 +167,11 @@ bool ActorView::MakeRoom(std::uint64_t bytes,const std::set<std::string>& protec
 bool ActorView::Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
                      const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,const std::array<float,3>& tint,const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
     auto& a=*impl_;const auto found=a.models.find(key);if(found==a.models.end())return false;
-    found->second->SetFog(a.fog);
-    if(!found->second->DrawAnimation(clip,worldToClip,position,headingDegrees,seconds,width,height,loop,tint,local,previous))return false;
-    const auto& draw=found->second->Stats();auto& counter=a.stats.clips.at(key).at(clip);
+    auto& model=found->second;
+    model.view->SetFog(a.fog);
+    if(!model.view->DrawAnimation(clip,worldToClip,position,headingDegrees,seconds,width,height,loop,tint,local,previous))return false;
+    a.RecordDraw(model);
+    const auto& draw=model.view->Stats();auto& counter=a.stats.clips.at(key).at(clip);
     if(!counter.draws||counter.sampledFrame!=draw.sampledFrame)++counter.frameChanges;
     ++counter.draws;counter.sampledFrame=draw.sampledFrame;counter.interpolation=draw.interpolation;++a.stats.draws;++a.stats.lightingDraws;if(a.fog.mode!=m2::world::FogMode::Disabled)++a.stats.fogDraws;return true;
 }
@@ -160,22 +181,32 @@ bool ActorView::DrawAttached(const std::string& key,const std::array<float,16>& 
     auto& a=*impl_;
     const auto found=a.models.find(key);
     if(found==a.models.end())return false;
-    found->second->SetFog(a.fog);
-    return found->second->DrawAttached(camera,position,heading,local,width,height,tint);
+    auto& model=found->second;
+    model.view->SetFog(a.fog);
+    if(!model.view->DrawAttached(camera,position,heading,local,width,height,tint))return false;
+    a.RecordDraw(model);
+    return true;
 }
 bool ActorView::DrawShadowAttached(const std::string& key,const DynamicShadowPass& pass,
                                    const std::array<float,3>& position,float heading,const std::array<float,16>& local){
     auto& a=*impl_;
     const auto found=a.models.find(key);
-    return found!=a.models.end()&&found->second->DrawShadowAttached(pass,position,heading,local);
+    if(found==a.models.end()||!found->second.view->DrawShadowAttached(pass,position,heading,local))return false;
+    a.RecordDraw(found->second);
+    return true;
 }
 const ActorViewStats& ActorView::Stats()const{return impl_->stats;}
 bool ActorView::DrawShadow(const std::string& key,const std::string& clip,const DynamicShadowPass& pass,const std::array<float,3>& position,float heading,double seconds,bool loop,const std::array<float,16>* local,const m2::model::ActorPoseBlend* previous){
-    auto& a=*impl_;const auto found=a.models.find(key);if(found==a.models.end()||!found->second->DrawShadowAnimation(clip,pass,position,heading,seconds,loop,local,previous))return false;++a.stats.shadowDraws;return true;
+    auto& a=*impl_;
+    const auto found=a.models.find(key);
+    if(found==a.models.end()||!found->second.view->DrawShadowAnimation(clip,pass,position,heading,seconds,loop,local,previous))return false;
+    a.RecordDraw(found->second);
+    ++a.stats.shadowDraws;
+    return true;
 }
 void ActorView::SetFog(const m2::world::FogEnvironment& f){if(m2::world::ValidFog(f))impl_->fog=f;}
 bool ActorView::SetLighting(const m2::world::TerrainShadowLight& light){
     if(!m2::world::ValidTerrainShadow(light))return false;impl_->light=light;impl_->lightingReady=true;
-    for(auto& model:impl_->models)if(!model.second->SetLighting(light))return false;return true;
+    for(auto& model:impl_->models)if(!model.second.view->SetLighting(light))return false;return true;
 }
-void ActorView::Destroy(){impl_->models.clear();impl_->stats={};impl_->fog={};impl_->light={};impl_->lightingReady=false;}
+void ActorView::Destroy(){impl_->models.clear();impl_->drawOrder=0;impl_->stats={};impl_->fog={};impl_->light={};impl_->lightingReady=false;}
