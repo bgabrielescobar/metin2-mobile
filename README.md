@@ -1,3 +1,7 @@
+# Hito 196 · Carga inicial de habitantes por turnos
+
+La versión **1.0.156** prepara en segundo plano los habitantes que deben estar listos antes de entrar al mapa y sube sus modelos por bloques. [Alcance y estado del hito](HITO-196.md).
+
 # Hito 195 · Subida de materiales del terreno por capas
 
 La versión **1.0.155** sube los materiales del terreno en lotes de hasta ocho capas al entrar al mapa. Publica la textura tras completar las capas y generar los mipmaps. [Alcance y estado del hito](HITO-195.md).

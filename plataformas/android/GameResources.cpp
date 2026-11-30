@@ -624,6 +624,7 @@ struct GameResources::Impl {
             <<",\"terrain_entry_water_frames_uploaded\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.water.uploadedFrames:0)
             <<",\"terrain_entry_material_layers_uploaded\":"<<(terrainEntryUpload?
                 terrainView.Stats().materialLayers+terrainView.StagedMaterialLayers():0)
+            <<",\"terrain_entry_actor_models_uploaded\":"<<(terrainEntryUpload?actorView.Stats().models:0)
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
@@ -1017,12 +1018,16 @@ struct GameResources::Impl {
             actorDecodeJob.reset(); // Pack and activity handles cannot outlive this wait.
         }
     }
-    bool PrepareActors() {
+    bool BeginActorViews(){
         ResetActorDecoding();
         actorView.Destroy();ResetPlayerModels();unavailableActorModels.clear();actorModelRetries.clear();actorError.clear();
         playerView.SetLighting(characterLight);remoteGearView.SetLighting(characterLight);
         if(!actorView.SetLighting(characterLight)){actorError="Luz Character original inválida";return false;}
         ResetDarkSummonModels();
+        return true;
+    }
+    bool PrepareActors() {
+        if(!BeginActorViews())return false;
         if(streamActorModels)return true;
         const auto reader=ActorTextures(activity?activity->assetManager:nullptr,npcPack,monsterPack,records);
         for(const auto& [key,asset]:actorAssets){
@@ -1032,7 +1037,7 @@ struct GameResources::Impl {
         }
         return true;
     }
-    bool LoadActors() {
+    bool LoadActorCatalog() {
         std::vector<std::uint8_t> bytes;
         if(!AssetBytes("actors/manifest.json",bytes,actorError,1024*1024))return false;
         actorManifestSha=Hash(bytes.data(),bytes.size());rapidjson::Document catalog;
@@ -1139,7 +1144,7 @@ struct GameResources::Impl {
             }
         }
         if(scoped&&actorAssets.size()!=activeKeys.size())return fail();
-        return LoadActorDefense(allKeys)&&LoadGroundCatalog()&&LoadTargetLabels(catalogueRaces)&&PrepareActors();
+        return LoadActorDefense(allKeys)&&LoadGroundCatalog()&&LoadTargetLabels(catalogueRaces);
     }
     bool LoadTargetLabels(const std::set<std::uint16_t>& catalogueRaces) {
         std::vector<std::uint8_t> bytes;if(!AssetBytes("target-labels-es.json",bytes,actorError,128*1024))return false;
@@ -1575,10 +1580,11 @@ struct GameResources::Impl {
         const auto next=std::find_if(plan.begin(),plan.end(),[this](const auto& key){return !actorView.HasModel(key);});
         if(next==plan.end())return;
         RequestModelPreparation(ModelUpload::Actor,[this,key=*next,now]{
-            StartActorDecode(key,now);
+            std::string failure;
+            if(!StartActorDecode(key,failure))FailActorLoad(key,failure,true,now);
         });
     }
-    void StartActorDecode(const std::string& key,std::chrono::steady_clock::time_point now){
+    bool StartActorDecode(const std::string& key,std::string& failure){
         try{
             ActorDecodeJob job;
             job.key=key;
@@ -1603,8 +1609,10 @@ struct GameResources::Impl {
                 });
             actorDecodeJob.emplace(std::move(job));
             ++actorDecodeJobs;
+            return true;
         }catch(const std::exception& cause){
-            FailActorLoad(key,cause.what(),true,now);
+            failure=cause.what();
+            return false;
         }
     }
 #include "RemoteEquipment.inc"
@@ -2167,6 +2175,7 @@ struct GameResources::Impl {
         TerrainEntryTarget target;
         TerrainEntryResult prepared;
         TerrainEntryStage stage=TerrainEntryStage::Cells;
+        bool actorCatalogReady=false;
     };
     std::optional<TerrainEntryJob> terrainEntryJob;
     std::optional<TerrainEntryUpload> terrainEntryUpload;
@@ -2227,9 +2236,54 @@ struct GameResources::Impl {
                 PublishActorShadows(std::move(upload.prepared.actorShadows));
                 return true;
             case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
-            case TerrainEntryStage::Actors: return LoadActors();
             default: return false;
         }
+    }
+    MapInstallProgress StepEntryActors(TerrainEntryUpload& upload){
+        if(!upload.actorCatalogReady){
+            if(!LoadActorCatalog()||!BeginActorViews())return MapInstallProgress::Failed;
+            upload.actorCatalogReady=true;
+            return streamActorModels?MapInstallProgress::Complete:MapInstallProgress::Pending;
+        }
+        if(pendingActorUpload){
+            const auto progress=StepStreamedModel(ModelUpload::Actor,actorView,*pendingActorUpload,actorError);
+            if(progress==ActorView::UploadProgress::Pending)return MapInstallProgress::Pending;
+            pendingActorUpload.reset();
+            if(progress==ActorView::UploadProgress::Failed)return MapInstallProgress::Failed;
+            return actorView.Stats().models==actorAssets.size()?MapInstallProgress::Complete:MapInstallProgress::Pending;
+        }
+        ReapCancelledActorDecode();
+        if(actorDecodeJob){
+            if(actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
+                return MapInstallProgress::Pending;
+            auto job=std::move(*actorDecodeJob);
+            actorDecodeJob.reset();
+            try{
+                auto decoded=job.result.get();
+                actorDecodeTotalUs+=decoded.elapsedUs;
+                if(!decoded.ready){
+                    actorError=decoded.failure.empty()?"No se pudo preparar un habitante del mapa.":std::move(decoded.failure);
+                    return MapInstallProgress::Failed;
+                }
+                std::set<std::string> keep;
+                for(const auto& entry:actorAssets)keep.insert(entry.first);
+                pendingActorUpload=BeginStreamedModel(ModelUpload::Actor,actorView,job.key,
+                    std::move(decoded.model),actorError,keep,nullptr);
+                if(!pendingActorUpload)return MapInstallProgress::Failed;
+                for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
+                ++actorUploadSlicedModels;
+            }catch(const std::exception& cause){
+                actorError=cause.what();
+                return MapInstallProgress::Failed;
+            }
+            return MapInstallProgress::Pending;
+        }
+        const auto next=std::find_if(actorAssets.begin(),actorAssets.end(),[this](const auto& entry){
+            return !actorView.HasModel(entry.first);
+        });
+        if(next==actorAssets.end())return MapInstallProgress::Complete;
+        if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return MapInstallProgress::Pending;
+        return StartActorDecode(next->first,actorError)?MapInstallProgress::Pending:MapInstallProgress::Failed;
     }
     void FailTerrainEntry(){
         if(terrainError.empty()&&actorError.empty()&&!groundError.empty())terrainError=groundError;
@@ -2266,6 +2320,7 @@ struct GameResources::Impl {
             }else if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
             else if(upload.stage==TerrainEntryStage::Trees)progress=StepTrees(upload.prepared.trees);
             else if(upload.stage==TerrainEntryStage::Water)progress=StepWater(upload.prepared.water);
+            else if(upload.stage==TerrainEntryStage::Actors)progress=StepEntryActors(upload);
             else if(!InstallTerrainEntryStage(upload))progress=MapInstallProgress::Failed;
             const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-started).count());
