@@ -620,6 +620,7 @@ struct GameResources::Impl {
             <<",\"terrain_entry_cells_total\":"<<(terrainEntryUpload?
                 (terrainScene.Ready()?terrainScene.Cells().size():terrainEntryUpload->prepared.scene.Cells().size()):0)
             <<",\"terrain_entry_stage\":"<<Quote(TerrainEntryStageName())
+            <<",\"terrain_entry_tree_models_total\":"<<(terrainEntryUpload?terrainEntryUpload->prepared.trees.meshes.size():0)
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
@@ -1923,7 +1924,7 @@ struct GameResources::Impl {
         std::size_t uploaded=0;
         bool started=false;
     };
-    enum class BuildingProgress { Pending, Complete, Failed };
+    enum class MapMeshProgress { Pending, Complete, Failed };
     static bool ReadBuildings(AAssetManager* manager,const std::string& map,PreparedBuildings& result,
                               std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
@@ -1990,24 +1991,28 @@ struct GameResources::Impl {
             m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
             result.collision.Build(result.objects,attributes,failure,cancelled);
     }
-    BuildingProgress StepBuildings(PreparedBuildings& prepared){
+    MapMeshProgress StepBuildings(PreparedBuildings& prepared){
         if(!prepared.started){
-            if(!objectView.Begin(terrainError))return BuildingProgress::Failed;
+            if(!objectView.Begin(terrainError))return MapMeshProgress::Failed;
             if(!objectView.SetLighting(backgroundLight)){
                 terrainError="Luz Background original inválida";
-                return BuildingProgress::Failed;
+                return MapMeshProgress::Failed;
             }
             prepared.started=true;
-            return BuildingProgress::Pending;
+            return MapMeshProgress::Pending;
         }
         if(prepared.uploaded==prepared.meshes.size()){
-            if(!objectView.SetObjects(prepared.objects,terrainError))return BuildingProgress::Failed;
+            if(!objectView.SetObjects(prepared.objects,terrainError))return MapMeshProgress::Failed;
             worldCollision=std::move(prepared.collision);
             objectsSha=std::move(prepared.manifestSha);
             collisionSha=std::move(prepared.collisionSha);
             objectsMap=terrainScene.Center().mapName;
-            return BuildingProgress::Complete;
+            return MapMeshProgress::Complete;
         }
+        return UploadMapMeshes(objectView,prepared);
+    }
+    template<class View,class Prepared>
+    MapMeshProgress UploadMapMeshes(View& view,Prepared& prepared){
         constexpr unsigned MaxMeshesPerFrame=4;
         std::size_t bytes=0;
         for(unsigned count=0;count<MaxMeshesPerFrame&&prepared.uploaded<prepared.meshes.size();++count){
@@ -2015,37 +2020,91 @@ struct GameResources::Impl {
             const auto next=mesh.uploadBytes;
             // A complete mesh and its textures are one unit on this path.
             if(count&&(bytes>=StreamedTransferBytesPerTurn||next>StreamedTransferBytesPerTurn-bytes))break;
-            if(!objectView.AddPreparedMesh(mesh,prepared.images,terrainError))return BuildingProgress::Failed;
+            if(!view.AddPreparedMesh(mesh,prepared.images,terrainError))return MapMeshProgress::Failed;
             mesh={};
             ++prepared.uploaded;
             bytes+=next;
         }
-        return BuildingProgress::Pending;
+        return MapMeshProgress::Pending;
     }
     bool PrepareObjects(){
         PreparedBuildings prepared;
         if(!ReadBuildings(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,prepared,terrainError))return false;
-        BuildingProgress status;
-        do{status=StepBuildings(prepared);}while(status==BuildingProgress::Pending);
-        return status==BuildingProgress::Complete;
+        MapMeshProgress status;
+        do{status=StepBuildings(prepared);}while(status==MapMeshProgress::Pending);
+        return status==MapMeshProgress::Complete;
     }
-    bool PrepareTrees() {
-        const auto& map=terrainScene.Center().mapName;std::vector<std::uint8_t> bytes;
-        if(!AssetBytes("world-trees/manifest.json",bytes,terrainError,2*1024*1024))return false;
-        const auto digest=Hash(bytes.data(),bytes.size());rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
-        if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2trees-v3"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())){terrainError="Catálogo de árboles incompatible";return false;}
-        const auto& scene=d["maps"][map.c_str()];if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||scene["models"].Empty()||scene["models"].Size()>128){terrainError="Escena de árboles incompatible";return false;}
-        if(!treeView.Begin(terrainError))return false;
-        const auto read=[this](const std::string& n,std::vector<std::uint8_t>& out,std::string& failure){return AssetBytes("world-trees/"+n,out,failure,16*1024*1024);};
-        std::map<std::uint32_t,m2::world::AttributeData> attributes;
-        for(const auto& id:scene["models"].GetArray()){
-            if(!id.IsUint()||!id.GetUint()){terrainError="Propiedad de árbol inválida";return false;}const auto key=std::to_string(id.GetUint());m2::world::TreeGeometry mesh;m2::world::AttributeData attribute;
-            if(!AssetBytes("world-trees/models/"+key+".m2tree",bytes,terrainError,16*1024*1024)||!m2::world::DecodeTree(bytes.data(),bytes.size(),mesh,terrainError)||!treeView.AddMesh(id.GetUint(),mesh,read,terrainError)||!AssetBytes("world-trees/models/"+key+".mdatr",bytes,terrainError,1024*1024)||!m2::world::DecodeAttribute(bytes.data(),bytes.size(),attribute,terrainError))return false;
-            attributes.emplace(id.GetUint(),std::move(attribute));
+    struct PreparedTrees {
+        std::vector<TreeView::PreparedMesh> meshes;
+        CharacterView::DecodedTextures images;
+        std::vector<m2::world::WorldObject> objects;
+        m2::world::WorldCollision collision;
+        std::string manifestSha;
+        std::size_t uploaded=0;
+        bool started=false;
+    };
+    static bool ReadTrees(AAssetManager* manager,const std::string& map,PreparedTrees& result,
+                          std::string& failure,const std::atomic_bool* cancelled=nullptr){
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,"world-trees/manifest.json",bytes,failure,2*1024*1024,cancelled))return false;
+        result.manifestSha=Hash(bytes.data(),bytes.size());
+        rapidjson::Document catalog;
+        catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
+           std::string_view(catalog["format"].GetString())!="m2trees-v3"||
+           !catalog.HasMember("maps")||!catalog["maps"].IsObject()||!catalog["maps"].HasMember(map.c_str())){
+            failure="Catálogo de árboles incompatible";
+            return false;
         }
-        std::vector<m2::world::WorldObject> trees;
-        if(!AssetBytes("world-trees/"+map+".m2objects",bytes,terrainError,12+4096*32)||!m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),trees,terrainError)||!treeView.SetObjects(trees,terrainError)||!treeCollision.Build(trees,attributes,terrainError))return false;
-        treesSha=digest;treesMap=map;return true;
+        const auto& scene=catalog["maps"][map.c_str()];
+        if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||
+           scene["models"].Empty()||scene["models"].Size()>128){
+            failure="Escena de árboles incompatible";
+            return false;
+        }
+        const auto readTexture=[manager,cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
+            return ReadAssetBytes(manager,"world-trees/"+name,data,error,16*1024*1024,cancelled);
+        };
+        std::map<std::uint32_t,m2::world::AttributeData> attributes;
+        TreeView::PreparationBudget budget;
+        result.meshes.reserve(scene["models"].Size());
+        for(const auto& id:scene["models"].GetArray()){
+            if(!id.IsUint()||!id.GetUint()||attributes.count(id.GetUint())){
+                failure="Propiedad de árbol inválida o duplicada";
+                return false;
+            }
+            const auto key=std::to_string(id.GetUint());
+            m2::world::TreeGeometry mesh;
+            if(!ReadAssetBytes(manager,"world-trees/models/"+key+".m2tree",bytes,failure,16*1024*1024,cancelled)||
+               !m2::world::DecodeTree(bytes.data(),bytes.size(),mesh,failure,cancelled)||
+               !TreeView::PrepareMesh(id.GetUint(),std::move(mesh),readTexture,result.images,budget,
+                                      result.meshes.emplace_back(),failure,cancelled)||
+               !ReadAssetBytes(manager,"world-trees/models/"+key+".mdatr",bytes,failure,1024*1024,cancelled)||
+               !m2::world::DecodeAttribute(bytes.data(),bytes.size(),attributes[id.GetUint()],failure))return false;
+        }
+        return ReadAssetBytes(manager,"world-trees/"+map+".m2objects",bytes,failure,12+4096*32,cancelled)&&
+            m2::world::DecodeWorldObjects(bytes.data(),bytes.size(),result.objects,failure)&&
+            result.collision.Build(result.objects,attributes,failure,cancelled);
+    }
+    MapMeshProgress StepTrees(PreparedTrees& prepared){
+        if(!prepared.started){
+            if(!treeView.Begin(terrainError))return MapMeshProgress::Failed;
+            prepared.started=true;
+            return MapMeshProgress::Pending;
+        }
+        if(prepared.uploaded<prepared.meshes.size())return UploadMapMeshes(treeView,prepared);
+        if(!treeView.SetObjects(prepared.objects,terrainError))return MapMeshProgress::Failed;
+        treeCollision=std::move(prepared.collision);
+        treesSha=std::move(prepared.manifestSha);
+        treesMap=terrainScene.Center().mapName;
+        return MapMeshProgress::Complete;
+    }
+    bool PrepareTrees(){
+        PreparedTrees prepared;
+        if(!ReadTrees(activity?activity->assetManager:nullptr,terrainScene.Center().mapName,prepared,terrainError))return false;
+        MapMeshProgress progress;
+        do{progress=StepTrees(prepared);}while(progress==MapMeshProgress::Pending);
+        return progress==MapMeshProgress::Complete;
     }
 #include "ActorCombatDiagnostics.inc"
 #include "WaterResources.inc"
@@ -2075,6 +2134,7 @@ struct GameResources::Impl {
         m2::world::TerrainScene scene;
         TerrainEnvironment environment;
         PreparedBuildings buildings;
+        PreparedTrees trees;
         std::map<std::string,std::string> resources;
         std::string failure;
         std::uint64_t cpuUs=0;
@@ -2132,6 +2192,7 @@ struct GameResources::Impl {
         result.ready=result.scene.Load(read,x,y,result.failure,&cancelled)&&
             ReadTerrainEnvironment(manager,result.scene.Center().mapName,result.environment,result.failure,&cancelled)&&
             ReadBuildings(manager,result.scene.Center().mapName,result.buildings,result.failure,&cancelled)&&
+            ReadTrees(manager,result.scene.Center().mapName,result.trees,result.failure,&cancelled)&&
             !cancelled.load(std::memory_order_relaxed);
         result.cpuUs=std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count();
@@ -2148,7 +2209,6 @@ struct GameResources::Impl {
             case TerrainEntryStage::TerrainShadows: return PrepareTerrainShadows();
             case TerrainEntryStage::ActorShadows: return PrepareActorShadows();
             case TerrainEntryStage::DynamicShadows: return PrepareDynamicShadows();
-            case TerrainEntryStage::Trees: return PrepareTrees();
             case TerrainEntryStage::Water: return PrepareWater();
             case TerrainEntryStage::Actors: return LoadActors();
             default: return false;
@@ -2180,18 +2240,19 @@ struct GameResources::Impl {
         try{
             auto& upload=*terrainEntryUpload;
             const auto started=std::chrono::steady_clock::now();
-            auto progress=BuildingProgress::Complete;
+            auto progress=MapMeshProgress::Complete;
             if(upload.stage==TerrainEntryStage::Buildings)progress=StepBuildings(upload.prepared.buildings);
-            else if(!InstallTerrainEntryStage(upload))progress=BuildingProgress::Failed;
+            else if(upload.stage==TerrainEntryStage::Trees)progress=StepTrees(upload.prepared.trees);
+            else if(!InstallTerrainEntryStage(upload))progress=MapMeshProgress::Failed;
             const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now()-started).count());
             terrainEntryPublishUs+=elapsed;
             terrainEntryInstallPeakUs=std::max(terrainEntryInstallPeakUs,elapsed);
-            if(progress==BuildingProgress::Failed){
+            if(progress==MapMeshProgress::Failed){
                 FailTerrainEntry();
                 return;
             }
-            if(progress==BuildingProgress::Pending)return;
+            if(progress==MapMeshProgress::Pending)return;
             if(upload.stage!=TerrainEntryStage::Actors){
                 upload.stage=static_cast<TerrainEntryStage>(static_cast<unsigned>(upload.stage)+1);
                 return;

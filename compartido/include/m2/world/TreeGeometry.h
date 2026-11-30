@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -34,7 +35,7 @@ struct TreeGeometry {
 // levels, shared branch/frond vertices, per-level leaf scalars and limits.
 // M2TREE03 adds original per-vertex wind matrix/weight and wind-safe bounds.
 // Failure clears the complete output.
-bool DecodeTree(const void*,std::size_t,TreeGeometry&,std::string&);
+bool DecodeTree(const void*,std::size_t,TreeGeometry&,std::string&,const std::atomic_bool* cancelled=nullptr);
 bool TreeLodLevel(const TreeGeometry&,std::array<float,3> eye,std::array<float,3> translation,unsigned& level);
 // Original WIND_NONE configuration: interpolate densely sampled SDK pitch
 // tables and rotate around Z for the actual view direction (toward the world).

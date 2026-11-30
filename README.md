@@ -1,3 +1,7 @@
+# Hito 187 · Carga de árboles y colisiones en Android
+
+La versión **1.0.147** prepara en segundo plano los árboles del mapa y sus colisiones. Comparte con los edificios la subida de modelos por lotes. [Alcance y estado del hito](HITO-187.md).
+
 # Hito 186 · Carga de edificios y colisiones en Android
 
 La versión **1.0.146** prepara en segundo plano las mallas, las texturas y el índice de colisiones de los edificios. La subida de los modelos se reparte entre fotogramas. [Alcance y estado del hito](HITO-186.md).

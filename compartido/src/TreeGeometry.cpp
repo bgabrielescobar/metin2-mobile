@@ -20,8 +20,12 @@ bool Texture(const std::string& n){
     std::size_t at=0;for(std::size_t i=0;i<=n.size();++i){if(i==n.size()||n[i]=='/'){const auto part=n.substr(at,i-at);if(part.empty()||part=="."||part=="..")return false;at=i+1;}else if(static_cast<unsigned char>(n[i])<32||n[i]=='\\'||n[i]==':')return false;}return true;
 }
 }
-bool DecodeTree(const void* bytes,std::size_t size,TreeGeometry& out,std::string& error){
+bool DecodeTree(const void* bytes,std::size_t size,TreeGeometry& out,std::string& error,const std::atomic_bool* cancelled){
     out={};error.clear();try{
+        const auto checkCancellation=[cancelled]{
+            Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Preparación de árboles cancelada");
+        };
+        checkCancellation();
         Need(bytes&&size>=80&&size<=16*1024*1024,"Tamaño de árbol inválido");Reader r{static_cast<const unsigned char*>(bytes),size};
         const bool v3=std::memcmp(bytes,"M2TREE03",8)==0,v2=v3||std::memcmp(bytes,"M2TREE02",8)==0;Need(v2||std::memcmp(bytes,"M2TREE01",8)==0,"Firma de árbol inválida");r.Skip(8);
         const auto vertices=r.U(),indices=r.U(),parts=r.U(),levels=v2?r.U():1;TreeGeometry d;d.tableFloats=r.U();d.pitchSamples=r.U();d.pitchStep=r.F();d.leafScalar=r.F();
@@ -42,15 +46,21 @@ bool DecodeTree(const void* bytes,std::size_t size,TreeGeometry& out,std::string
             covered+=p.count;Need(covered<=indices&&(!p.shadow||!d.textures[2].empty()),"Material de árbol incompleto");d.parts.push_back(p);
         }Need(covered==indices,"Índices de árbol sin material");
         d.vertices.reserve(vertices);bool leaves=false;
-        for(unsigned i=0;i<vertices;++i){TreeVertex v;for(auto& a:v.position)a=r.F();for(auto& a:v.uv)a=r.F();for(auto& a:v.shadowUv)a=r.F();v.color=r.U();const auto leaf=r.U();
+        for(unsigned i=0;i<vertices;++i){
+            if((i&1023u)==0)checkCancellation();
+            TreeVertex v;for(auto& a:v.position)a=r.F();for(auto& a:v.uv)a=r.F();for(auto& a:v.shadowUv)a=r.F();v.color=r.U();const auto leaf=r.U();
             Need(leaf==0xffffffffu||leaf<d.tableFloats/4,"Índice de hoja inválido");v.leaf=leaf==0xffffffffu?-1:std::int32_t(leaf);leaves|=v.leaf>=0;
             if(v3){v.windMatrix=r.U();v.windWeight=r.F();Need(v.windMatrix<4&&v.windWeight>=0&&v.windWeight<=1,"Peso de viento inválido");}
             for(unsigned j=0;j<3;++j)Need(v.position[j]>=d.minimum[j]-1&&v.position[j]<=d.maximum[j]+1,"Vértice fuera del árbol");d.vertices.push_back(v);
         }
         Need(!leaves||d.tableFloats>0,"Hojas sin tabla");d.indices.reserve(indices);
-        for(unsigned i=0;i<indices;++i){auto n=r.U();Need(n<vertices,"Índice de árbol fuera de límites");d.indices.push_back(n);}
+        for(unsigned i=0;i<indices;++i){
+            if((i&1023u)==0)checkCancellation();
+            auto n=r.U();Need(n<vertices,"Índice de árbol fuera de límites");d.indices.push_back(n);
+        }
         d.leafTables.reserve(std::size_t(d.pitchSamples)*d.tableFloats);
         for(unsigned i=0;i<d.pitchSamples*d.tableFloats;++i){const auto f=r.F();Need(i%4!=3||f==0,"Componente homogénea de hoja inválida");d.leafTables.push_back(f);}
+        checkCancellation();
         Need(r.at==size,"Bytes sobrantes de árbol");out=std::move(d);return true;
     }catch(const std::exception& e){error=e.what();return false;}
 }

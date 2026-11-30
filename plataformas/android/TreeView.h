@@ -18,9 +18,28 @@ struct TreeViewStats {
 class TreeView {
 public:
     static constexpr std::size_t GpuBudget=32u*1024u*1024u;
+    struct PreparedMesh {
+        struct Vertex {float position[3],uv[2],shadow[2];std::uint32_t color;float leaf,windIndex,windWeight;};
+        std::uint32_t id=0;
+        m2::world::TreeGeometry data;
+        std::vector<Vertex> vertices;
+        std::vector<bool> leaves;
+        std::size_t uploadBytes=0;
+        std::uint64_t weightedVertices=0;
+        float probeScore=-1;
+        m2::world::TreeVertex probe;
+    };
+    struct PreparationBudget {
+        PreparationBudget();
+        std::size_t gpuBytes;
+        std::size_t leafBytes=0;
+    };
     TreeView();~TreeView();
     bool Begin(std::string&);
-    bool AddMesh(std::uint32_t,const m2::world::TreeGeometry&,const CharacterView::TextureReader&,std::string&);
+    static bool PrepareMesh(std::uint32_t,m2::world::TreeGeometry&&,const CharacterView::TextureReader&,
+                            CharacterView::DecodedTextures&,PreparationBudget&,PreparedMesh&,std::string&,
+                            const std::atomic_bool* cancelled);
+    bool AddPreparedMesh(PreparedMesh&,CharacterView::DecodedTextures&,std::string&);
     bool SetObjects(const std::vector<m2::world::WorldObject>&,std::string&);
     bool Draw(const std::array<float,16>&,const m2::world::TerrainScene::CellMap&,int,int,const m2::world::FogEnvironment&,const std::array<float,3>& eye,float time);
     bool Ready()const;void Destroy();const TreeViewStats& Stats()const;
