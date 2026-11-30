@@ -227,12 +227,6 @@ std::optional<CharacterView::PreparedPose> ActorView::PrepareAnimation(const std
     if(found==impl_->models.end())return std::nullopt;
     return found->second.view->PrepareAnimation(clip,seconds,loop,previous);
 }
-bool ActorView::Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
-                     const std::array<float,3>& position,float headingDegrees,double seconds,int width,int height,bool loop,
-                     const std::array<float,3>& tint){
-    const auto pose=PrepareAnimation(key,clip,seconds,loop,nullptr);
-    return pose&&DrawPrepared(key,*pose,worldToClip,position,headingDegrees,width,height,tint,nullptr,nullptr);
-}
 bool ActorView::DrawPrepared(const std::string& key,const CharacterView::PreparedPose& pose,
                              const std::array<float,16>& worldToClip,const std::array<float,3>& position,
                              float heading,int width,int height,const std::array<float,3>& tint,

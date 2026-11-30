@@ -65,9 +65,6 @@ public:
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     std::optional<CharacterView::PreparedPose> PrepareAnimation(const std::string& key,const std::string& clip,
         double seconds,bool loop,const m2::model::ActorPoseBlend* previous)const;
-    bool Draw(const std::string& key,const std::string& clip,const std::array<float,16>& worldToClip,
-              const std::array<float,3>& position,float headingDegrees,double clipSeconds,int width,int height,bool loop,
-              const std::array<float,3>& tint);
     bool DrawPrepared(const std::string& key,const CharacterView::PreparedPose&,const std::array<float,16>& worldToClip,
                       const std::array<float,3>& position,float heading,int width,int height,const std::array<float,3>& tint,
                       const std::array<float,16>* local,const CharacterView::DrawPass* pass);

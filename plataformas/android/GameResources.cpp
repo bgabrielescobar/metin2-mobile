@@ -301,7 +301,9 @@ struct GameResources::Impl {
     ActorView groundView;
     struct GroundAsset {std::string package,file;std::array<float,3> minimum{},maximum{};};
     std::map<std::string,GroundAsset> groundModels;std::map<std::uint32_t,std::string> groundCatalog;
-    std::set<std::string> groundAttempted;std::string groundFallback,groundError,groundManifestSha;
+    std::set<std::string> groundUnavailable;
+    std::map<std::string,std::chrono::steady_clock::time_point> groundRetry;
+    std::string groundFallback,groundError,groundManifestSha;
     unsigned groundVisible=0,groundCulled=0,groundUnsupported=0,groundBudgetCulls=0,groundLoadFailures=0;
     unsigned actorsVisible=0,npcsVisible=0,enemiesVisible=0,actorsUnsupported=0,actorsCulled=0;
     std::uint64_t npcDraws=0,enemyDraws=0,actorIdleDraws=0,actorWalkDraws=0,actorRunDraws=0;
@@ -2610,12 +2612,14 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinGroundLoad();
     impl_->JoinRemotePlayer();
     impl_->JoinRemoteEquipment();
     impl_->JoinActorDecoding();
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinGroundLoad();
     a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
     a.JoinActorDecoding();
@@ -2781,6 +2785,8 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(a.page==4 && a.terrainScene.Ready() && (!a.terrainView.Load(a.terrainScene,a.terrainError)||!a.PrepareTerrainMaterials()||!a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()||!a.PrepareSky()||!a.PrepareFog()||!a.PrepareObjects()||!a.PrepareTrees()||!a.PrepareWater()))throw std::runtime_error("No se pudo recuperar el terreno");
         if(a.page==4 && a.characterModel.vertexCount && !a.PrepareCharacter())throw std::runtime_error("No se pudo recuperar el personaje");
         if(a.page==4 && !a.actorAssets.empty() && !a.PrepareActors())throw std::runtime_error("No se pudieron recuperar los habitantes");
+        if(a.page==4 && !a.groundModels.empty() && !a.groundView.SetLighting(a.characterLight))
+            throw std::runtime_error("No se pudo recuperar la iluminación de los objetos del suelo");
         a.ready=true;
         if(a.introStarted==Impl::PresentationClock::time_point{})a.introStarted=Impl::PresentationClock::now();
         __android_log_print(ANDROID_LOG_INFO,"M2Assets","original resources: PASS; packs=%zu resources=%zu; context=%d",a.packs.size(),a.records.size(),a.initializations);
@@ -2791,6 +2797,8 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinGroundLoad();
+    a.ResetGroundModels();
     a.ResetActorDecoding();
     a.JoinActorDecoding();
     a.JoinRemotePlayer();
@@ -2818,6 +2826,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.ReapCancelledActorDecode();
     a.ReapCancelledPlayerModel();
     a.ReapCancelledEquipment();
+    a.ReapCancelledGroundLoad();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);

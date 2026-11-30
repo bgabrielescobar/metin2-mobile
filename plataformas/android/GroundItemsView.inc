@@ -1,7 +1,43 @@
 // Server-owned ground items rendered with their original static drop models.
-    void ClearGroundView(){
-        groundView.Destroy();groundModels.clear();groundCatalog.clear();groundAttempted.clear();groundFallback.clear();groundError.clear();groundManifestSha.clear();
+    static constexpr unsigned MaxGroundDraws=64;
+    struct GroundLoadResult {
+        ActorView::PreparedModel model;
+        std::string error;
+        bool ready=false;
+    };
+    struct GroundLoadJob {
+        std::string key;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<GroundLoadResult> result;
+    };
+    struct GroundCandidate {
+        const m2::net::GroundItem* item;
+        const std::string* modelKey;
+        float x,y,z,distance;
+    };
+    std::optional<GroundLoadJob> groundLoadJob;
+    std::uint64_t groundLoads=0,groundLoadDiscarded=0;
+
+    void ReapCancelledGroundLoad(){
+        if(groundLoadJob&&groundLoadJob->cancelled->load(std::memory_order_relaxed)&&
+           groundLoadJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            groundLoadJob.reset();
+    }
+    void JoinGroundLoad(){
+        if(!groundLoadJob)return;
+        groundLoadJob->cancelled->store(true,std::memory_order_relaxed);
+        groundLoadJob.reset();
+    }
+    void ResetGroundModels(){
+        if(groundLoadJob)groundLoadJob->cancelled->store(true,std::memory_order_relaxed);
+        ReapCancelledGroundLoad();
+        groundView.Destroy();groundUnavailable.clear();groundRetry.clear();groundError.clear();
         groundVisible=groundCulled=groundUnsupported=groundBudgetCulls=groundLoadFailures=0;
+        groundLoads=groundLoadDiscarded=0;
+    }
+    void ClearGroundView(){
+        ResetGroundModels();
+        groundModels.clear();groundCatalog.clear();groundFallback.clear();groundManifestSha.clear();
     }
     bool LoadGroundCatalog(){
         ClearGroundView();std::vector<std::uint8_t> bytes;
@@ -35,46 +71,130 @@
         if(!groundCatalog.count(1)||!groundView.SetLighting(characterLight)){groundError="Recursos o luz original de drops inválidos";return false;}
         groundManifestSha=Hash(bytes.data(),bytes.size());return true;
     }
-    bool LoadGroundModel(const std::string& key){
-        if(groundView.HasModel("drop_"+key))return true;
-        if(!groundAttempted.insert(key).second)return false;
-        const auto found=groundModels.find(key);if(found==groundModels.end())return false;
-        const auto& asset=found->second;std::vector<std::uint8_t> bytes;m2::model::ModelData model;
-        if(!AssetBytes(asset.package+"/"+asset.file,bytes,groundError,16*1024*1024)||!m2::model::DecodeModel(bytes.data(),bytes.size(),model,groundError,16*1024*1024)){
-            ++groundLoadFailures;return false;
+    static GroundLoadResult PrepareGroundModel(AAssetManager* manager,const GroundAsset& asset,const std::atomic_bool& cancelled){
+        GroundLoadResult result;
+        constexpr std::size_t MeshLimit=16u*1024u*1024u;
+        ActorView::Clips clips;
+        clips.emplace_back("idle",m2::model::ModelData{});
+        {
+            std::vector<std::uint8_t> bytes;
+            if(!ReadAssetBytes(manager,asset.package+"/"+asset.file,bytes,result.error,MeshLimit,&cancelled)||
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),clips.front().second,result.error,MeshLimit))return result;
         }
-        ActorView::Clips clips;clips.emplace_back("idle",std::move(model));const std::string root=asset.package;
-        const auto textures=[this,root](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
-            if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){error="Textura de drop incompatible";return false;}
-            return AssetBytes(root+"/"+name,data,error,16*1024*1024);
+        const auto textures=[manager,&asset,&cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
+            if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){
+                error="Textura de drop incompatible";
+                return false;
+            }
+            return ReadAssetBytes(manager,asset.package+"/"+name,data,error,ActorView::MaxTextureBytes,&cancelled);
         };
-        if(!groundView.AddModel("drop_"+key,clips,textures,groundError)){++groundLoadFailures;return false;}
-        return true;
+        result.ready=ActorView::PrepareModel(std::move(clips),textures,result.model,result.error,0,cancelled);
+        return result;
+    }
+    void FailGroundLoad(const std::string& key,const std::string& error,bool retryable){
+        ++groundLoadFailures;
+        groundError=key+": "+(error.empty()?"No se pudo cargar el modelo del objeto.":error);
+        if(retryable)groundRetry[key]=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        else groundUnavailable.insert(key);
+    }
+    void UpdateGroundLoads(const std::vector<GroundCandidate>& candidates){
+        if(groundLoadJob&&groundLoadJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        ReapCancelledGroundLoad();
+        std::set<std::string> keep;
+        unsigned residentDraws=0;
+        const auto now=std::chrono::steady_clock::now();
+        for(const auto& candidate:candidates){
+            const auto& key=*candidate.modelKey;
+            auto viewKey="drop_"+key;
+            if(groundView.HasModel(viewKey)){
+                keep.insert(std::move(viewKey));
+                if(++residentDraws==MaxGroundDraws)break;
+                continue;
+            }
+            if(groundLoadJob){
+                if(groundLoadJob->key!=key)continue;
+                auto job=std::move(*groundLoadJob);
+                groundLoadJob.reset();
+                try{
+                    auto result=job.result.get();
+                    bool retryable=false;
+                    if(result.ready&&groundView.AddPreparedModel(viewKey,std::move(result.model),result.error,keep,&retryable)){
+                        ++groundLoads;
+                        groundRetry.erase(key);
+                    }else FailGroundLoad(key,result.error,retryable);
+                }catch(const std::exception& cause){
+                    FailGroundLoad(key,cause.what(),true);
+                }
+                return;
+            }
+            if(groundUnavailable.count(key))continue;
+            const auto retry=groundRetry.find(key);
+            if(retry!=groundRetry.end()&&now<retry->second)continue;
+            try{
+                GroundLoadJob job;
+                job.key=key;
+                job.cancelled=std::make_shared<std::atomic_bool>(false);
+                job.result=std::async(std::launch::async,
+                    [manager=activity?activity->assetManager:nullptr,asset=groundModels.at(key),cancelled=job.cancelled]{
+                        return PrepareGroundModel(manager,asset,*cancelled);
+                    });
+                groundLoadJob.emplace(std::move(job));
+            }catch(const std::exception& cause){
+                FailGroundLoad(key,cause.what(),true);
+            }
+            return;
+        }
+        if(groundLoadJob){
+            groundLoadJob.reset();
+            ++groundLoadDiscarded;
+        }
     }
     void DrawGroundItems(){
         groundVisible=groundCulled=groundUnsupported=groundBudgetCulls=0;const auto& terrain=terrainScene.Center();
-        struct Candidate{const m2::net::GroundItem* item;const GroundAsset* asset;std::string key;float x,y,z,distance;};
-        std::vector<Candidate> candidates;
+        std::vector<GroundCandidate> candidates;
         for(const auto& row:game.GroundItems().items){
-            const auto& item=row.second;const auto found=groundCatalog.find(item.vnum);const std::string key=found==groundCatalog.end()?groundFallback:found->second;
+            const auto& item=row.second;const auto found=groundCatalog.find(item.vnum);
+            const auto& key=found==groundCatalog.end()?groundFallback:found->second;
             const auto asset=groundModels.find(key);if(asset==groundModels.end()){++groundUnsupported;continue;}
             const float x=float(item.x-terrain.baseX),y=float(item.y-terrain.baseY),distance=std::hypot(x-localPosition.x,y-localPosition.y);float z=0;
             if(distance>5500||!WorldHeight(x,y,z)){++groundCulled;continue;}z+=10;
             const m2::world::ActorPickCandidate bounds{item.vid,{x,-y,z},asset->second.minimum,asset->second.maximum,0,true};
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds)){++groundCulled;continue;}
-            candidates.push_back({&item,&asset->second,key,x,y,z,distance});
+            candidates.push_back({&item,&key,x,y,z,distance});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.item->vid<b.item->vid:a.distance<b.distance;});
+        UpdateGroundLoads(candidates);
+        struct DrawModel {
+            std::string key;
+            std::optional<CharacterView::PreparedPose> pose;
+        };
+        std::map<std::string_view,DrawModel> models;
+        std::optional<CharacterView::DrawPass> pass;
         for(const auto& candidate:candidates){
-            if(groundVisible>=64){++groundBudgetCulls;continue;}
-            if(!LoadGroundModel(candidate.key))continue;const auto tint=ActorTint(candidate.x,candidate.y);
-            if(groundView.Draw("drop_"+candidate.key,"idle",terrainView.WorldToClip(),{candidate.x,-candidate.y,candidate.z},0,0,width,height,false,tint)){CountActorTint(tint);++groundVisible;}
+            if(groundVisible>=MaxGroundDraws){++groundBudgetCulls;continue;}
+            const auto [entry,inserted]=models.try_emplace(std::string_view(*candidate.modelKey));
+            auto& model=entry->second;
+            if(inserted){
+                model.key="drop_"+*candidate.modelKey;
+                model.pose=groundView.PrepareAnimation(model.key,"idle",0,false,nullptr);
+            }
+            if(!model.pose)continue;
+            if(!pass)pass.emplace(width,height);
+            const auto tint=ActorTint(candidate.x,candidate.y);
+            if(groundView.DrawPrepared(model.key,*model.pose,terrainView.WorldToClip(),{candidate.x,-candidate.y,candidate.z},
+                                       0,width,height,tint,nullptr,&*pass)){
+                CountActorTint(tint);
+                ++groundVisible;
+            }
         }
     }
     void GroundItemDiagnostics(std::ostringstream& out)const{
         out<<",\"ground_models_loaded\":"<<groundView.Stats().models<<",\"ground_visible\":"<<groundVisible<<",\"ground_draws\":"<<groundView.Stats().draws
            <<",\"ground_culled\":"<<groundCulled<<",\"ground_budget_culls\":"<<groundBudgetCulls<<",\"ground_unsupported\":"<<groundUnsupported
            <<",\"ground_load_failures\":"<<groundLoadFailures<<",\"ground_gpu_bytes\":"<<groundView.Stats().totalBytes
+           <<",\"ground_load_pending\":"<<(groundLoadJob&&!groundLoadJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
+           <<",\"ground_loads\":"<<groundLoads<<",\"ground_load_discarded\":"<<groundLoadDiscarded
+           <<",\"ground_model_evictions\":"<<groundView.Stats().evictions
            <<",\"ground_catalog_models\":"<<groundModels.size()<<",\"ground_catalog_items\":"<<groundCatalog.size()<<",\"ground_manifest_sha256\":"<<Quote(groundManifestSha)
            <<",\"ground_render_error\":"<<Quote(groundError);
     }
