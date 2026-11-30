@@ -24,6 +24,7 @@
     };
     struct RemoteEquipmentJob {
         std::string key;
+        std::optional<std::pair<unsigned,unsigned>> armorAppearance;
         std::shared_ptr<std::atomic_bool> cancelled;
         std::future<RemoteEquipmentResult> result;
     };
@@ -221,6 +222,7 @@
     struct RemoteEquipmentRequest {
         std::string key;
         unsigned race;
+        std::optional<std::pair<unsigned,unsigned>> armorAppearance;
         const ArmorAppearance* armor;
         const std::string* weaponFile;
     };
@@ -234,6 +236,7 @@
         auto* manager=activity?activity->assetManager:nullptr;
         RemoteEquipmentJob job;
         job.key=request.key;
+        job.armorAppearance=request.armorAppearance;
         job.cancelled=std::make_shared<std::atomic_bool>(false);
         if(request.armor){
             job.result=std::async(std::launch::async,
@@ -254,6 +257,16 @@
         if(armor)remoteArmorAssets.insert_or_assign(key,std::move(*armor));
         remoteEquipmentRetry.erase(key);
         ++remoteEquipmentLoads;
+    }
+    bool WantsRemoteEquipment(const m2::net::GameActor& actor)const{
+        const auto& job=*remoteEquipmentJob;
+        if(job.armorAppearance){
+            if(actor.race!=job.armorAppearance->first)return false;
+            const auto armor=RemoteArmor(actor);
+            return armor!=armorAppearances.end()&&armor->first==*job.armorAppearance;
+        }
+        const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
+        return weapon!=weaponCatalog.end()&&job.key.compare(sizeof("weapon_")-1,std::string::npos,weapon->second.key)==0;
     }
     void PruneRemoteArmorAssets(){
         for(auto it=remoteArmorAssets.begin();it!=remoteArmorAssets.end();){
@@ -313,14 +326,14 @@
             const auto armor=RemoteArmor(actor);
             if(armor!=armorAppearances.end()){
                 auto key=RemoteArmorKey(armor->first);
-                if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,&armor->second,nullptr});
+                if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,armor->first,&armor->second,nullptr});
             }
             const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
             if(weapon==weaponCatalog.end())continue;
             const auto file=weaponModels.find(weapon->second.key);
             if(file==weaponModels.end())continue;
             auto key=RemoteWeaponKey(weapon->second);
-            if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,nullptr,&file->second});
+            if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,std::nullopt,nullptr,&file->second});
         }
         if(remoteEquipmentUpload){
             AdvanceRemoteEquipmentUpload(requests,now);

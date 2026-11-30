@@ -183,9 +183,11 @@
         std::vector<GroundCandidate> candidates;
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return candidates;
         const auto& terrain=terrainScene.Center();
+        bool loadWanted=!groundLoadJob||groundLoadJob->cancelled->load(std::memory_order_relaxed);
         for(const auto& row:game.GroundItems().items){
             const auto& item=row.second;const auto found=groundCatalog.find(item.vnum);
             const auto& key=found==groundCatalog.end()?groundFallback:found->second;
+            if(!loadWanted)loadWanted=key==groundLoadJob->key;
             const auto asset=groundModels.find(key);if(asset==groundModels.end()){++groundUnsupported;continue;}
             const float x=float(item.x-terrain.baseX),y=float(item.y-terrain.baseY),distance=std::hypot(x-localPosition.x,y-localPosition.y);float z=0;
             if(distance>5500||!WorldHeight(x,y,z)){++groundCulled;continue;}z+=10;
@@ -193,6 +195,7 @@
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds)){++groundCulled;continue;}
             candidates.push_back({&item,&key,x,y,z,distance});
         }
+        if(!loadWanted)CancelUnneededPreparation(ModelUpload::Ground,*groundLoadJob->cancelled);
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.item->vid<b.item->vid:a.distance<b.distance;});
         return candidates;
     }

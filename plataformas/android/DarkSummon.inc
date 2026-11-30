@@ -112,7 +112,8 @@
             return;
         }
         if(darkSummonModelJob){
-            if(!wanted[darkSummonModelJob->index])darkSummonModelJob->cancelled->store(true,std::memory_order_relaxed);
+            if(!wanted[darkSummonModelJob->index])
+                CancelUnneededPreparation(ModelUpload::Summon,*darkSummonModelJob->cancelled);
             ReapCancelledDarkSummonLoad();
             if(darkSummonModelJob&&(darkSummonModelJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready||
                                    DeferModelUpload(ModelUpload::Summon)))return;

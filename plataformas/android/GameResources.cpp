@@ -265,6 +265,7 @@ struct GameResources::Impl {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
         std::uint64_t preparationDeferred=0;
+        std::uint64_t preparationCancelled=0;
     };
     static constexpr auto ModelUploadCount=static_cast<std::size_t>(ModelUpload::Count);
     std::array<ModelUploadStats,ModelUploadCount> modelUploadStats{};
@@ -1316,11 +1317,26 @@ struct GameResources::Impl {
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto& actors=game.Actors();
         frameActors.reserve(actors.size());
+        // Demand here comes from world state. A camera turn alone should not cancel decoding.
+        bool actorWanted=!actorDecodeJob||actorDecodeJob->cancelled->load(std::memory_order_relaxed);
+        bool playerWanted=!remotePlayerJob||remotePlayerJob->cancelled->load(std::memory_order_relaxed);
+        bool equipmentWanted=!remoteEquipmentJob||remoteEquipmentJob->cancelled->load(std::memory_order_relaxed);
         for(const auto& entry:actors){
             const auto& actor=entry.second;
             frameActors.push_back({&actor,{},false,{},{}});
             if(m2::net::IsDarkSummonRace(actor.race))frameDarkSummonRaces[actor.race-m2::net::DarkSummonMaleRace]=true;
+            if(!actorWanted&&m2::net::IsSelectableActorType(actor.type)){
+                const auto race=actorRaces.find(actor.race);
+                actorWanted=race!=actorRaces.end()&&race->second==actorDecodeJob->key;
+            }
+            if((!playerWanted||!equipmentWanted)&&m2::net::IsPlayerActor(actor)&&!actor.dead){
+                if(!playerWanted)playerWanted=actor.race==remotePlayerJob->race;
+                if(!equipmentWanted)equipmentWanted=WantsRemoteEquipment(actor);
+            }
         }
+        if(!actorWanted)CancelUnneededPreparation(ModelUpload::Actor,*actorDecodeJob->cancelled);
+        if(!playerWanted)CancelUnneededPreparation(ModelUpload::Player,*remotePlayerJob->cancelled);
+        if(!equipmentWanted)CancelUnneededPreparation(ModelUpload::Equipment,*remoteEquipmentJob->cancelled);
     }
     const FrameActor* FindFrameActor(std::uint32_t vid)const{
         const auto found=std::lower_bound(frameActors.begin(),frameActors.end(),vid,
@@ -2701,6 +2717,10 @@ struct GameResources::Impl {
         // Admission happens after all categories have polled their current uploads.
         modelPreparationRequests[static_cast<std::size_t>(kind)]=std::move(start);
     }
+    void CancelUnneededPreparation(ModelUpload kind,std::atomic_bool& cancelled){
+        if(!cancelled.exchange(true,std::memory_order_relaxed))
+            ++modelUploadStats[static_cast<std::size_t>(kind)].preparationCancelled;
+    }
     unsigned OutstandingModelPreparations()const{
         return unsigned(bool(actorDecodeJob||pendingActorUpload))+
                unsigned(bool(remotePlayerJob||remotePlayerUpload))+
@@ -2738,7 +2758,8 @@ struct GameResources::Impl {
             const auto& stats=modelUploadStats[i];
             out<<Quote(names[i])<<":{\"attempts\":"<<stats.attempts<<",\"total_us\":"<<stats.totalUs
                <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred
-               <<",\"preparation_deferred_frames\":"<<stats.preparationDeferred<<'}';
+               <<",\"preparation_deferred_frames\":"<<stats.preparationDeferred
+               <<",\"preparation_cancelled\":"<<stats.preparationCancelled<<'}';
         }
         out<<'}';
         return out.str();
