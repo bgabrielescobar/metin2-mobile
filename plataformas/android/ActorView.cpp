@@ -5,7 +5,6 @@
 #include <stdexcept>
 
 namespace {
-constexpr std::size_t MaxResidentModels=256;
 bool Key(const std::string& name){
     return !name.empty()&&name.size()<=64&&name.front()>='a'&&name.front()<='z'&&
         std::all_of(name.begin(),name.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_';});

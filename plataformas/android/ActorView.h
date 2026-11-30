@@ -28,6 +28,7 @@ public:
     using Clips=CharacterView::ClipModels;
     using TextureReader=CharacterView::TextureReader;
     static constexpr std::size_t DefaultGpuBudget=64u*1024u*1024u;
+    static constexpr std::size_t MaxResidentModels=256;
     static constexpr std::size_t MaxTextureBytes=16u*1024u*1024u;
     class PreparedModel {
         friend class ActorView;

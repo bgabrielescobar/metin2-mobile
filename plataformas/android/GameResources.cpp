@@ -1248,28 +1248,38 @@ struct GameResources::Impl {
         if(!streamActorModels||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         if(actorDecodeJob&&actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
             return;
+        const auto now=std::chrono::steady_clock::now();
         std::vector<m2::model::ActorModelRequest> requests;
+        std::map<std::string_view,std::size_t> requestIndices;
         const auto local=ActorPosition();
+        const auto selectedVid=game.Target().requestedVid;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
             const auto vid=actor.vid;
             const auto race=actorRaces.find(actor.race);
-            if(race==actorRaces.end()||!m2::net::IsSelectableActorType(actor.type)||unavailableActorModels.count(race->second))continue;
+            if(race==actorRaces.end()||!m2::net::IsSelectableActorType(actor.type))continue;
+            const auto& key=race->second;
+            if(unavailableActorModels.count(key))continue;
+            const auto retry=actorModelRetries.find(key);
+            if(retry!=actorModelRetries.end()&&now<retry->second)continue;
             const auto& [pose,x,y,distance]=ActorFramePlacement(item);
             if(distance>5500)continue;
             const auto& ground=ActorFrameGround(item);
             if(!ground)continue;
-            const auto& asset=actorAssets.at(race->second);
-            const m2::world::ActorPickCandidate bounds{vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
-            const bool selected=vid==game.Target().requestedVid;
-            const bool shadow=!actor.dead&&m2::world::DynamicShadowCaster(local,{x,-y,*ground},dynamicShadow.Pass().config.radius);
-            const bool visible=m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds);
-            if(!selected&&!shadow&&!visible)continue;
-            const float priority=selected?-1.f:distance*(actorVisibleLast.count(vid)?.9f:1.f)+(visible?0.f:5500.f);
-            requests.push_back({race->second,priority,asset.gpuBytes});
+            const auto& asset=actorAssets.at(key);
+            float priority=-1.f;
+            if(vid!=selectedVid){
+                const m2::world::ActorPickCandidate bounds{vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
+                const bool visible=m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds);
+                if(!visible&&(actor.dead||!m2::world::DynamicShadowCaster(local,{x,-y,*ground},dynamicShadow.Pass().config.radius)))
+                    continue;
+                priority=distance*(actorVisibleLast.count(vid)?.9f:1.f)+(visible?0.f:5500.f);
+            }
+            const auto [entry,inserted]=requestIndices.try_emplace(std::string_view(key),requests.size());
+            if(inserted)requests.push_back({key,priority,asset.gpuBytes});
+            else requests[entry->second].priority=std::min(requests[entry->second].priority,priority);
         }
-        const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget);
-        const auto now=std::chrono::steady_clock::now();
+        const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget,ActorView::MaxResidentModels);
         if(actorDecodeJob){
             auto job=std::move(*actorDecodeJob);
             actorDecodeJob.reset();
@@ -1309,11 +1319,7 @@ struct GameResources::Impl {
             return;
         }
 
-        const auto next=std::find_if(plan.begin(),plan.end(),[this,now](const auto& key){
-            if(actorView.HasModel(key))return false;
-            const auto retry=actorModelRetries.find(key);
-            return retry==actorModelRetries.end()||now>=retry->second;
-        });
+        const auto next=std::find_if(plan.begin(),plan.end(),[this](const auto& key){return !actorView.HasModel(key);});
         if(next==plan.end())return;
         try{
             ActorDecodeJob job;
