@@ -308,7 +308,8 @@ struct GameResources::Impl {
     struct WeaponEntry {std::string key;unsigned hands=0;};
     std::map<std::uint32_t,WeaponEntry> weaponCatalog;
     std::map<std::string,std::string> weaponModels;
-    std::map<std::string,m2::model::AttachmentPose> weaponTracks;
+    using WeaponTracks=std::map<std::string,m2::model::AttachmentPose>;
+    WeaponTracks weaponTracks;
     std::string weaponKey,weaponError,weaponManifestSha;
     std::uint32_t weaponVnum=~0u,weaponHands=0,weaponChanges=0,weaponDraws=0,weaponFrame=0;
     ActorView actorView,playerView,remoteGearView{48u*1024u*1024u};
@@ -351,7 +352,7 @@ struct GameResources::Impl {
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
-    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalArmor,Count };
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalBody,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
@@ -466,7 +467,7 @@ struct GameResources::Impl {
     std::vector<std::uint32_t> inventoryIconIds;
     std::string inventoryMessage;
     m2::model::ModelData characterModel;
-    std::map<std::string,m2::model::ModelData> motionModels;
+    std::array<m2::model::AnimationClip,3> localBodyTiming{};
     std::string modelError,modelSha;
     std::uint16_t modelRace=0;
     std::chrono::steady_clock::time_point modelStarted{};
@@ -784,8 +785,8 @@ struct GameResources::Impl {
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
     void FlushPeriodicWorldReport()const{
-        const bool worldDrawn=ready&&page==4&&entryPhase!=EntryPhase::Loading&&
-            (characterView.Ready()||restoringLocalArmor);
+        const bool worldDrawn=ready&&page==4&&(localBodyMode==LocalBodyMode::EnterWorld||
+            (entryPhase!=EntryPhase::Loading&&(characterView.Ready()||RecoveringLocalBody())));
         if(!worldPacketReportPending&&!worldDrawn)return;
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
             WorldReport();
@@ -822,7 +823,7 @@ struct GameResources::Impl {
         enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
-        CancelLocalArmorLoad();requestedArmorShape.reset();restoringLocalArmor=false;localArmorRestores=0;
+        CancelLocalBodyLoad();requestedArmorShape.reset();localBodyMode=LocalBodyMode::Equipment;localArmorRestores=0;
         strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();ResetNinjaBow();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
         armorKey.clear();armorError.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
         armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
@@ -841,7 +842,7 @@ struct GameResources::Impl {
         pickCandidates.clear();worldTargetTest={};targetProbeKind="none";targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=false;
         targetLabels.clear();targetLabelsSha.clear();targetName.clear();targetLevel=0;
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
-        characterView.Destroy();characterModel={};motionModels.clear();modelError.clear();modelSha.clear();modelRace=0;
+        characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
         dynamicShadow.Destroy();dynamicShadowSha.clear();actorShadowCells.clear();actorShadowSha.clear();actorShadowMap.clear();actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;waterView.Destroy();waterAnimation.Reset();waterSha.clear();waterMap.clear();terrainShadowSha.clear();terrainShadowMap.clear();waterFogSplit=19200;treeView.Destroy();treesSha.clear();treesMap.clear();treeCollision.Clear();objectView.Destroy();objectsSha.clear();objectsMap.clear();worldCollision.Clear();collisionSha.clear();collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
         skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
@@ -887,13 +888,6 @@ struct GameResources::Impl {
     CharacterView::TextureReader CharacterTextures(){
         return CharacterTextures(activity?activity->assetManager:nullptr,playerPc,playerPc2,records,nullptr);
     }
-    bool PrepareBaseCharacter() {
-        if(!characterView.Load(characterModel,CharacterTextures(),modelError))return false;
-        for(const auto& clip:motionModels)if(!characterView.AddAnimation(clip.first,clip.second,modelError))return false;
-        characterView.SetAnimation(moving?(runMode?"run":"walk"):"idle",modelSeconds);
-        if(!characterView.SetLighting(characterLight)){modelError="Luz Character original inválida";return false;}
-        return true;
-    }
     static bool ReadAssetBytes(AAssetManager* manager,const std::string& path,std::vector<std::uint8_t>& bytes,
                                std::string& failure,std::size_t maximum,const std::atomic_bool* cancelled=nullptr){
         if(!manager){failure="No hay acceso al catálogo de recursos.";return false;}
@@ -918,9 +912,10 @@ struct GameResources::Impl {
                     std::size_t maximum=64*1024*1024){
         return ReadAssetBytes(activity?activity->assetManager:nullptr,path,bytes,failure,maximum);
     }
-    bool ModelBytes(const std::string& path,std::vector<std::uint8_t>& bytes){return AssetBytes(path,bytes,modelError);}
-    bool MotionSpeed(const std::string& path,float& speed) {
-        std::vector<std::uint8_t> bytes;if(!ModelBytes(path+".json",bytes))return false;
+    static bool ReadMotionSpeed(AAssetManager* manager,const std::string& path,float& speed,
+                                std::string& error,const std::atomic_bool& cancelled) {
+        std::vector<std::uint8_t> bytes;
+        if(!ReadAssetBytes(manager,path+".json",bytes,error,1024*1024,&cancelled))return false;
         rapidjson::Document info;info.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(info.HasParseError()||!info.IsObject()||!info.HasMember("motion")||!info["motion"].IsObject())return false;
         const auto& motion=info["motion"];
@@ -931,22 +926,6 @@ struct GameResources::Impl {
         if(!std::isfinite(duration)||duration<=0)return false;
         speed=float(std::hypot(motion["msa_accumulation"][0].GetDouble(),motion["msa_accumulation"][1].GetDouble())/duration);
         return std::isfinite(speed)&&speed>=50&&speed<=1200;
-    }
-    bool LoadCharacter() {
-        modelRace=game.World().race;
-        if(modelRace>7){modelError="Esta clase todavía no tiene modelo portable";return false;}
-        for(const std::string clip:{"idle","walk","run"}) {
-            const std::string path="models/race"+std::to_string(modelRace)+"/"+clip+".m2model";
-            std::vector<std::uint8_t> bytes;if(!ModelBytes(path,bytes))return false;
-            auto& model=clip=="idle"?characterModel:motionModels[clip];
-            if(!m2::model::DecodeModel(bytes.data(),bytes.size(),model,modelError))return false;
-            if(clip=="idle")modelSha=Hash(bytes.data(),bytes.size());
-            else if(!MotionSpeed(path,clip=="walk"?walkSpeed:runSpeed)){modelError="Metadatos originales de movimiento inválidos";return false;}
-        }
-        if(!PrepareBaseCharacter())return false;
-        LoadWeaponTracks();
-        if(!LoadBattleClips())return false;
-        modelStarted=lastMovement=std::chrono::steady_clock::now();return true;
     }
     static ActorView::TextureReader ActorTextures(AAssetManager* manager,const PackReader& npcPack,
                                                    const PackReader& monsterPack,std::map<std::string,std::string>& records,
@@ -1957,14 +1936,42 @@ struct GameResources::Impl {
 #include "DynamicShadowResources.inc"
     void LoadWorld() {
         const auto& world=game.World();
-        if(page!=4 || terrainAttempted || !world.mainCharacterReady || !world.pointsReady)return;
+        if(page!=4||terrainAttempted||game.GetState()!=m2::net::GameState::Loading||
+           !world.mainCharacterReady||!world.pointsReady)return;
         terrainAttempted=true;
-        if(terrainScene.Load(TerrainReader(),world.x,world.y,terrainError) && terrainView.Load(terrainScene,terrainError) && PrepareTerrainMaterials() && PrepareTerrainShadows() && PrepareActorShadows() && PrepareDynamicShadows() && PrepareSky() && PrepareFog() && PrepareObjects() && PrepareTrees() && PrepareWater() && LoadCharacter() && LoadActors()) {
+        if(terrainScene.Load(TerrainReader(),world.x,world.y,terrainError) && terrainView.Load(terrainScene,terrainError) && PrepareTerrainMaterials() && PrepareTerrainShadows() && PrepareActorShadows() && PrepareDynamicShadows() && PrepareSky() && PrepareFog() && PrepareObjects() && PrepareTrees() && PrepareWater() && LoadActors()) {
             const auto& terrain=terrainScene.Center();
             localPosition=lastTarget={terrain.cellX*25600+terrain.spawnX,terrain.cellY*25600+terrain.spawnY};
             localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
-            game.EnterWorld();gameMessage=game.Message();
-        }else if(game.WorldTransfer().pending)game.DeclineWorldTransfer();
+            modelRace=world.race;
+            localBodyMode=LocalBodyMode::EnterWorld;
+        }else{
+            if(terrainError.empty()&&actorError.empty())terrainError="No se pudo preparar el mapa.";
+            if(game.WorldTransfer().pending)game.DeclineWorldTransfer();
+        }
+        WorldReport();GameReport();Report();
+    }
+    void AdvanceWorldBody(){
+        // The entry/loading screen is drawn before the world renderer runs.
+        if(localBodyMode!=LocalBodyMode::EnterWorld)return;
+        if(page!=4||game.GetState()!=m2::net::GameState::Loading){
+            CancelLocalBodyLoad();
+            localBodyMode=LocalBodyMode::Equipment;
+            return;
+        }
+        if(streamingPaused.load(std::memory_order_relaxed))return;
+        modelUploadUsed=false;
+        UpdateLocalBody();
+        StartRequestedModelPreparations();
+        if(!characterView.Ready()&&modelError.empty())return;
+        localBodyMode=LocalBodyMode::Equipment;
+        if(modelError.empty()){
+            if(game.EnterWorld()){
+                modelStarted=lastMovement=std::chrono::steady_clock::now();
+                gameMessage=game.Message();
+            }else modelError="No se pudo confirmar la entrada al mundo.";
+        }
+        if(!modelError.empty()&&game.WorldTransfer().pending)game.DeclineWorldTransfer();
         WorldReport();GameReport();Report();
     }
     void LoadConnection() {
@@ -2600,7 +2607,7 @@ struct GameResources::Impl {
             Text(dev,"Prueba con otra ubicación del personaje",512,385,.61f);
         }
         if(!modelError.empty()){Board(dev,{242,294,540,130});Text(dev,"No se pudo cargar el personaje",512,342,.85f);Text(dev,"Revisa el diagnóstico del modelo",512,385,.61f);}
-        else if(restoringLocalArmor){DrawLoadingSpinner(dev,512,312);Text(dev,"Recuperando personaje...",512,365,.76f);}
+        else if(RecoveringLocalBody()){DrawLoadingSpinner(dev,512,312);Text(dev,"Recuperando personaje...",512,365,.76f);}
         if(!actorError.empty()){Board(dev,{242,294,540,130});Text(dev,"No se pudieron cargar los habitantes",512,342,.85f);Text(dev,"Revisa el diagnóstico de actores",512,385,.61f);}
         if(WorldMenuButtonsVisible()){
             MenuIconButton(dev,SettingsButtonRect(),"menu_system","Ajustes",settingsButtonPressed);
@@ -2802,7 +2809,7 @@ struct GameResources::Impl {
                 case ModelUpload::Ground: UpdateGroundLoads(ground); break;
                 case ModelUpload::Summon: UpdateDarkSummonModels(); break;
                 case ModelUpload::LocalWeapon: UpdateLocalWeaponModel(); break;
-                case ModelUpload::LocalArmor: UpdateLocalArmorModel(); break;
+                case ModelUpload::LocalBody: UpdateLocalBody(); break;
                 case ModelUpload::Count: break;
             }
         }
@@ -2819,7 +2826,7 @@ struct GameResources::Impl {
     void TrimModelCaches(){
         ++modelCacheTrims;
         CancelLocalWeaponLoad();
-        CancelLocalArmorLoad();
+        CancelLocalBodyLoad();
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
         if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
         if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
@@ -2843,7 +2850,7 @@ struct GameResources::Impl {
                unsigned(bool(groundLoadJob||groundUpload))+
                unsigned(bool(darkSummonModelJob||darkSummonModelUpload))+
                unsigned(bool(localWeaponJob||localWeaponUpload))+
-               unsigned(bool(localArmorJob||localArmorUpload));
+               unsigned(bool(localBodyJob||localBodyUpload));
     }
     void StartRequestedModelPreparations(){
         const auto first=nextModelPreparation;
@@ -2929,7 +2936,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
-    impl_->JoinLocalArmorLoad();
+    impl_->JoinLocalBodyLoad();
     impl_->JoinLocalWeaponLoad();
     impl_->JoinDarkSummonLoad();
     impl_->JoinGroundLoad();
@@ -2939,7 +2946,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
-    a.JoinLocalArmorLoad();
+    a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
@@ -3107,12 +3114,8 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         a.PrepareLogin(dev);a.PrepareSelection(dev);
         if(a.page==4 && a.terrainScene.Ready() && (!a.terrainView.Load(a.terrainScene,a.terrainError)||!a.PrepareTerrainMaterials()||!a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()||!a.PrepareSky()||!a.PrepareFog()||!a.PrepareObjects()||!a.PrepareTrees()||!a.PrepareWater()))throw std::runtime_error("No se pudo recuperar el terreno");
         if(a.page==4&&a.characterModel.vertexCount){
-            if(a.armorKey.empty()){
-                if(!a.PrepareBaseCharacter())throw std::runtime_error("No se pudo recuperar el personaje");
-            }else{
-                a.restoringLocalArmor=true;
-                a.modelError.clear();
-            }
+            a.localBodyMode=a.armorKey.empty()?Impl::LocalBodyMode::RecoverBase:Impl::LocalBodyMode::RecoverArmor;
+            a.modelError.clear();
         }
         if(a.page==4 && !a.actorAssets.empty() && !a.PrepareActors())throw std::runtime_error("No se pudieron recuperar los habitantes");
         if(a.page==4 && !a.groundModels.empty() && !a.groundView.SetLighting(a.characterLight))
@@ -3127,7 +3130,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
-    a.JoinLocalArmorLoad();
+    a.JoinLocalBodyLoad();
     a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
@@ -3163,7 +3166,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.ReapCancelledGroundLoad();
     a.ReapCancelledDarkSummonLoad();
     a.ReapCancelledLocalWeapon();
-    a.ReapCancelledLocalArmor();
+    a.ReapCancelledLocalBody();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
@@ -3173,6 +3176,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
         a.FlushPeriodicWorldReport();
         return;
     }
+    a.AdvanceWorldBody();
     a.UpdateStartPresentation();
     if(a.page==0)a.DrawIntro(dev);
     else if(a.page==2){

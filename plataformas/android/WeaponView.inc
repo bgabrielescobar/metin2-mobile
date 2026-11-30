@@ -39,15 +39,19 @@
             __android_log_print(ANDROID_LOG_WARN,"M2Assets","Shaman weapon catalog unavailable");
         weaponManifestSha=Hash(bytes.data(),bytes.size());return true;
     }
-    bool LoadWeaponTracks(){
-        weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponHands=0;ResetLocalWeaponModel();
-        for(const std::string clip:{"idle","walk","run"}){
+    static bool ReadLocalWeaponTracks(AAssetManager* manager,unsigned race,const CharacterView::ClipModels& clips,
+                                      WeaponTracks& tracks,std::string& error,const std::atomic_bool& cancelled){
+        for(const auto& [clip,body]:clips){
             std::vector<std::uint8_t> bytes;m2::model::AttachmentPose data;
-            if(!AssetBytes("weapons/race"+std::to_string(modelRace)+"/"+clip+".m2attach",bytes,weaponError,128032)||
-               !m2::model::DecodeAttachment(bytes.data(),bytes.size(),data,weaponError))return false;
-            const auto& body=clip=="idle"?characterModel:motionModels.at(clip);
-            if(data.frames!=body.frameCount||std::abs(data.duration-body.duration)>0.00001f||std::abs(data.fps-body.fps)>0.00001f){weaponError="El arma no coincide con la animación original";return false;}
-            weaponTracks.emplace(clip,std::move(data));}
+            if(!ReadAssetBytes(manager,"weapons/race"+std::to_string(race)+"/"+clip+".m2attach",
+                               bytes,error,128032,&cancelled)||
+               !m2::model::DecodeAttachment(bytes.data(),bytes.size(),data,error))return false;
+            if(data.frames!=body.frameCount||std::abs(data.duration-body.duration)>0.00001f||std::abs(data.fps-body.fps)>0.00001f){
+                error="El arma no coincide con la animación original";
+                return false;
+            }
+            tracks.emplace(clip,std::move(data));
+        }
         return true;
     }
     struct LocalWeaponResult {

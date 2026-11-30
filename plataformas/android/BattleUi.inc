@@ -71,59 +71,59 @@
                         m2::model::BoneAnimation& bones,m2::model::AttachmentPose& hands,std::string& error){
         return ReadBattleClip(activity?activity->assetManager:nullptr,race,clip,folder,duration,bones,hands,error,nullptr);
     }
-    bool LoadBattleClip(const std::string& clip,const char* folder,double duration=0){
-        m2::model::BoneAnimation bones;
-        m2::model::AttachmentPose hands;
-        if(!ReadBattleClip(modelRace,clip,folder,duration,bones,hands,battleError))return false;
-        battleBones.emplace(clip,std::make_shared<const m2::model::BoneAnimation>(std::move(bones)));
-        weaponTracks.emplace(clip,std::move(hands));
-        return true;
-    }
     static const char* OriginalClassSkillFolder(unsigned job){
         return job==2?"sura-skills":"ninja-shaman-skills";
     }
-    bool LoadBattleClips(){
-        battleBones.clear();
-        battleError.clear();
-        const auto loadClass=[this](const auto& skills){
-            const auto* folder=OriginalClassSkillFolder(modelRace%4);
+    static bool ReadLocalBattleClips(AAssetManager* manager,unsigned race,const std::array<double,2>& bowDurations,
+                                     BattleBones& battleBones,WeaponTracks& weaponTracks,std::string& error,
+                                     const std::atomic_bool& cancelled){
+        const auto loadClip=[&](const std::string& clip,const char* folder,double duration=0){
+            m2::model::BoneAnimation bones;
+            m2::model::AttachmentPose hands;
+            if(!ReadBattleClip(manager,race,clip,folder,duration,bones,hands,error,&cancelled))return false;
+            battleBones.emplace(clip,std::make_shared<const m2::model::BoneAnimation>(std::move(bones)));
+            weaponTracks.emplace(clip,std::move(hands));
+            return true;
+        };
+        const auto loadClass=[&](const auto& skills){
+            const auto* folder=OriginalClassSkillFolder(race%4);
             for(const auto& [id,icon]:skills){
                 const auto* clip=OriginalClassSkillMotion(id);
-                if(!clip||(!battleBones.count(clip)&&!LoadBattleClip(clip,folder)))return false;
+                if(!clip||(!battleBones.count(clip)&&!loadClip(clip,folder)))return false;
             }
             return true;
         };
-        if(modelRace<8)switch(modelRace%4){
+        if(race<8)switch(race%4){
         case 1:{
-            if(!LoadBattleClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
-            for(const auto* clip:m2::model::BowLocomotionClips)if(!LoadBattleClip(clip,"ninja-bow"))return false;
-            for(unsigned i=0;i<2;++i)if(std::abs(bowRootMotion[modelRace/4][i].duration-battleBones.at(i?"run_bow":"walk_bow")->duration)>.00001)return false;
-            const auto& daggers=m2::input::NinjaDaggerMotionsForRace(modelRace);
+            if(!loadClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
+            for(const auto* clip:m2::model::BowLocomotionClips)if(!loadClip(clip,"ninja-bow"))return false;
+            for(unsigned i=0;i<2;++i)if(std::abs(bowDurations[i]-battleBones.at(i?"run_bow":"walk_bow")->duration)>.00001)return false;
+            const auto& daggers=m2::input::NinjaDaggerMotionsForRace(race);
             for(unsigned step=0;step<daggers.size();++step)
-                if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::DualHand,step),"ninja-dagger-battle",daggers[step].duration))return false;
+                if(!loadClip(AttackClip(m2::input::SwordStyle::DualHand,step),"ninja-dagger-battle",daggers[step].duration))return false;
             for(unsigned step=0;step<m2::input::NinjaSwordMotions.size();++step)
-                if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::OneHand,step),"ninja-sword-battle",
-                    step<4?m2::input::SwordComboForRace(modelRace)[step].duration:m2::input::NinjaSwordMotions[step].duration))return false;
+                if(!loadClip(AttackClip(m2::input::SwordStyle::OneHand,step),"ninja-sword-battle",
+                    step<4?m2::input::SwordComboForRace(race)[step].duration:m2::input::NinjaSwordMotions[step].duration))return false;
             return loadClass(NinjaSkillIcons);
         }
         case 2:{
-            const auto& timings=m2::input::SwordComboForRace(modelRace);
+            const auto& timings=m2::input::SwordComboForRace(race);
             for(unsigned step=0;step<timings.size();++step)
-                if(!LoadBattleClip(AttackClip(m2::input::SwordStyle::OneHand,step),"sura-battle",timings[step].duration))return false;
-            return loadClass(SuraSkillIcons)&&LoadBattleClip("dark_summon","sura-skills")&&LoadBattleClip("dark_aura","sura-skills");
+                if(!loadClip(AttackClip(m2::input::SwordStyle::OneHand,step),"sura-battle",timings[step].duration))return false;
+            return loadClass(SuraSkillIcons)&&loadClip("dark_summon","sura-skills")&&loadClip("dark_aura","sura-skills");
         }
         case 3:return loadClass(ShamanSkillIcons);
         }
-        if(modelRace!=0&&modelRace!=4)return true;
+        if(race!=0&&race!=4)return true;
         using m2::input::SwordStyle;
         for(auto style:{SwordStyle::OneHand,SwordStyle::TwoHand}){
-            const auto& timings=m2::input::SwordComboForRace(modelRace,style);
+            const auto& timings=m2::input::SwordComboForRace(race,style);
             for(unsigned step=0;step<timings.size();++step){
-                if(!LoadBattleClip(AttackClip(style,step),"battle",timings[step].duration))return false;
+                if(!loadClip(AttackClip(style,step),"battle",timings[step].duration))return false;
             }
         }
-        for(const auto* clip:{"geomgyeong","jeongwi","cheongeun"})if(!LoadBattleClip(clip,"skills"))return false;
-        return LoadBattleClip("dead","battle")&&LoadBattleClip("palbang","offensive")&&LoadBattleClip("gigongcham","offensive")&&LoadBattleClip("gyeoksan","offensive")&&LoadBattleClip("daejin","offensive")&&LoadBattleClip("geompung","offensive",1.4);
+        for(const auto* clip:{"geomgyeong","jeongwi","cheongeun"})if(!loadClip(clip,"skills"))return false;
+        return loadClip("dead","battle")&&loadClip("palbang","offensive")&&loadClip("gigongcham","offensive")&&loadClip("gyeoksan","offensive")&&loadClip("daejin","offensive")&&loadClip("geompung","offensive",1.4);
     }
     m2::input::SwordStyle BattleStyle()const {
         if(NinjaDaggersEquipped())return m2::input::SwordStyle::DualHand;

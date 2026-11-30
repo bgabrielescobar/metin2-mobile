@@ -1,3 +1,7 @@
+# Hito 182 · Carga inicial del personaje en Android
+
+La versión **1.0.142** prepara en segundo plano el cuerpo base, las texturas y las pistas de combate. Usa la misma subida por bloques de la armadura antes de confirmar la entrada al mundo. [Alcance y estado del hito](HITO-182.md).
+
 # Hito 181 · Memoria y recuperación de armadura en Android
 
 La versión **1.0.141** libera las poses de CPU cuando terminan de subir a la GPU. Al recrear la superficie gráfica, reconstruye la última armadura publicada en segundo plano y vuelve a subirla por bloques. [Alcance y estado del hito](HITO-181.md).
