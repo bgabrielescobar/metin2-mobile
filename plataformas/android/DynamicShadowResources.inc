@@ -64,14 +64,18 @@
         return frame;
     }
     void DrawActorShadows(){
-        const auto& c=dynamicShadow.Pass().config;const auto& terrain=terrainScene.Center();
+        const auto& c=dynamicShadow.Pass().config;
+        const auto local=ActorPosition();
         struct Caster {const m2::net::GameActor* actor; m2::net::GameActorPose pose;std::array<float,3> position;float distance;ActorVisual visual;};std::vector<Caster> casters;
-        for(const auto& [vid,actor]:game.Actors()){
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
             auto visual=FindActorVisual(actor);
             if(actor.dead||!visual.asset||!visual.view->HasModel(visual.key))continue;
-            const auto pose=m2::net::GameClient::SampleActorAt(actor,frameActorTime);const float x=pose.x-terrain.baseX,y=pose.y-terrain.baseY;float z=0;
-            if(!m2::world::DynamicShadowCaster(ActorPosition(),{x,-y,0},c.radius)||!WorldHeight(x,y,z))continue;
-            casters.push_back({&actor,pose,{x,-y,z},std::hypot(x-localPosition.x,y-localPosition.y),std::move(visual)});
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(!m2::world::DynamicShadowCaster(local,{x,-y,0},c.radius))continue;
+            const auto& ground=ActorFrameGround(item);
+            if(!ground)continue;
+            casters.push_back({&actor,pose,{x,-y,*ground},distance,std::move(visual)});
         }
         std::sort(casters.begin(),casters.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.actor->vid<b.actor->vid:a.distance<b.distance;});unsigned rendered=0;
         for(const auto& caster:casters){if(rendered>=96){dynamicShadow.BudgetCull();continue;}const auto& actor=*caster.actor;const auto motion=SampleActorFrame(actor,caster.pose,caster.visual);

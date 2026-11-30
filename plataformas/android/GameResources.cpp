@@ -250,6 +250,19 @@ struct GameResources::Impl {
     std::map<std::string,std::chrono::steady_clock::time_point> actorModelRetries;
     std::optional<ActorDecodeJob> actorDecodeJob;
     std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
+    // Elapsed time on the render thread, including budget checks and GL submission.
+    std::uint64_t actorUploadAttempts=0,actorUploadTotalUs=0,actorUploadPeakUs=0;
+    struct FrameActor {
+        struct Placement {
+            m2::net::GameActorPose pose;
+            float x,y,distance;
+        };
+        const m2::net::GameActor* actor;
+        std::optional<Placement> placement;
+        bool heightChecked=false;
+        std::optional<float> ground;
+    };
+    std::vector<FrameActor> frameActors;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
     std::map<std::uint32_t,ActorClock> actorClocks;
@@ -563,6 +576,9 @@ struct GameResources::Impl {
             <<",\"actor_decode_pending\":"<<(actorDecodeJob?"true":"false")
             <<",\"actor_decode_jobs\":"<<actorDecodeJobs<<",\"actor_decode_discarded\":"<<actorDecodeDiscarded
             <<",\"actor_decode_total_us\":"<<actorDecodeTotalUs
+            <<",\"actor_upload_attempts\":"<<actorUploadAttempts
+            <<",\"actor_upload_total_us\":"<<actorUploadTotalUs
+            <<",\"actor_upload_peak_us\":"<<actorUploadPeakUs
             <<",\"actor_manifest_sha256\":"<<Quote(actorManifestSha)
             <<",\"actor_error\":"<<Quote(actorError)
             <<",\"target_selected\":"<<(SelectedActor()?"true":"false")<<",\"target_kind\":"<<Quote(TargetKind())
@@ -818,6 +834,7 @@ struct GameResources::Impl {
             actorDecodeJob.reset(); // Wait for the asset reader before ending this activity.
         }
         actorDecodeJobs=actorDecodeDiscarded=actorDecodeTotalUs=0;
+        actorUploadAttempts=actorUploadTotalUs=actorUploadPeakUs=0;
     }
     bool PrepareActors() {
         ResetActorDecoding();
@@ -1202,24 +1219,50 @@ struct GameResources::Impl {
     std::uint64_t ActorFrameChanges()const {
         std::uint64_t changes=0;for(const auto& model:actorView.Stats().clips)for(const auto& clip:model.second)changes+=clip.second.frameChanges;return changes;
     }
+    void BeginActorFrame(){
+        frameActors.clear();
+        if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
+        const auto& actors=game.Actors();
+        frameActors.reserve(actors.size());
+        for(const auto& entry:actors)frameActors.push_back({&entry.second,{},false,{}});
+    }
+    const FrameActor::Placement& ActorFramePlacement(FrameActor& item){
+        if(!item.placement){
+            const auto pose=m2::net::GameClient::SampleActorAt(*item.actor,frameActorTime);
+            const auto& terrain=terrainScene.Center();
+            const float x=pose.x-terrain.baseX,y=pose.y-terrain.baseY;
+            item.placement=FrameActor::Placement{pose,x,y,std::hypot(x-localPosition.x,y-localPosition.y)};
+        }
+        return *item.placement;
+    }
+    const std::optional<float>& ActorFrameGround(FrameActor& item){
+        if(!item.heightChecked){
+            const auto& placement=ActorFramePlacement(item);
+            float ground=0;
+            if(WorldHeight(placement.x,placement.y,ground))item.ground=ground;
+            item.heightChecked=true;
+        }
+        return item.ground;
+    }
     void UpdateActorResidency(){
         if(!streamActorModels||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         if(actorDecodeJob&&actorDecodeJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)
             return;
         std::vector<m2::model::ActorModelRequest> requests;
-        const auto& terrain=terrainScene.Center();
-        for(const auto& [vid,actor]:game.Actors()){
+        const auto local=ActorPosition();
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
+            const auto vid=actor.vid;
             const auto race=actorRaces.find(actor.race);
             if(race==actorRaces.end()||!m2::net::IsSelectableActorType(actor.type)||unavailableActorModels.count(race->second))continue;
-            const auto pose=m2::net::GameClient::SampleActorAt(actor,frameActorTime);
-            const float x=pose.x-terrain.baseX,y=pose.y-terrain.baseY;
-            const float distance=std::hypot(x-localPosition.x,y-localPosition.y);
-            float ground=0;
-            if(distance>5500||!WorldHeight(x,y,ground))continue;
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(distance>5500)continue;
+            const auto& ground=ActorFrameGround(item);
+            if(!ground)continue;
             const auto& asset=actorAssets.at(race->second);
-            const m2::world::ActorPickCandidate bounds{vid,{x,-y,ground},asset.minimum,asset.maximum,pose.rotation,true};
+            const m2::world::ActorPickCandidate bounds{vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
             const bool selected=vid==game.Target().requestedVid;
-            const bool shadow=!actor.dead&&m2::world::DynamicShadowCaster(ActorPosition(),{x,-y,ground},dynamicShadow.Pass().config.radius);
+            const bool shadow=!actor.dead&&m2::world::DynamicShadowCaster(local,{x,-y,*ground},dynamicShadow.Pass().config.radius);
             const bool visible=m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds);
             if(!selected&&!shadow&&!visible)continue;
             const float priority=selected?-1.f:distance*(actorVisibleLast.count(vid)?.9f:1.f)+(visible?0.f:5500.f);
@@ -1240,8 +1283,17 @@ struct GameResources::Impl {
                 const std::set<std::string> keep(plan.begin(),plan.end());
                 for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
-                if(!decoded.ready||
-                   !actorView.AddPreparedModel(job.key,std::move(decoded.model),decoded.failure,keep,&retryable)){
+                bool uploaded=false;
+                if(decoded.ready){
+                    const auto started=std::chrono::steady_clock::now();
+                    uploaded=actorView.AddPreparedModel(job.key,std::move(decoded.model),decoded.failure,keep,&retryable);
+                    const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now()-started).count());
+                    ++actorUploadAttempts;
+                    actorUploadTotalUs+=elapsed;
+                    actorUploadPeakUs=std::max(actorUploadPeakUs,elapsed);
+                }
+                if(!uploaded){
                     actorError=job.key+": "+(decoded.failure.empty()?"No se pudo cargar el modelo.":decoded.failure);
                     if(retryable){
                         actorModelRetries[job.key]=now+std::chrono::seconds(2);
@@ -1298,30 +1350,30 @@ struct GameResources::Impl {
         PruneDarkSummonCasts();
         actorFrustumCulls=actorBudgetCulls=0;enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;actorPlacements.clear();pickCandidates.clear();
         for(auto it=actorClocks.begin();it!=actorClocks.end();)if(!game.Actors().count(it->first))it=actorClocks.erase(it);else ++it;
-        struct Candidate {const m2::net::GameActor* actor;float priority,x,y,z;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
-        std::vector<Candidate> candidates;const auto& terrain=terrainScene.Center();
-        const auto now=frameActorTime;
-        for(const auto& item:game.Actors()){
-            const auto& actor=item.second;
+        struct Candidate {const m2::net::GameActor* actor;const m2::net::GameActorPose* pose;float priority,x,y,z;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
+        std::vector<Candidate> candidates;
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
             auto visual=FindActorVisual(actor);
             if(!visual.asset){++actorsUnsupported;continue;}
-            const auto pose=m2::net::GameClient::SampleActorAt(actor,now);const float x=pose.x-terrain.baseX,y=pose.y-terrain.baseY;
-            const float distance=std::hypot(x-localPosition.x,y-localPosition.y);float ground=0;
-            if(distance>5500||!WorldHeight(x,y,ground)){++actorsCulled;continue;}
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(distance>5500){++actorsCulled;continue;}
+            const auto& ground=ActorFrameGround(item);
+            if(!ground){++actorsCulled;continue;}
             const auto& asset=*visual.asset;
-            m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,ground},asset.minimum,asset.maximum,pose.rotation,true};
+            m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
             for(auto& axis:bounds.minimum)axis*=actor.renderScale;
             for(auto& axis:bounds.maximum)axis*=actor.renderScale;
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds)){++actorsCulled;++actorFrustumCulls;continue;}
             const float priority=game.Target().requestedVid==actor.vid?-1.f:distance*(actorVisibleLast.count(actor.vid)?.9f:1.f);
-            candidates.push_back({&actor,priority,x,y,ground,bounds,std::move(visual)});
+            candidates.push_back({&actor,&pose,priority,x,y,*ground,bounds,std::move(visual)});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.priority==b.priority?a.actor->vid<b.actor->vid:a.priority<b.priority;});
         std::set<std::uint32_t> visible;
         const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();
         for(const auto& candidate:candidates){
             if(actorsVisible>=96){++actorsCulled;++actorBudgetCulls;continue;}
-            const auto& actor=*candidate.actor;const auto pose=m2::net::GameClient::SampleActorAt(actor,now);
+            const auto& actor=*candidate.actor;const auto& pose=*candidate.pose;
             const auto& visual=candidate.visual;
             const auto& key=visual.key;
             if(!visual.view->HasModel(key)){++actorsCulled;++actorBudgetCulls;continue;}
@@ -2207,7 +2259,9 @@ struct GameResources::Impl {
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
-        terrainView.PrepareCamera(width,height);UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose);
+        terrainView.PrepareCamera(width,height);
+        BeginActorFrame();
+        UpdateActorResidency();LoadVisiblePlayerModel();LoadVisiblePlayerEquipment();DrawDynamicShadows(renderPose);
         if(terrainView.Ready()){
             terrainView.Draw(width,height);
             objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment);
@@ -2216,6 +2270,7 @@ struct GameResources::Impl {
         }
         if(game.GetState()==m2::net::GameState::World)DrawGroundItems();
         if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors();else pickCandidates.clear();
+        frameActors.clear();
         if(characterView.Ready()) {
             UpdateArmor();
             const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;

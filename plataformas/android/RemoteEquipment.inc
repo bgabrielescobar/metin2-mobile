@@ -151,16 +151,17 @@
     }
     void LoadVisiblePlayerEquipment(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
-        const auto& cell=terrainScene.Center();
         std::vector<std::pair<float,const m2::net::GameActor*>> candidates;
-        for(const auto& [vid,actor]:game.Actors()){
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
+            const auto vid=actor.vid;
             if(!m2::net::IsPlayerActor(actor)||actor.dead||!playerAssets[actor.race])continue;
-            const auto pose=game.SampleActor(actor);
-            const float x=pose.x-cell.baseX,y=pose.y-cell.baseY,distance=std::hypot(x-localPosition.x,y-localPosition.y);
-            float ground=0;
-            if(distance>5500.f||!WorldHeight(x,y,ground))continue;
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(distance>5500.f)continue;
+            const auto& ground=ActorFrameGround(item);
+            if(!ground)continue;
             const auto& asset=*playerAssets[actor.race];
-            const m2::world::ActorPickCandidate bounds{vid,{x,-y,ground},asset.minimum,asset.maximum,pose.rotation,true};
+            const m2::world::ActorPickCandidate bounds{vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds))continue;
             candidates.emplace_back(vid==game.Target().requestedVid?-1.f:distance,&actor);
         }

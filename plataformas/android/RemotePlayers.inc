@@ -31,16 +31,16 @@
     }
     void LoadVisiblePlayerModel(){
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
-        const auto& cell=terrainScene.Center();
         unsigned candidate=8;
         float best=5500.f;
-        for(const auto& [vid,actor]:game.Actors()){
+        for(auto& item:frameActors){
+            const auto& actor=*item.actor;
             if(!m2::net::IsPlayerActor(actor)||actor.dead||playerAssets[actor.race]||failedPlayerAssets[actor.race])continue;
-            const auto pose=game.SampleActor(actor);
-            const float x=pose.x-cell.baseX,y=pose.y-cell.baseY,distance=std::hypot(x-localPosition.x,y-localPosition.y);
-            float z=0;
-            if(distance>=best||!WorldHeight(x,y,z))continue;
-            const m2::world::ActorPickCandidate bounds{vid,{x,-y,z},{-90,-90,-15},{90,90,250},pose.rotation,true};
+            const auto& [pose,x,y,distance]=ActorFramePlacement(item);
+            if(distance>=best)continue;
+            const auto& ground=ActorFrameGround(item);
+            if(!ground)continue;
+            const m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},{-90,-90,-15},{90,90,250},pose.rotation,true};
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds))continue;
             best=distance;candidate=actor.race;
         }
