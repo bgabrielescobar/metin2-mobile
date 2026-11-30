@@ -20,6 +20,7 @@ struct ActorView::Impl {
     // Keep the linked shader across model evictions for this view's GL lifetime.
     std::shared_ptr<const CharacterView::Program> program;
     std::map<std::string,ResidentModel> models;
+    std::weak_ptr<Reservation> pendingReservation;
     std::uint64_t drawOrder=0;
     std::uint64_t frame=1;
     ActorViewStats stats;
@@ -58,6 +59,11 @@ bool ActorView::CanAddModel(const std::string& key,std::string& error,const std:
     if(retryable)*retryable=false;
     Need(Key(key)&&a.models.find(key)==a.models.end()&&(keep||a.models.size()<MaxResidentModels),
          "Nombre o cantidad de modelos de actor inválidos.");
+    if(!a.pendingReservation.expired()){
+        if(retryable)*retryable=true;
+        error="Hay una subida parcial reservando espacio en esta caché.";
+        return false;
+    }
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){
         if(retryable)*retryable=true;
         error="No hay contexto gráfico para cargar el actor.";
@@ -154,7 +160,7 @@ bool ActorView::AddPreparedModel(const std::string& key,PreparedModel prepared,s
 }
 std::uint64_t ActorView::AvailableModelBytes(const std::set<std::string>& keep)const{
     const auto& a=*impl_;
-    if(keep.size()>=MaxResidentModels)return 0;
+    if(keep.size()>=MaxResidentModels||!a.pendingReservation.expired())return 0;
     std::uint64_t protectedBytes=0;
     for(const auto& key:keep){
         const auto found=a.models.find(key);
@@ -223,6 +229,8 @@ std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const s
         Need(!prepared.clips.empty(),"No hay datos preparados del actor.");
         auto pending=std::make_unique<PendingUpload>();
         pending->key=key;
+        const auto bytes=prepared.TransferBytes();
+        pending->reservation=std::make_shared<Reservation>(Reservation{bytes,bytes});
         pending->poseBytes=prepared.PoseBytes();
         pending->cutouts=cutouts;
         pending->model=std::move(prepared);
@@ -232,11 +240,19 @@ std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const s
             model.images.emplace("",m2::assets::DecodedTexture{1,1,{255,255,255,255}});
         pending->view=UploadModelResources(model.clips,model,error,pending->cutouts,&keep,retryable,true);
         if(!pending->view)return {};
+        impl_->pendingReservation=pending->reservation;
         return pending;
     }catch(const std::exception& cause){error=cause.what();return {};}
 }
 ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,std::size_t maxBytes,std::string& error){
     try{
+        Need(pending.view&&pending.reservation&&impl_->pendingReservation.lock()==pending.reservation,
+             "La subida parcial ya no pertenece a esta caché.");
+        const auto consume=[&](std::size_t bytes){
+            Need(bytes<=pending.reservation->transferRemaining,"El bloque supera los bytes reservados del modelo.");
+            maxBytes-=bytes;
+            pending.reservation->transferRemaining-=bytes;
+        };
         auto& model=pending.model;
         auto& clips=model.clips;
         constexpr std::size_t MaxBlocks=8;
@@ -251,7 +267,7 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
             const auto kind=indices?CharacterView::GeometryBuffer::Indices:CharacterView::GeometryBuffer::TexCoords;
             if(!pending.view->UploadGeometryChunk(kind,idle,offset,bytes,error))return UploadProgress::Failed;
             pending.geometryOffset+=bytes;
-            maxBytes-=bytes;
+            consume(bytes);
             if(pending.geometryOffset==model.geometry){
                 std::vector<m2::model::TexCoord>{}.swap(idle.texCoords);
                 std::vector<std::uint32_t>{}.swap(idle.indices);
@@ -268,7 +284,7 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
             if(!pending.view->UploadTextureRows(image,pending.textureRow,rows,pending.texture,error))
                 return UploadProgress::Failed;
             pending.textureRow+=rows;
-            maxBytes-=rows*rowBytes;
+            consume(rows*rowBytes);
             if(pending.textureRow==image.height){
                 pending.textures.emplace(next->first,pending.texture);
                 model.images.erase(next);
@@ -288,7 +304,7 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
             const auto bytes=std::min(maxBytes,size-pending.offset);
             if(!pending.view->UploadPoseChunk(name,data,pending.offset,bytes,error))return UploadProgress::Failed;
             pending.offset+=bytes;
-            maxBytes-=bytes;
+            consume(bytes);
             if(pending.offset==size){
                 std::vector<m2::model::PoseVertex>{}.swap(data.poses);
                 pending.offset=0;
@@ -296,7 +312,9 @@ ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,s
             }
         }
         if(pending.clip<clips.size())return UploadProgress::Pending;
+        Need(pending.reservation->transferRemaining==0,"La subida parcial no cubrió todos los datos del modelo.");
         PublishModel(pending.key,std::move(pending.view),pending.model,pending.poseBytes);
+        pending.reservation.reset();
         return UploadProgress::Complete;
     }catch(const std::exception& cause){error=cause.what();return UploadProgress::Failed;}
 }
@@ -367,6 +385,11 @@ bool ActorView::DrawShadowAttached(const std::string& key,const DynamicShadowPas
     return true;
 }
 const ActorViewStats& ActorView::Stats()const{return impl_->stats;}
+ActorViewMemory ActorView::Memory()const{
+    const auto& a=*impl_;
+    const auto pending=a.pendingReservation.lock();
+    return {a.budget,a.stats.totalBytes,pending?pending->bytes:0,pending?pending->transferRemaining:0};
+}
 bool ActorView::DrawShadow(const std::string& key,const CharacterView::PreparedPose& pose,const DynamicShadowPass& pass,
                            const std::array<float,3>& position,float heading,const std::array<float,16>* local){
     auto& a=*impl_;
@@ -384,6 +407,7 @@ bool ActorView::SetLighting(const m2::world::TerrainShadowLight& light){
 void ActorView::Destroy(){
     auto& a=*impl_;
     a.models.clear();
+    a.pendingReservation.reset();
     a.program.reset();
     a.drawOrder=0;
     a.frame=1;

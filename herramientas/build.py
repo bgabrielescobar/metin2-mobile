@@ -156,19 +156,23 @@ def package_click_effects(archive):
     return dict(files=len(files),entries=files)
 
 def package_apk(args, sdk, abis):
+    output = PROJECT / 'build/apk'
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='stage-', dir=output) as staging:
+        return package_staged_apk(args, sdk, abis, Path(staging))
+
+def package_staged_apk(args, sdk, abis, output):
     tools = sdk / 'build-tools' / args.build_tools
     jar = sdk / 'platforms' / args.platform / 'android.jar'
     if not jar.is_file() or not (tools / 'aapt2.exe').is_file():
         raise RuntimeError('Faltan plataforma/build-tools. Indica --platform y --build-tools instalados.')
-    output = PROJECT / 'build/apk'
-    output.mkdir(parents=True, exist_ok=True)
     manifest = PROJECT / 'plataformas/android/AndroidManifest.xml'
     unsigned = output / 'unsigned.apk'
     aligned = output / 'aligned.apk'
     logs = PROJECT / 'build/logs'
     run([tools/'aapt2.exe', 'link', '-o', unsigned, '-I', jar, '--manifest', manifest], logs/'apk-manifest.log')
-    java_output=Path(tempfile.mkdtemp(prefix='java-',dir=output))
-    classes=java_output/'classes';classes.mkdir()
+    java_output=output/'java'
+    classes=java_output/'classes';classes.mkdir(parents=True)
     sources=sorted((PROJECT/'plataformas/android/java').rglob('*.java'))
     if not sources:raise RuntimeError('Falta la actividad Java del teclado Android.')
     run([executable('javac'),'-J-Xms16m','-J-Xmx256m','-J-XX:+UseSerialGC','-encoding','UTF-8',
@@ -292,11 +296,24 @@ def package_apk(args, sdk, abis):
     destination.parent.mkdir(exist_ok=True)
     signer = tools / 'lib/apksigner.jar'
     java=[executable('java'), '-Xms16m', '-Xmx128m', '-XX:+UseSerialGC']
+    signed = output / destination.name
     run(java+['-jar', signer, 'sign', '--ks', key, '--ks-pass', 'pass:android',
-         '--key-pass', 'pass:android', '--ks-key-alias', 'androiddebugkey', '--out', destination, aligned], logs/'apk-sign.log')
-    run(java+['-jar', signer, 'verify', '--verbose', destination], logs/'apk-verify.log')
-    digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-    destination.with_suffix('.apk.sha256').write_text(digest+'  '+destination.name+'\n', encoding='utf-8')
+         '--key-pass', 'pass:android', '--ks-key-alias', 'androiddebugkey', '--out', signed, aligned], logs/'apk-sign.log')
+    run(java+['-jar', signer, 'verify', '--verbose', signed], logs/'apk-verify.log')
+    checksum = hashlib.sha256()
+    with signed.open('rb') as apk:
+        for chunk in iter(lambda: apk.read(1024 * 1024), b''):
+            checksum.update(chunk)
+    digest = checksum.hexdigest()
+    checksum_file = signed.with_suffix('.apk.sha256')
+    checksum_file.write_text(digest+'  '+destination.name+'\n', encoding='utf-8')
+    signed.replace(destination)
+    checksum_file.replace(destination.with_suffix('.apk.sha256'))
+    signature = signed.with_suffix('.apk.idsig')
+    if signature.exists():
+        signature.replace(destination.with_suffix('.apk.idsig'))
+    else:
+        destination.with_suffix('.apk.idsig').unlink(missing_ok=True)
     return dict(path=str(destination.relative_to(PROJECT)), sha256=digest, abis=abis,
                 kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,ambush_effects=ambush_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
                 original_packs=resources,python=python_metadata,models=models,actors=actors,weapons=weapons,ground_items=ground_items,armors=armors,terrain_materials=terrain_materials,target_labels=labels,item_labels=item_labels,auth_endpoint=dict(host=host,port=args.auth_port),

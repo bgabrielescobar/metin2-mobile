@@ -2861,6 +2861,7 @@ struct GameResources::Impl {
     }
     std::string ModelUploadReport()const{
         constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons"};
+        const std::array<const ActorView*,ModelUploadCount> views{&actorView,&playerView,&remoteGearView,&groundView,&darkSummonView};
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
            <<",\"streamed_model_cache_trims\":"<<modelCacheTrims
@@ -2871,10 +2872,15 @@ struct GameResources::Impl {
         for(std::size_t i=0;i<names.size();++i){
             if(i)out<<',';
             const auto& stats=modelUploadStats[i];
+            const auto memory=views[i]->Memory();
             out<<Quote(names[i])<<":{\"attempts\":"<<stats.attempts<<",\"total_us\":"<<stats.totalUs
                <<",\"peak_us\":"<<stats.peakUs<<",\"deferred_frames\":"<<stats.deferred
                <<",\"preparation_deferred_frames\":"<<stats.preparationDeferred
-               <<",\"preparation_cancelled\":"<<stats.preparationCancelled<<'}';
+               <<",\"preparation_cancelled\":"<<stats.preparationCancelled
+               <<",\"gpu_budget_bytes\":"<<memory.budgetBytes
+               <<",\"gpu_resident_bytes\":"<<memory.residentBytes
+               <<",\"gpu_reserved_bytes\":"<<memory.reservedBytes
+               <<",\"transfer_remaining_bytes\":"<<memory.transferRemainingBytes<<'}';
         }
         out<<'}';
         return out.str();

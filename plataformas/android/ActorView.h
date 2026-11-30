@@ -20,11 +20,17 @@ struct ActorViewStats {
     // Asset keys and clip names only; no actor identifiers or player names.
     std::map<std::string,std::map<std::string,ActorClipDrawStats>> clips;
 };
+struct ActorViewMemory {
+    std::uint64_t budgetBytes=0,residentBytes=0,reservedBytes=0,transferRemainingBytes=0;
+};
 
 // One resident mesh/pose/texture set per original model, shared by all of its
 // visible actors. The caller owns actor lifetimes, culling and clip clocks.
 // Except for CPU preparation, methods belong to the native rendering thread.
 class ActorView {
+    struct Reservation {
+        std::uint64_t bytes=0,transferRemaining=0;
+    };
 public:
     using Clips=CharacterView::ClipModels;
     using TextureReader=CharacterView::TextureReader;
@@ -51,6 +57,7 @@ public:
         std::string key;
         PreparedModel model;
         std::unique_ptr<CharacterView> view;
+        std::shared_ptr<Reservation> reservation;
         std::size_t geometryOffset=0,poseBytes=0,clip=0,offset=0;
         std::map<std::string,unsigned> textures;
         std::vector<bool> cutouts;
@@ -93,6 +100,7 @@ public:
     bool DrawShadowAttached(const std::string& key,const DynamicShadowPass&,const std::array<float,3>& position,
                             float heading,const std::array<float,16>& local);
     const ActorViewStats& Stats()const;
+    ActorViewMemory Memory()const;
     bool DrawShadow(const std::string& key,const CharacterView::PreparedPose&,const DynamicShadowPass&,
                     const std::array<float,3>& position,float heading,const std::array<float,16>* local);
     void SetFog(const m2::world::FogEnvironment&);

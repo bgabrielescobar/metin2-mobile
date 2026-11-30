@@ -1,3 +1,7 @@
+# Hito 177 · Rendimiento, memoria y empaquetado en Android
+
+La versión **1.0.137** está en código. Reúne la carga en segundo plano de los modelos, las subidas gráficas por bloques y la gestión de cachés al salir al fondo. El empaquetador prepara y verifica la firma en una carpeta temporal antes de publicar. La última entrega firmada documentada sigue siendo la **1.0.136**. [Alcance y estado del hito](HITO-177.md).
+
 # Android 1.0.136 · Final completo del ataque con arco
 
 El ataque con arco de ambos Ninjas incluye ahora el instante final muestreado con `LoopCount=1` en Granny. El exportador mantiene activo el control para leer su fase acotada final y la compara con el muestreo explícito de esa misma animación. Comprueba además que la pose se mantiene al consultar después de la duración. No se usa el retorno al inicio de un control en bucle como sustituto del final.
