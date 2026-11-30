@@ -106,7 +106,7 @@
             if(animation&&characterView.DrawShadow(pass,pose.position,pose.heading,*animation,pose.tilt?&*pose.tilt:nullptr))
                 dynamicShadow.Count(0,characterView.Stats().shadowFrame);
             for(std::size_t i=0;i<weapon.count;++i){
-                if(weaponView.DrawShadowAttached(pass,pose.position,pose.heading,weapon.attachments[i]))
+                if(weaponView.DrawShadowAttached(weaponKey,pass,pose.position,pose.heading,weapon.attachments[i]))
                     dynamicShadow.Count(1,weapon.sampledFrame);
             }
             DrawActorShadows();

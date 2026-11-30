@@ -385,6 +385,11 @@ bool ActorView::DrawShadowAttached(const std::string& key,const DynamicShadowPas
     return true;
 }
 const ActorViewStats& ActorView::Stats()const{return impl_->stats;}
+const CharacterViewStats* ActorView::ModelStats(const std::string& key)const{
+    const auto& a=*impl_;
+    const auto found=a.models.find(key);
+    return found==a.models.end()?nullptr:&found->second.view->Stats();
+}
 ActorViewMemory ActorView::Memory()const{
     const auto& a=*impl_;
     const auto pending=a.pendingReservation.lock();

@@ -74,7 +74,7 @@
     std::string RemoteArmorKey(const std::pair<unsigned,unsigned>& appearance)const{
         return "armor_"+std::to_string(appearance.first)+"_"+std::to_string(appearance.second);
     }
-    std::string RemoteWeaponKey(const WeaponEntry& weapon)const{return "weapon_"+weapon.key;}
+    static std::string WeaponModelKey(const WeaponEntry& weapon){return "weapon_"+weapon.key;}
 
     static void ReadRemoteHands(AAssetManager* manager,unsigned race,const ActorAsset& asset,RemoteHandTracks& tracks,
                                 const std::atomic_bool& cancelled){
@@ -213,10 +213,7 @@
     static RemoteEquipmentResult PrepareRemoteWeapon(AAssetManager* manager,const std::string& file,
                                           std::uint64_t budget,const std::atomic_bool& cancelled){
         RemoteEquipmentResult result;
-        ActorView::Clips clips;
-        clips.emplace_back("idle",m2::model::ModelData{});
-        result.ready=ReadWeaponMesh(manager,file,clips.front().second,result.error,&cancelled)&&
-            ActorView::PrepareModel(std::move(clips),WeaponTextures(manager,&cancelled),result.model,result.error,0,cancelled,budget);
+        result.ready=PrepareWeaponModel(manager,file,budget,cancelled,result.model,result.error);
         return result;
     }
     struct RemoteEquipmentRequest {
@@ -332,7 +329,7 @@
             if(weapon==weaponCatalog.end())continue;
             const auto file=weaponModels.find(weapon->second.key);
             if(file==weaponModels.end())continue;
-            auto key=RemoteWeaponKey(weapon->second);
+            auto key=WeaponModelKey(weapon->second);
             if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,std::nullopt,nullptr,&file->second});
         }
         if(remoteEquipmentUpload){
@@ -400,7 +397,7 @@
         if(!m2::net::IsPlayerActor(actor)||!playerAssets[actor.race])return {};
         const auto entry=weaponCatalog.find(actor.parts[WeaponPart]);
         if(entry==weaponCatalog.end())return {};
-        auto key=RemoteWeaponKey(entry->second);
+        auto key=WeaponModelKey(entry->second);
         if(!remoteGearView.HasModel(key))return {};
         const auto& clip=motion.clip;
         const auto found=std::find(RemoteLocomotion.begin(),RemoteLocomotion.end(),clip);

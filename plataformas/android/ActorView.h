@@ -100,6 +100,7 @@ public:
     bool DrawShadowAttached(const std::string& key,const DynamicShadowPass&,const std::array<float,3>& position,
                             float heading,const std::array<float,16>& local);
     const ActorViewStats& Stats()const;
+    const CharacterViewStats* ModelStats(const std::string& key)const;
     ActorViewMemory Memory()const;
     bool DrawShadow(const std::string& key,const CharacterView::PreparedPose&,const DynamicShadowPass&,
                     const std::array<float,3>& position,float heading,const std::array<float,16>* local);

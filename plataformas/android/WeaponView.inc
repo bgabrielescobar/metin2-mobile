@@ -40,7 +40,7 @@
         weaponManifestSha=Hash(bytes.data(),bytes.size());return true;
     }
     bool LoadWeaponTracks(){
-        weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponKey.clear();weaponView.Destroy();
+        weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponHands=0;ResetLocalWeaponModel();
         for(const std::string clip:{"idle","walk","run"}){
             std::vector<std::uint8_t> bytes;m2::model::AttachmentPose data;
             if(!AssetBytes("weapons/race"+std::to_string(modelRace)+"/"+clip+".m2attach",bytes,weaponError,128032)||
@@ -50,23 +50,125 @@
             weaponTracks.emplace(clip,std::move(data));}
         return true;
     }
-    void UpdateWeapon(){
-        if(game.GetState()!=m2::net::GameState::World||!characterView.Ready())return;
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});const auto vnum=item?item->vnum:0;
-        if(vnum==weaponVnum)return;weaponVnum=vnum;++weaponChanges;weaponHands=0;weaponError.clear();
-        const auto found=weaponCatalog.find(vnum);
-        if(!vnum||found==weaponCatalog.end()){weaponView.Destroy();weaponKey.clear();return;}
-        weaponHands=found->second.hands;
-        if(weaponKey==found->second.key&&weaponView.Ready())return;
-        weaponView.Destroy();weaponKey=found->second.key;m2::model::ModelData model;
-        if(!ReadWeaponMesh(weaponKey,model,weaponError))return;
-        if(weaponView.Load(model,WeaponTextures(),weaponError)&&!weaponView.SetLighting(characterLight)){
-            weaponError="Luz Character original inválida";weaponView.Destroy();
-        }
+    struct LocalWeaponResult {
+        ActorView::PreparedModel model;
+        std::string error;
+        bool ready=false;
+    };
+    struct LocalWeaponJob {
+        std::string key;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<LocalWeaponResult> result;
+    };
+    std::optional<LocalWeaponJob> localWeaponJob;
+    std::unique_ptr<ActorView::PendingUpload> localWeaponUpload;
+    std::chrono::steady_clock::time_point localWeaponRetry{};
+    bool localWeaponFailed=false;
+
+    bool LocalWeaponEquipped()const{
+        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
+        return item&&item->vnum==weaponVnum&&weaponHands!=0;
     }
-    bool ReadWeaponMesh(const std::string& key,m2::model::ModelData& model,std::string& error){
-        const auto file=weaponModels.find(key);
-        return file!=weaponModels.end()&&ReadWeaponMesh(activity?activity->assetManager:nullptr,file->second,model,error,nullptr);
+    const CharacterViewStats& LocalWeaponStats()const{
+        static const CharacterViewStats empty;
+        const auto* stats=weaponView.ModelStats(weaponKey);
+        return stats?*stats:empty;
+    }
+    void ReapCancelledLocalWeapon(){
+        if(localWeaponJob&&localWeaponJob->cancelled->load(std::memory_order_relaxed)&&
+           localWeaponJob->result.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            localWeaponJob.reset();
+    }
+    void CancelLocalWeaponLoad(){
+        if(localWeaponJob)localWeaponJob->cancelled->store(true,std::memory_order_relaxed);
+        ReapCancelledLocalWeapon();
+        localWeaponUpload.reset();
+    }
+    void JoinLocalWeaponLoad(){
+        CancelLocalWeaponLoad();
+        localWeaponJob.reset();
+    }
+    void ResetLocalWeaponModel(){
+        CancelLocalWeaponLoad();
+        weaponView.Destroy();
+        weaponKey.clear();
+        localWeaponFailed=false;
+        localWeaponRetry={};
+    }
+    void SyncLocalWeapon(){
+        if(game.GetState()!=m2::net::GameState::World||!characterView.Ready())return;
+        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
+        const auto vnum=item?item->vnum:0;
+        if(vnum==weaponVnum)return;
+        weaponVnum=vnum;
+        ++weaponChanges;
+        const auto found=weaponCatalog.find(vnum);
+        weaponHands=found==weaponCatalog.end()?0:found->second.hands;
+        const auto next=weaponHands?WeaponModelKey(found->second):std::string{};
+        if(next==weaponKey)return;
+        ResetLocalWeaponModel();
+        weaponError.clear();
+        weaponKey=next;
+    }
+    void FailLocalWeapon(std::string error,bool retryable){
+        weaponError=error.empty()?"No se pudo cargar el arma equipada.":std::move(error);
+        if(retryable)localWeaponRetry=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        else localWeaponFailed=true;
+    }
+    void UpdateLocalWeaponModel(){
+        ReapCancelledLocalWeapon();
+        if(localWeaponJob&&localWeaponJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        if(!LocalWeaponEquipped()||localWeaponFailed||weaponView.HasModel(weaponKey))return;
+        if(localWeaponUpload){
+            if(DeferModelUpload(ModelUpload::LocalWeapon))return;
+            const auto progress=StepStreamedModel(ModelUpload::LocalWeapon,weaponView,*localWeaponUpload,weaponError);
+            if(progress==ActorView::UploadProgress::Pending)return;
+            localWeaponUpload.reset();
+            if(progress==ActorView::UploadProgress::Failed)FailLocalWeapon(weaponError,false);
+            return;
+        }
+        if(localWeaponJob){
+            if(DeferModelUpload(ModelUpload::LocalWeapon))return;
+            auto job=std::move(*localWeaponJob);
+            localWeaponJob.reset();
+            if(job.key!=weaponKey||job.cancelled->load(std::memory_order_relaxed))return;
+            try{
+                auto result=job.result.get();
+                if(!result.ready){FailLocalWeapon(std::move(result.error),false);return;}
+                if(!weaponView.SetLighting(characterLight)){FailLocalWeapon("Luz Character original inválida",false);return;}
+                bool retryable=false;
+                if(result.model.TransferBytes()>StreamedTransferBytesPerTurn){
+                    localWeaponUpload=BeginStreamedModel(ModelUpload::LocalWeapon,weaponView,weaponKey,
+                        std::move(result.model),weaponError,{},&retryable);
+                    if(!localWeaponUpload)FailLocalWeapon(weaponError,retryable);
+                }else if(!UploadStreamedModel(ModelUpload::LocalWeapon,weaponView,weaponKey,
+                           std::move(result.model),weaponError,{},&retryable))FailLocalWeapon(weaponError,retryable);
+            }catch(const std::exception& cause){
+                FailLocalWeapon(cause.what(),true);
+            }
+            return;
+        }
+        if(std::chrono::steady_clock::now()<localWeaponRetry)return;
+        const auto entry=weaponCatalog.find(weaponVnum);
+        if(entry==weaponCatalog.end())return;
+        const auto file=weaponModels.find(entry->second.key);
+        if(file==weaponModels.end()){FailLocalWeapon("Falta la malla del arma equipada.",false);return;}
+        RequestModelPreparation(ModelUpload::LocalWeapon,[this,file=file->second]{
+            try{
+                LocalWeaponJob job;
+                job.key=weaponKey;
+                job.cancelled=std::make_shared<std::atomic_bool>(false);
+                job.result=std::async(std::launch::async,
+                    [manager=activity?activity->assetManager:nullptr,file,cancelled=job.cancelled]{
+                        LocalWeaponResult result;
+                        result.ready=PrepareWeaponModel(manager,file,ActorView::DefaultGpuBudget,*cancelled,result.model,result.error);
+                        return result;
+                    });
+                localWeaponJob.emplace(std::move(job));
+            }catch(const std::exception& cause){
+                FailLocalWeapon(cause.what(),true);
+            }
+        });
     }
     static bool ReadWeaponMesh(AAssetManager* manager,const std::string& file,m2::model::ModelData& model,
                                std::string& error,const std::atomic_bool* cancelled){
@@ -79,8 +181,12 @@
             if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){error="Textura de arma incompatible";return false;}
             return ReadAssetBytes(manager,"weapons/"+name,data,error,ActorView::MaxTextureBytes,cancelled);};
     }
-    CharacterView::TextureReader WeaponTextures(){
-        return WeaponTextures(activity?activity->assetManager:nullptr,nullptr);
+    static bool PrepareWeaponModel(AAssetManager* manager,const std::string& file,std::uint64_t budget,
+        const std::atomic_bool& cancelled,ActorView::PreparedModel& model,std::string& error){
+        ActorView::Clips clips;
+        clips.emplace_back("idle",m2::model::ModelData{});
+        return ReadWeaponMesh(manager,file,clips.front().second,error,&cancelled)&&
+               ActorView::PrepareModel(std::move(clips),WeaponTextures(manager,&cancelled),model,error,0,cancelled,budget);
     }
     bool SampleWeaponAttachment(unsigned hand,const m2::model::FrameSample& frame,m2::model::Matrix4& local,
                                 const CharacterView::PreparedPose* prepared=nullptr)const {
@@ -104,7 +210,7 @@
     }
     LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose,const CharacterView::PreparedPose& animation)const{
         LocalWeaponFrame frame;
-        if(!weaponView.Ready()||weaponTracks.size()<3||!weaponHands)return frame;
+        if(!weaponView.HasModel(weaponKey)||weaponTracks.size()<3||!LocalWeaponEquipped())return frame;
         const auto& sample=animation.Sample();
         frame.sampledFrame=sample.first;
         for(unsigned hand=0;hand<2;++hand)if(weaponHands&(1u<<hand)){
@@ -118,7 +224,7 @@
         if(!frame.count)return;
         weaponView.SetFog(fogEnvironment);
         for(std::size_t i=0;i<frame.count;++i){
-            if(weaponView.DrawAttached(terrainView.WorldToClip(),pose.position,pose.heading,frame.attachments[i],
+            if(weaponView.DrawAttached(weaponKey,terrainView.WorldToClip(),pose.position,pose.heading,frame.attachments[i],
                                        width,height,actorShadowLocalTint,&pass)){
                 ++weaponDraws;
                 weaponFrame=frame.sampledFrame;
@@ -127,8 +233,9 @@
         }
     }
     void WeaponDiagnostics(std::ostringstream& out)const {
-        out<<",\"weapon_vnum\":"<<(weaponVnum==~0u?0:weaponVnum)<<",\"weapon_loaded\":"<<(weaponView.Ready()?"true":"false")
+        out<<",\"weapon_vnum\":"<<(weaponVnum==~0u?0:weaponVnum)<<",\"weapon_loaded\":"<<(weaponView.HasModel(weaponKey)?"true":"false")
+           <<",\"weapon_load_pending\":"<<((localWeaponJob||localWeaponUpload)?"true":"false")<<",\"weapon_load_error\":"<<Quote(weaponError)
            <<",\"weapon_hands\":"<<weaponHands<<",\"weapon_draws\":"<<weaponDraws<<",\"weapon_changes\":"<<weaponChanges<<",\"weapon_frame\":"<<weaponFrame
-           <<",\"weapon_vertices\":"<<weaponView.Stats().vertices<<",\"weapon_gpu_bytes\":"<<(weaponView.Stats().poseBytes+weaponView.Stats().geometryBytes+weaponView.Stats().textureBytes)
+           <<",\"weapon_vertices\":"<<LocalWeaponStats().vertices<<",\"weapon_gpu_bytes\":"<<weaponView.Stats().totalBytes
            <<",\"weapon_manifest_sha256\":"<<Quote(weaponManifestSha);
     }

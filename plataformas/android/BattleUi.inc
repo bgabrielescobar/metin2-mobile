@@ -130,8 +130,7 @@
         return battleGreatswords.count(weaponVnum)?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
     }
     bool WarriorSwordEquipped()const {
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
-        return (modelRace==0||modelRace==4)&&item&&item->vnum==weaponVnum&&weaponView.Ready()&&
+        return (modelRace==0||modelRace==4)&&LocalWeaponEquipped()&&
             (battleSwords.count(weaponVnum)||battleGreatswords.count(weaponVnum));
     }
     bool IsNinja()const{return modelRace==1||modelRace==5;}
@@ -190,19 +189,16 @@
     bool IsSura()const{return m2::input::IsSuraSwordRace(modelRace);}
     bool IsShaman()const{return modelRace==3||modelRace==7;}
     bool NinjaSwordEquipped()const{
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
-        return IsNinja()&&item&&item->vnum==weaponVnum&&weaponView.Ready()&&weaponHands==1&&battleSwords.count(weaponVnum);
+        return IsNinja()&&LocalWeaponEquipped()&&weaponHands==1&&battleSwords.count(weaponVnum);
     }
     bool NinjaDaggersEquipped()const{
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
-        return IsNinja()&&item&&item->vnum==weaponVnum&&weaponView.Ready()&&weaponHands==3;
+        return IsNinja()&&LocalWeaponEquipped()&&weaponHands==3;
     }
     bool NinjaMeleeEquipped()const{return NinjaSwordEquipped()||NinjaDaggersEquipped();}
     bool UsesTargetedBasicAttack()const{return (IsNinja()&&!NinjaMeleeEquipped())||IsShaman();}
     bool TargetedBasicWeaponEquipped()const{
         if(!IsNinja()&&!IsShaman()&&!IsSura())return false;
-        const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,274});
-        if(!item||item->vnum!=weaponVnum||!weaponView.Ready())return false;
+        if(!LocalWeaponEquipped())return false;
         if(IsNinja())return weaponHands==3||NinjaBowSelected()||NinjaSwordEquipped();
         return weaponHands==1&&(IsShaman()?shamanWeapons.count(weaponVnum):battleSwords.count(weaponVnum));
     }

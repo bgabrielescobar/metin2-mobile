@@ -1,3 +1,7 @@
+# Hito 178 · Carga del arma equipada en Android
+
+La versión **1.0.138** prepara la malla y las texturas del arma local en segundo plano y coordina su subida con el resto de los modelos. La comprobación en Samsung queda pendiente. [Alcance y estado del hito](HITO-178.md).
+
 # Hito 177 · Rendimiento, memoria y empaquetado en Android
 
 La versión **1.0.137** está en código. Reúne la carga en segundo plano de los modelos, las subidas gráficas por bloques y la gestión de cachés al salir al fondo. El empaquetador prepara y verifica la firma en una carpeta temporal antes de publicar. La última entrega firmada documentada sigue siendo la **1.0.136**. [Alcance y estado del hito](HITO-177.md).

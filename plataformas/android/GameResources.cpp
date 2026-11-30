@@ -274,7 +274,7 @@ struct GameResources::Impl {
     unsigned manualSteps=0,manualBlocks=0;
     float manualDistance=0;
     CharacterView characterView;
-    CharacterView weaponView;
+    ActorView weaponView;
     m2::input::SwordCombo strike;
     float strikeSpeed=1;
     m2::world::TerrainPoint strikeOrigin{};
@@ -352,7 +352,7 @@ struct GameResources::Impl {
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
-    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,Count };
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
@@ -600,7 +600,7 @@ struct GameResources::Impl {
             for(const auto& [key,value]:values){out<<",\""<<key<<"\":["<<(*value)[0]<<','<<(*value)[1]<<','<<(*value)[2]<<']';}out<<'}';
         }
         out<<",\"object_lighting_draws\":"<<objectView.Stats().lightingDraws<<",\"character_lighting_draws\":"<<characterView.Stats().lightingDraws
-           <<",\"weapon_lighting_draws\":"<<weaponView.Stats().lightingDraws<<",\"actor_lighting_draws\":"<<actorView.Stats().lightingDraws;return out.str();
+           <<",\"weapon_lighting_draws\":"<<LocalWeaponStats().lightingDraws<<",\"actor_lighting_draws\":"<<actorView.Stats().lightingDraws;return out.str();
     }
     void WorldReport()const {
         if(directory.empty())return;
@@ -644,7 +644,7 @@ struct GameResources::Impl {
             <<",\"fog_color\":["<<fogEnvironment.color[0]<<','<<fogEnvironment.color[1]<<','<<fogEnvironment.color[2]<<']'
             <<",\"fog_map\":"<<Quote(fogMap)<<",\"fog_manifest_sha256\":"<<Quote(fogSha)
             <<",\"fog_terrain_draws\":"<<gpu.fogDraws<<",\"fog_actor_draws\":"<<actorView.Stats().fogDraws
-            <<",\"fog_character_draws\":"<<characterView.Stats().fogDraws<<",\"fog_weapon_draws\":"<<weaponView.Stats().fogDraws
+            <<",\"fog_character_draws\":"<<characterView.Stats().fogDraws<<",\"fog_weapon_draws\":"<<LocalWeaponStats().fogDraws
             <<",\"sky_ready\":"<<(skyView.Ready()?"true":"false")<<",\"sky_map\":"<<Quote(skyMap)<<",\"sky_manifest_sha256\":"<<Quote(skySha)
             <<",\"sky_draws\":"<<skyView.Stats().draws<<",\"cloud_draws\":"<<skyView.Stats().cloudDraws
             <<",\"sky_vertices\":"<<skyView.Stats().vertices<<",\"sky_gpu_bytes\":"<<skyView.Stats().bytes
@@ -825,7 +825,7 @@ struct GameResources::Impl {
         strike.Cancel();strikeSpeed=1;strikeAdvancePending=false;comboInputsQueued=comboStageMask=comboRenderMask=comboSyncMask=0;battleBones.clear();battleError.clear();strikeWeapon=strikePreferredVid=strikesStarted=strikesCancelled=strikeDraws=0;targetedSlashStarted.reset();ResetNinjaBow();targetedAttackHold={};attackPressed=deathPose=false;deathStarted=0;
         armorKey.clear();armorError.clear();armorCutouts.clear();armorVnum=~0u;armorShape=armorChanges=armorLoads=0;armorSupported=true;
         armorBoneClips.clear();armorBoneBytes=armorMeshBytes=armorRebuildUs=0;armorRebuiltClips=0;
-        weaponView.Destroy();weaponTracks.clear();weaponKey.clear();weaponError.clear();weaponVnum=~0u;weaponHands=weaponChanges=weaponDraws=weaponFrame=0;
+        ResetLocalWeaponModel();weaponTracks.clear();weaponError.clear();weaponVnum=~0u;weaponHands=weaponChanges=weaponDraws=weaponFrame=0;
         inventoryOpen=inventoryMoveMode=inventoryAwaitQuote=inventoryComparing=false;inventoryDrag={};inventorySelected=-1;inventoryPressed=itemConfirm=0;inventoryPage=equipmentPage=0;confirmItem={};inventoryUiRevision=~0u;lastInventorySync={};inventoryMessage.clear();inventoryIconIds.clear();inventoryIcons.clear();
         StopInventorySearch();inventorySearch.clear();inventorySearchKey.clear();inventoryFilter=InventoryFilter::All;
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
@@ -2139,6 +2139,7 @@ struct GameResources::Impl {
         UpdateClassSkillFlights();
         UpdateSwordShotEffects();
         UpdateRemoteSwordShots();
+        SyncLocalWeapon();
         UpdateCombat();
         UpdateBowLocomotion();
         UpdateFlameSpiritEffects();
@@ -2530,16 +2531,16 @@ struct GameResources::Impl {
         terrainView.SetFocusPosition(renderFocus);
         const m2::world::CollisionVec cameraPosition{
             renderFocus[0]+eye[0],renderFocus[1]+eye[1],renderFocus[2]+80.f+eye[2]};
-        UpdateArmor();UpdateWeapon();
+        UpdateArmor();
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
         const auto localAnimation=characterView.PreparePose(modelSeconds);
-        const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         terrainView.PrepareCamera(width,height);
         BeginActorFrame();
         const auto ground=CollectGroundItems();
         UpdateStreamedModels(ground);
+        const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){
             terrainView.Draw(width,height);
@@ -2803,6 +2804,7 @@ struct GameResources::Impl {
                 case ModelUpload::Equipment: LoadVisiblePlayerEquipment(); break;
                 case ModelUpload::Ground: UpdateGroundLoads(ground); break;
                 case ModelUpload::Summon: UpdateDarkSummonModels(); break;
+                case ModelUpload::LocalWeapon: UpdateLocalWeaponModel(); break;
                 case ModelUpload::Count: break;
             }
         }
@@ -2818,6 +2820,7 @@ struct GameResources::Impl {
     }
     void TrimModelCaches(){
         ++modelCacheTrims;
+        CancelLocalWeaponLoad();
         if(actorDecodeJob)actorDecodeJob->cancelled->store(true,std::memory_order_relaxed);
         if(remotePlayerJob)remotePlayerJob->cancelled->store(true,std::memory_order_relaxed);
         if(remoteEquipmentJob)remoteEquipmentJob->cancelled->store(true,std::memory_order_relaxed);
@@ -2839,7 +2842,8 @@ struct GameResources::Impl {
                unsigned(bool(remotePlayerJob||remotePlayerUpload))+
                unsigned(bool(remoteEquipmentJob||remoteEquipmentUpload))+
                unsigned(bool(groundLoadJob||groundUpload))+
-               unsigned(bool(darkSummonModelJob||darkSummonModelUpload));
+               unsigned(bool(darkSummonModelJob||darkSummonModelUpload))+
+               unsigned(bool(localWeaponJob||localWeaponUpload));
     }
     void StartRequestedModelPreparations(){
         const auto first=nextModelPreparation;
@@ -2860,8 +2864,9 @@ struct GameResources::Impl {
         }
     }
     std::string ModelUploadReport()const{
-        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons"};
-        const std::array<const ActorView*,ModelUploadCount> views{&actorView,&playerView,&remoteGearView,&groundView,&darkSummonView};
+        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons","local_weapon"};
+        const std::array<const ActorView*,ModelUploadCount> views{
+            &actorView,&playerView,&remoteGearView,&groundView,&darkSummonView,&weaponView};
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
            <<",\"streamed_model_cache_trims\":"<<modelCacheTrims
@@ -2921,6 +2926,7 @@ struct GameResources::Impl {
 
 GameResources::GameResources():impl_(new Impl){}
 GameResources::~GameResources(){
+    impl_->JoinLocalWeaponLoad();
     impl_->JoinDarkSummonLoad();
     impl_->JoinGroundLoad();
     impl_->JoinRemotePlayer();
@@ -2929,6 +2935,7 @@ GameResources::~GameResources(){
 }
 bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     auto& a=*impl_;
+    a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
     a.JoinRemotePlayer();
@@ -3108,6 +3115,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
 }
 void GameResources::Term() {
     auto& a=*impl_;
+    a.JoinLocalWeaponLoad();
     a.JoinDarkSummonLoad();
     a.JoinGroundLoad();
     a.ResetGroundModels();
@@ -3141,6 +3149,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.ReapCancelledEquipment();
     a.ReapCancelledGroundLoad();
     a.ReapCancelledDarkSummonLoad();
+    a.ReapCancelledLocalWeapon();
     using namespace d3dlite;
     dev.SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1);
     dev.SetRenderState(D3DRS_ZENABLE,0);dev.SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
