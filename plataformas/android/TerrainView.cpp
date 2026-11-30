@@ -78,6 +78,7 @@ struct TerrainView::Impl {
     GLuint materialTexture=0;GLint tileLocation=-1,materialLocation=-1,materialCountLocation=-1,uvLocation=-1;
     std::size_t materialBytes=0;unsigned materialCount=0;std::vector<float> materialUvs;float anisotropy=1;
     std::map<Key,Cell> cells;std::string mapName;std::int32_t baseX=0,baseY=0;
+    std::map<Key,Cell> neighbors;
     Vec3 spawn{},focus{},eyeOffset{176,-1650,1760};Matrix transform{};bool drawn=false,mapLocal=false;
     TerrainViewStats stats;
     GLuint dynamicTexture=0;Matrix dynamicMatrix{};GLint dynamicSampler=-1,dynamicTransform=-1,dynamicEnabled=-1;
@@ -100,6 +101,7 @@ struct TerrainView::Impl {
             for(auto& item:cells)Delete(item.second);
             if(program)glDeleteProgram(program);if(materialTexture)glDeleteTextures(1,&materialTexture);
         }
+        CancelNeighbors();
         cells.clear();context=EGL_NO_CONTEXT;display=EGL_NO_DISPLAY;
         program=materialTexture=0;materialBytes=materialCount=0;materialUvs.clear();anisotropy=1;drawn=false;stats={};dynamicTexture=0;dynamicMatrix={};shadowReader={};shadowLight={};}
     ~Impl(){Destroy();}
@@ -228,18 +230,32 @@ void main(){
     }
     void Counts(){stats.cells=std::uint32_t(cells.size());stats.vertices=stats.cells*16641;stats.indices=stats.cells*98304;stats.geometryBytes=0;stats.textureBytes=materialBytes;stats.materialLayers=materialCount;stats.anisotropy=anisotropy;
         stats.shadowCells=0;stats.shadowBytes=0;for(const auto& item:cells){stats.geometryBytes+=item.second.geometry;stats.textureBytes+=item.second.image;if(item.second.shadow){++stats.shadowCells;stats.shadowBytes+=256*256*4;}}}
+    std::size_t NeighborBytes()const{
+        std::size_t bytes=0;
+        for(const auto& entry:neighbors)bytes+=entry.second.geometry+entry.second.image;
+        return bytes;
+    }
+    void CancelNeighbors(){
+        if(neighbors.empty())return;
+        if(OwnsContext())for(auto& entry:neighbors)Delete(entry.second);
+        neighbors.clear();
+    }
     bool Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared=nullptr){
         error.clear();if(!scene.Ready()||scene.Cells().size()>9){error="Ventana de terreno inválida.";return false;}
         if(stats.revision==scene.Revision()&&!cells.empty())return true;
         std::map<Key,Cell> pending;
         try{
-            std::size_t usedBytes=stats.geometryBytes+stats.textureBytes;
+            std::size_t usedBytes=stats.geometryBytes+stats.textureBytes+NeighborBytes();
             for(const auto& item:scene.Cells()){
-                if(cells.find(item.first)!=cells.end())continue;
+                if(cells.count(item.first)||neighbors.count(item.first))continue;
                 const auto* shadow=prepared?&prepared->at(item.first):nullptr;
                 if(!AddCell(item.first,item.second,pending,usedBytes,error,shadow))throw std::runtime_error(error);
             }
         }catch(const std::exception& cause){for(auto& item:pending)Delete(item.second);error=cause.what();return false;}
+        for(const auto& item:scene.Cells()){
+            if(auto node=neighbors.extract(item.first);!node.empty())pending.insert(std::move(node));
+        }
+        CancelNeighbors();
         const auto uploaded=pending.size();std::uint64_t evicted=0;
         for(auto it=cells.begin();it!=cells.end();){if(scene.Cells().find(it->first)==scene.Cells().end()){Delete(it->second);it=cells.erase(it);++evicted;}else ++it;}
         cells.merge(pending);stats.uploads+=uploaded;stats.evictions+=evicted;stats.revision=scene.Revision();Counts();return true;
@@ -323,6 +339,23 @@ bool TerrainView::CommitLoad(std::uint64_t revision,const m2::world::TerrainShad
 }
 std::size_t TerrainView::StagedCells()const{return staged_?staged_->view->cells.size():0;}
 void TerrainView::CancelLoad(){staged_.reset();}
+bool TerrainView::StageNeighbor(const m2::world::TerrainData& cell,const m2::assets::DecodedTexture& shadow,std::string& error){
+    auto& a=*impl_;
+    const Impl::Key key{cell.cellX,cell.cellY};
+    if(!a.OwnsContext()||!Ready()||!a.mapLocal||!a.shadowReader||a.mapName!=cell.mapName||
+       a.baseX!=cell.baseX||a.baseY!=cell.baseY||a.cells.count(key)||a.neighbors.count(key)||
+       a.neighbors.size()>=m2::world::TerrainScene::MaxCells){
+        error="Celda gráfica vecina incompatible.";
+        return false;
+    }
+    try{
+        State state;
+        std::size_t used=a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes();
+        if(!a.AddCell(key,cell,a.neighbors,used,error,&shadow))return false;
+        return true;
+    }catch(const std::exception& cause){error=cause.what();return false;}
+}
+void TerrainView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool TerrainView::Sync(const m2::world::TerrainScene& scene,std::string& error,const ShadowImages* prepared){
     if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal||impl_->mapName!=scene.Center().mapName||
        impl_->baseX!=scene.Center().baseX||impl_->baseY!=scene.Center().baseY)return Load(scene,error);

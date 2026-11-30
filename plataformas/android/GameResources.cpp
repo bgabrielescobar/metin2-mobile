@@ -352,7 +352,7 @@ struct GameResources::Impl {
     static constexpr std::size_t StreamedTransferBytesPerTurn=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
-    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalBody,Count };
+    enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Summon,LocalWeapon,LocalBody,Neighbor,Count };
     struct ModelUploadStats {
         // Render thread time, including reservation and GL submission.
         std::uint64_t attempts=0,totalUs=0,peakUs=0,deferred=0;
@@ -699,6 +699,8 @@ struct GameResources::Impl {
             <<",\"vertices\":"<<terrain.vertices.size()<<",\"indices\":"<<terrain.indices.size()
             <<",\"scene_cells\":"<<terrainScene.Cells().size()<<",\"scene_revision\":"<<terrainScene.Revision()<<",\"scene_cell_changes\":"<<sceneCellChanges
             <<",\"scene_neighbor_jobs\":"<<neighborLoads<<",\"scene_neighbor_hits\":"<<neighborHits
+            <<",\"scene_neighbor_gpu_hits\":"<<neighborGpuHits
+            <<",\"scene_neighbor_cells_uploaded\":"<<(preparedNeighbors?preparedNeighbors->uploaded:0)
             <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&preparedNeighbors->ready?"true":"false")
             <<",\"scene_gpu_cells\":"<<gpu.cells<<",\"scene_vertices\":"<<gpu.vertices<<",\"scene_indices\":"<<gpu.indices
@@ -857,7 +859,7 @@ struct GameResources::Impl {
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
         characterView.Destroy();characterModel={};localBodyTiming={};modelError.clear();modelSha.clear();modelRace=0;
         CancelTerrainEntry(false);
-        CancelNeighborLoad();neighborHits=neighborLoads=0;
+        CancelNeighborLoad();neighborHits=neighborLoads=neighborGpuHits=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
@@ -3193,6 +3195,7 @@ struct GameResources::Impl {
                 case ModelUpload::Summon: UpdateDarkSummonModels(); break;
                 case ModelUpload::LocalWeapon: UpdateLocalWeaponModel(); break;
                 case ModelUpload::LocalBody: UpdateLocalBody(); break;
+                case ModelUpload::Neighbor: AdvanceNeighborUpload(); break;
                 case ModelUpload::Count: break;
             }
         }
@@ -3257,9 +3260,9 @@ struct GameResources::Impl {
         }
     }
     std::string ModelUploadReport()const{
-        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons","local_weapon","local_armor"};
+        constexpr std::array<const char*,ModelUploadCount> names{"actors","players","equipment","ground","summons","local_weapon","local_armor","terrain_neighbor"};
         const std::array<const ActorView*,ModelUploadCount> views{
-            &actorView,&playerView,&remoteGearView,&groundView,&darkSummonView,&weaponView,nullptr};
+            &actorView,&playerView,&remoteGearView,&groundView,&darkSummonView,&weaponView,nullptr,nullptr};
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
            <<",\"streamed_model_cache_trims\":"<<modelCacheTrims

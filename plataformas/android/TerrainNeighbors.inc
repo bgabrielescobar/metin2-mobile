@@ -5,6 +5,8 @@
         ActorShadowCells actorTints;
         std::map<m2::world::TerrainScene::CellKey,m2::world::WaterCell> water;
         std::map<std::string,std::string> resources;
+        std::size_t uploaded=0;
+        bool uploadFailed=false;
         bool ready=false;
     };
     struct NeighborJob {
@@ -15,7 +17,7 @@
     };
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
-    std::uint64_t neighborLoads=0,neighborHits=0;
+    std::uint64_t neighborLoads=0,neighborHits=0,neighborGpuHits=0;
 
     void PollNeighborLoad(){
         if(!neighborJob||neighborJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
@@ -32,6 +34,8 @@
         }
     }
     void CancelNeighborLoad(){
+        terrainView.CancelNeighbors();
+        waterView.CancelNeighbors();
         preparedNeighbors.reset();
         if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
         PollNeighborLoad();
@@ -60,6 +64,26 @@
         result.ready=true;
         return result;
     }
+    void AdvanceNeighborUpload(){
+        if(!preparedNeighbors||!preparedNeighbors->ready||preparedNeighbors->uploadFailed||
+           preparedNeighbors->plan.revision!=terrainScene.Revision())return;
+        auto& prepared=*preparedNeighbors;
+        if(prepared.uploaded>=prepared.plan.missing.size()||DeferModelUpload(ModelUpload::Neighbor))return;
+        const auto key=prepared.plan.missing[prepared.uploaded];
+        const auto started=BeginModelUpload(ModelUpload::Neighbor);
+        std::string error;
+        const auto& cell=prepared.cells.at(key);
+        if(terrainView.StageNeighbor(cell,prepared.shadows.at(key),error)&&
+           waterView.StageNeighbor(cell,prepared.water.at(key),error)){
+            ++prepared.uploaded;
+        }else{
+            terrainView.CancelNeighbors();
+            waterView.CancelNeighbors();
+            prepared.uploaded=0;
+            prepared.uploadFailed=true;
+        }
+        FinishModelUpload(ModelUpload::Neighbor,started);
+    }
     void AdvanceNeighborLoad(){
         if(page!=4||game.GetState()!=m2::net::GameState::World||!terrainView.Ready()||
            streamingPaused.load(std::memory_order_relaxed)){
@@ -82,7 +106,7 @@
             return;
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
-        preparedNeighbors.reset();
+        CancelNeighborLoad();
         const auto target=plan.target;
         const auto revision=plan.revision;
         try{
@@ -122,7 +146,6 @@
             if(!terrainScene.Update(TerrainReader(),worldX,worldY,terrainError))return false;
         }
         if(terrainScene.Revision()==revision)return true;
-        CancelNeighborLoad();
         auto water=WaterReader();
         if(cached){
             water=[&cached](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
@@ -132,15 +155,17 @@
                 return true;
             };
         }
-        if(!terrainView.Sync(terrainScene,terrainError,cached?&cached->shadows:nullptr)||
-           !waterView.Sync(terrainScene,water,terrainError)||
-           !SyncActorShadows(cached?&cached->actorTints:nullptr)){
+        const bool synced=terrainView.Sync(terrainScene,terrainError,cached?&cached->shadows:nullptr)&&
+            waterView.Sync(terrainScene,water,terrainError)&&SyncActorShadows(cached?&cached->actorTints:nullptr);
+        CancelNeighborLoad();
+        if(!synced){
             movementCellValid=false;
             return false;
         }
         if(cached){
             records.merge(cached->resources);
             ++neighborHits;
+            if(cached->uploaded==cached->plan.missing.size())++neighborGpuHits;
         }
         ++sceneCellChanges;
         worldWalkTest={};worldSeamTest={};seamSearchAttempted=walkSearchAttempted=false;

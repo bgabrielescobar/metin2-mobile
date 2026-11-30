@@ -19,19 +19,19 @@ struct WaterView::Impl {
     struct Mesh {GLuint vao=0,buffer=0;unsigned vertices=0;std::vector<m2::world::WaterPatch> patches;};
     GLuint program=0,texture=0;GLint camera=-1,surface=-1,frame=-1,height=-1,textured=-1;m2foggl::Uniforms fog;
     std::map<Key,Mesh> meshes;std::string map;WaterViewStats stats;
+    std::map<Key,Mesh> neighbors;
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
     unsigned uploadedFrames=0;
     bool OwnsContext()const{
         return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
     }
-    void UploadMesh(m2::world::WaterCell&& data,Mesh& mesh){
-        mesh.vertices=unsigned(data.vertices.size());
-        mesh.patches=std::move(data.patches);
+    void UploadMesh(const std::vector<m2::world::WaterVertex>& vertices,Mesh& mesh){
+        mesh.vertices=unsigned(vertices.size());
         if(!mesh.vertices)return;
         glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);
         glGenBuffers(1,&mesh.buffer);glBindBuffer(GL_ARRAY_BUFFER,mesh.buffer);
-        glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(m2::world::WaterVertex),data.vertices.data(),GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(m2::world::WaterVertex),vertices.data(),GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(m2::world::WaterVertex),nullptr);
         glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(m2::world::WaterVertex),reinterpret_cast<void*>(12));
@@ -49,11 +49,25 @@ struct WaterView::Impl {
         map=scene.Center().mapName;
     }
     void Release(Mesh& m){glDeleteVertexArrays(1,&m.vao);glDeleteBuffers(1,&m.buffer);m.vao=m.buffer=0;}
+    std::size_t NeighborBytes()const{
+        std::size_t bytes=0;
+        for(const auto& entry:neighbors)bytes+=entry.second.vertices*sizeof(m2::world::WaterVertex);
+        return bytes;
+    }
+    void CancelNeighbors(){
+        if(neighbors.empty())return;
+        if(OwnsContext())for(auto& entry:neighbors)Release(entry.second);
+        neighbors.clear();
+    }
+    void AddMesh(m2::world::WaterCell&& data,Mesh& mesh){
+        mesh.patches=std::move(data.patches);
+        UploadMesh(data.vertices,mesh);
+    }
 };
 WaterView::WaterView():impl_(new Impl){}WaterView::~WaterView(){Destroy();}
 bool WaterView::Ready()const{return impl_->program&&!impl_->map.empty()&&!impl_->meshes.empty();}
 const WaterViewStats& WaterView::Stats()const{return impl_->stats;}
-void WaterView::Destroy(){auto& a=*impl_;if(a.OwnsContext()){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);glDeleteProgram(a.program);}a=Impl{};}
+void WaterView::Destroy(){auto& a=*impl_;a.CancelNeighbors();if(a.OwnsContext()){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);glDeleteProgram(a.program);}a=Impl{};}
 bool WaterView::Begin(std::string& error){
     Destroy();error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto para el agua";return false;}State state;auto& a=*impl_;
     a.context=eglGetCurrentContext();a.display=eglGetCurrentDisplay();
@@ -125,7 +139,7 @@ bool WaterView::AddInitialCell(Key key,m2::world::WaterCell&& data,std::string& 
         const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
         Need(a.stats.geometryBytes+a.stats.textureBytes+bytes<=GpuBudget,"Agua fuera del presupuesto GPU");
         State state;
-        a.UploadMesh(std::move(data),a.meshes[key]);
+        a.AddMesh(std::move(data),a.meshes[key]);
         a.stats.geometryBytes+=bytes;
         ++a.stats.uploads;
         return true;
@@ -141,18 +155,41 @@ bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string&
     a.Publish(scene);
     return true;
 }
+bool WaterView::StageNeighbor(const m2::world::TerrainData& cell,const m2::world::WaterCell& data,std::string& error){
+    auto& a=*impl_;
+    const Key key{cell.cellX,cell.cellY};
+    try{
+        Need(a.OwnsContext()&&Ready()&&a.map==cell.mapName&&!a.meshes.count(key)&&!a.neighbors.count(key)&&
+             a.neighbors.size()<m2::world::TerrainScene::MaxCells,"Celda de agua vecina incompatible");
+        const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
+        Need(a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes()+bytes<=StagingBudget,
+             "Precarga de agua fuera del presupuesto GPU");
+        State state;
+        auto& mesh=a.neighbors[key];
+        mesh.patches=data.patches;
+        a.UploadMesh(data.vertices,mesh);
+        return true;
+    }catch(const std::exception& cause){error=cause.what();return false;}
+}
+void WaterView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool WaterView::Sync(const m2::world::TerrainScene& scene,const CellReader& read,std::string& error){
     auto& a=*impl_;error.clear();if(!a.OwnsContext()||!Ready()||!scene.Ready()||a.map!=scene.Center().mapName){error="Escena de agua incompatible";return false;}
     if(a.stats.revision==scene.Revision()&&!a.meshes.empty())return true;State state;std::map<Key,Impl::Mesh> staged;
     try{
-        std::size_t wanted=0,staging=0;for(const auto& [key,cell]:scene.Cells()){
+        std::size_t wanted=0,staging=a.NeighborBytes();for(const auto& [key,cell]:scene.Cells()){
             const auto existing=a.meshes.find(key);if(existing!=a.meshes.end()){wanted+=existing->second.vertices*sizeof(m2::world::WaterVertex);continue;}
+            const auto neighbor=a.neighbors.find(key);
+            if(neighbor!=a.neighbors.end()){wanted+=neighbor->second.vertices*sizeof(m2::world::WaterVertex);continue;}
             m2::world::WaterCell data;if(!read||!read(cell,data,error))throw std::runtime_error(error);
             const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);wanted+=bytes;staging+=bytes;
             Need(wanted+a.stats.textureBytes<=GpuBudget&&a.stats.geometryBytes+staging+a.stats.textureBytes<=StagingBudget,"Agua fuera del presupuesto GPU");
-            a.UploadMesh(std::move(data),staged[key]);
+            a.AddMesh(std::move(data),staged[key]);
         }
         Need(wanted+a.stats.textureBytes<=GpuBudget,"Ventana de agua fuera del presupuesto GPU");
+        for(const auto& item:scene.Cells()){
+            if(auto node=a.neighbors.extract(item.first);!node.empty())staged.insert(std::move(node));
+        }
+        a.CancelNeighbors();
         for(auto it=a.meshes.begin();it!=a.meshes.end();)if(!scene.Cells().count(it->first)){a.Release(it->second);it=a.meshes.erase(it);++a.stats.evictions;}else ++it;
         a.stats.uploads+=staged.size();a.meshes.merge(staged);
         a.Publish(scene);return true;
