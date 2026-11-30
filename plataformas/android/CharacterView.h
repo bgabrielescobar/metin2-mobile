@@ -132,9 +132,13 @@ private:
     bool LoadDecoded(const m2::model::ModelData&,const DecodedTextureReader&,std::string& error,
                      const std::vector<bool>& alphaCutouts,
                      m2::model::AnimationSet animations=m2::model::AnimationSet{},const ClipModels& clips={},
-                     std::shared_ptr<const Program>* sharedProgram=nullptr,bool deferPoses=false);
+                     std::shared_ptr<const Program>* sharedProgram=nullptr,bool deferResources=false);
     bool UploadPoseChunk(const std::string& clip,const m2::model::ModelData&,std::size_t offset,std::size_t bytes,
                          std::string& error);
+    bool UploadTextureRows(const m2::assets::DecodedTexture&,unsigned firstRow,unsigned rows,
+                           unsigned& texture,std::string& error);
+    bool FinishPreparedMaterials(const std::vector<m2::model::MaterialRange>&,
+                                 const std::map<std::string,unsigned>& textures,std::string& error);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

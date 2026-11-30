@@ -149,7 +149,7 @@ bool ActorView::UploadModel(const std::string& key,const Clips& clips,PreparedMo
     return true;
 }
 std::unique_ptr<CharacterView> ActorView::UploadModelResources(const Clips& clips,PreparedModel& prepared,
-    std::string& error,const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferPoses){
+    std::string& error,const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferResources){
     auto& a=*impl_;
     const auto cached=[&images=prepared.images](const std::string& name,m2::assets::DecodedTexture& image,std::string& failure){
         const auto found=images.find(name);
@@ -165,7 +165,7 @@ std::unique_ptr<CharacterView> ActorView::UploadModelResources(const Clips& clip
         return {};
     }
     if(!candidate->LoadDecoded(clips[prepared.idleIndex].second,cached,error,cutouts,
-                               std::move(prepared.animations),clips,&a.program,deferPoses))return {};
+                               std::move(prepared.animations),clips,&a.program,deferResources))return {};
     Need(candidate->SetLighting(a.light),"Falta la luz Character original del actor.");
     return candidate;
 }
@@ -201,16 +201,46 @@ std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const s
         pending->key=key;
         pending->poseBytes=prepared.PoseBytes();
         pending->model=std::move(prepared);
-        pending->view=UploadModelResources(pending->model.clips,pending->model,error,{},&keep,retryable,true);
+        auto& model=pending->model;
+        const auto& materials=model.clips[model.idleIndex].second.materials;
+        if(std::any_of(materials.begin(),materials.end(),[](const auto& material){return material.texture.empty();}))
+            model.images.emplace("",m2::assets::DecodedTexture{1,1,{255,255,255,255}});
+        pending->view=UploadModelResources(model.clips,model,error,{},&keep,retryable,true);
         if(!pending->view)return {};
         return pending;
     }catch(const std::exception& cause){error=cause.what();return {};}
 }
 ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,std::size_t maxBytes,std::string& error){
     try{
-        auto& clips=pending.model.clips;
+        auto& model=pending.model;
+        auto& clips=model.clips;
         constexpr std::size_t MaxBlocks=8;
-        for(std::size_t blocks=0;maxBytes&&pending.clip<clips.size()&&blocks<MaxBlocks;++blocks){
+        std::size_t blocks=0;
+        for(;!model.images.empty()&&blocks<MaxBlocks;++blocks){
+            const auto next=model.images.begin();
+            const auto& image=next->second;
+            const auto rowBytes=std::size_t(image.width)*4;
+            Need(rowBytes>0,"La textura del actor no tiene filas válidas.");
+            const auto rows=static_cast<unsigned>(std::min(maxBytes/rowBytes,std::size_t(image.height-pending.textureRow)));
+            if(!rows)return UploadProgress::Pending;
+            if(!pending.view->UploadTextureRows(image,pending.textureRow,rows,pending.texture,error))
+                return UploadProgress::Failed;
+            pending.textureRow+=rows;
+            maxBytes-=rows*rowBytes;
+            if(pending.textureRow==image.height){
+                pending.textures.emplace(next->first,pending.texture);
+                model.images.erase(next);
+                pending.texture=0;
+                pending.textureRow=0;
+            }
+        }
+        if(!model.images.empty())return UploadProgress::Pending;
+        if(!pending.materialsReady){
+            const auto& materials=clips[model.idleIndex].second.materials;
+            if(!pending.view->FinishPreparedMaterials(materials,pending.textures,error))return UploadProgress::Failed;
+            pending.materialsReady=true;
+        }
+        for(;maxBytes&&pending.clip<clips.size()&&blocks<MaxBlocks;++blocks){
             auto& [name,data]=clips[pending.clip];
             const auto size=data.poses.size()*sizeof(m2::model::PoseVertex);
             const auto bytes=std::min(maxBytes,size-pending.offset);

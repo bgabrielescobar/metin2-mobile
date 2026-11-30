@@ -44,6 +44,7 @@ public:
         PreparedModel(PreparedModel&&)=default;
         PreparedModel& operator=(PreparedModel&&)=default;
         std::size_t PoseBytes()const{return animations.PoseBytes();}
+        std::uint64_t TransferBytes()const{return PoseBytes()+textures;}
     };
     class PendingUpload {
         friend class ActorView;
@@ -51,6 +52,9 @@ public:
         PreparedModel model;
         std::unique_ptr<CharacterView> view;
         std::size_t poseBytes=0,clip=0,offset=0;
+        std::map<std::string,unsigned> textures;
+        unsigned texture=0,textureRow=0;
+        bool materialsReady=false;
     public:
         const std::string& Key()const{return key;}
     };
@@ -102,7 +106,7 @@ private:
     bool UploadModel(const std::string& key,const Clips&,PreparedModel&,std::string& error,
                      const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable);
     std::unique_ptr<CharacterView> UploadModelResources(const Clips&,PreparedModel&,std::string& error,
-        const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferPoses);
+        const std::vector<bool>& cutouts,const std::set<std::string>* keep,bool* retryable,bool deferResources);
     void PublishModel(const std::string& key,std::unique_ptr<CharacterView>,PreparedModel&,std::size_t poses);
     bool MakeRoom(std::uint64_t bytes,const std::set<std::string>& protectedModels);
     struct Impl;

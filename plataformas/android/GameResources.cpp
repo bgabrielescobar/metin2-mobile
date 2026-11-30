@@ -257,7 +257,7 @@ struct GameResources::Impl {
     std::optional<ActorDecodeJob> actorDecodeJob;
     std::uint64_t actorDecodeJobs=0,actorDecodeDiscarded=0,actorDecodeTotalUs=0;
     std::uint64_t actorDecodePreemptions=0;
-    static constexpr std::size_t ActorPoseBytesPerFrame=2u*1024u*1024u;
+    static constexpr std::size_t ActorTransferBytesPerFrame=2u*1024u*1024u;
     std::unique_ptr<ActorView::PendingUpload> pendingActorUpload;
     std::uint64_t actorUploadSlicedModels=0,actorUploadDiscarded=0;
     enum class ModelUpload : std::size_t { Actor,Player,Equipment,Ground,Count };
@@ -1405,7 +1405,7 @@ struct GameResources::Impl {
             }
             const auto started=BeginModelUpload(ModelUpload::Actor);
             std::string failure;
-            const auto progress=actorView.StepPreparedUpload(*pendingActorUpload,ActorPoseBytesPerFrame,failure);
+            const auto progress=actorView.StepPreparedUpload(*pendingActorUpload,ActorTransferBytesPerFrame,failure);
             FinishModelUpload(ModelUpload::Actor,started);
             if(progress==ActorView::UploadProgress::Pending)return;
             if(progress==ActorView::UploadProgress::Failed)FailActorLoad(key,failure,false,now);
@@ -1426,7 +1426,7 @@ struct GameResources::Impl {
                 const std::set<std::string> keep(plan.begin(),plan.end());
                 for(auto& [key,record]:decoded.records)records.insert_or_assign(key,std::move(record));
                 bool retryable=false;
-                if(decoded.ready&&decoded.model.PoseBytes()>ActorPoseBytesPerFrame){
+                if(decoded.ready&&decoded.model.TransferBytes()>ActorTransferBytesPerFrame){
                     const auto started=BeginModelUpload(ModelUpload::Actor);
                     pendingActorUpload=actorView.BeginPreparedUpload(job.key,std::move(decoded.model),keep,decoded.failure,&retryable);
                     FinishModelUpload(ModelUpload::Actor,started);

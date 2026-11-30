@@ -70,6 +70,12 @@ struct TextureUnpackState {
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER,buffer);
     }
 };
+void SetCharacterTextureSampling(){
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+}
 GLuint Shader(GLenum type,const char* source,std::string& error){
     const auto shader=glCreateShader(type);if(!shader){error="No se pudo reservar el shader del personaje.";return 0;}
     glShaderSource(shader,1,&source,nullptr);glCompileShader(shader);GLint okay=0;glGetShaderiv(shader,GL_COMPILE_STATUS,&okay);
@@ -308,7 +314,7 @@ void main(){vec4 texel=texture(diffuse,textureUV);if(alphaCutout!=0 && texel.a<0
 bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTextureReader& read,
                                 std::string& error,const std::vector<bool>& alphaCutouts,
                                 m2::model::AnimationSet animations,const ClipModels& clips,
-                                std::shared_ptr<const Program>* sharedProgram,bool deferPoses){
+                                std::shared_ptr<const Program>* sharedProgram,bool deferResources){
     auto& a=*impl_;a.Destroy();error.clear();
     if(!alphaCutouts.empty()&&alphaCutouts.size()!=data.materials.size()){error="Opacidad de material incompatible.";return false;}
     if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto gráfico para el personaje.";return false;}
@@ -316,7 +322,6 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
     a.textures.reserve(data.materials.size());
     a.materials.reserve(data.materials.size());
     VertexBindings vertices;
-    TextureUnitZeroBinding textures;
     if(sharedProgram&&*sharedProgram&&(*sharedProgram)->MatchesContext()){
         a.program=*sharedProgram;
     }else{
@@ -335,16 +340,21 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
         a.Destroy();
         return false;
     }
-    if(!deferPoses){
-        if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
-        for(const auto& [name,clip]:clips){
-            if(name!="idle"&&!a.UploadPoseBuffer(name,clip,error)){a.Destroy();return false;}
-        }
+    a.animations=std::move(animations);
+    a.stats.vertices=data.vertexCount;
+    a.stats.indices=static_cast<std::uint32_t>(data.indices.size());
+    a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
+    a.UpdateStats();
+    if(deferResources)return true;
+    if(!a.UploadPoseBuffer("idle",data,error)){a.Destroy();return false;}
+    for(const auto& [name,clip]:clips){
+        if(name!="idle"&&!a.UploadPoseBuffer(name,clip,error)){a.Destroy();return false;}
     }
     std::map<std::string,GLuint> cache;
     constexpr std::size_t TextureBudget=64u*1024u*1024u;
     std::size_t textureBytes=0;
     GLint textureLimit=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&textureLimit);
+    TextureUnitZeroBinding textures;
     TextureUnpackState unpack;
     for(const auto& material:data.materials){
         if(material.firstIndex>data.indices.size() || material.indexCount>data.indices.size()-material.firstIndex){error="Material del personaje fuera de límites.";a.Destroy();return false;}
@@ -372,8 +382,7 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
             }
             a.textures.push_back(texture);
             glBindTexture(GL_TEXTURE_2D,texture);glBindSampler(0,0);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+            SetCharacterTextureSampling();
             glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
             if(glGetError()!=GL_NO_ERROR){
                 error="Falló la subida de una textura del personaje a la GPU.";
@@ -387,10 +396,54 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
         a.materials.push_back({material.firstIndex,material.indexCount,texture,cutout});
     }
     if(glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del personaje.";a.Destroy();return false;}
-    a.animations=std::move(animations);a.stats.vertices=data.vertexCount;a.stats.indices=static_cast<std::uint32_t>(data.indices.size());
     a.stats.materials=static_cast<std::uint32_t>(data.materials.size());a.stats.textureBytes=textureBytes;
-    a.stats.geometryBytes=data.texCoords.size()*sizeof(m2::model::TexCoord)+data.indices.size()*sizeof(std::uint32_t);
-    a.UpdateStats();return true;
+    return true;
+}
+bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,unsigned firstRow,unsigned rows,
+                                      unsigned& texture,std::string& error){
+    auto& a=*impl_;
+    const auto rowBytes=std::uint64_t(image.width)*4;
+    const bool continuing=firstRow!=0;
+    if(!a.program||!a.program->MatchesContext()||!rowBytes||!rows||continuing!=(texture!=0)||firstRow>=image.height||
+       rows>image.height-firstRow||rowBytes*image.height!=image.rgba.size()){
+        error="Bloque de textura del actor inválido.";
+        return false;
+    }
+    TextureUnitZeroBinding textures;
+    TextureUnpackState unpack;
+    if(!continuing){
+        GLint limit=0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
+        if(limit<=0||image.width>static_cast<unsigned>(limit)||image.height>static_cast<unsigned>(limit)){
+            error="La textura del actor excede el tamaño gráfico permitido.";
+            return false;
+        }
+        glGenTextures(1,&texture);
+        if(!texture){error="No se pudo reservar la textura del actor.";return false;}
+        a.textures.push_back(texture);
+        glBindTexture(GL_TEXTURE_2D,texture);
+        SetCharacterTextureSampling();
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,image.width,image.height);
+        if(glGetError()!=GL_NO_ERROR){error="No se pudo reservar la textura del actor.";return false;}
+    }else{
+        glBindTexture(GL_TEXTURE_2D,texture);
+    }
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,firstRow,image.width,rows,GL_RGBA,GL_UNSIGNED_BYTE,
+                    image.rgba.data()+std::size_t(rowBytes)*firstRow);
+    if(glGetError()!=GL_NO_ERROR){error="No se pudo subir el bloque de textura del actor.";return false;}
+    if(firstRow+rows==image.height)a.stats.textureBytes+=image.rgba.size();
+    return true;
+}
+bool CharacterView::FinishPreparedMaterials(const std::vector<m2::model::MaterialRange>& materials,
+                                            const std::map<std::string,unsigned>& textures,std::string& error){
+    auto& a=*impl_;
+    for(const auto& material:materials){
+        const auto texture=textures.find(material.texture);
+        if(texture==textures.end()||!texture->second){error="Falta una textura del material del actor.";return false;}
+        a.materials.push_back({material.firstIndex,material.indexCount,texture->second,true});
+    }
+    a.stats.materials=static_cast<std::uint32_t>(a.materials.size());
+    return true;
 }
 bool CharacterView::UploadPoseChunk(const std::string& name,const m2::model::ModelData& data,std::size_t offset,
                                     std::size_t bytes,std::string& error){
