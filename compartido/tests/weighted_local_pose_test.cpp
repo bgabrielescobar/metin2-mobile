@@ -113,6 +113,35 @@ void CheckRateChanges(){
     Check(playback.Sample(std::numeric_limits<double>::max(),samples)&&samples.size()==1,
           "Finite elapsed times remain valid when scaling would overflow");
 }
+
+void CheckBoneMasks(){
+    const auto locomotion=Fixture(4,8,true);
+    auto gesture=Fixture(30,40,true);
+    gesture.transforms[1]=Translation(0,14);
+    const auto torsoOnly=std::make_shared<const std::vector<float>>(std::initializer_list<float>{0,1});
+    const auto partialTorso=std::make_shared<const std::vector<float>>(std::initializer_list<float>{0,.5f});
+    SkeletalPose pose;
+    std::string error;
+    Check(SampleLocalControls(locomotion,{{&locomotion,{0,1,.5f},1},{&gesture,{},1,torsoOnly}},pose,error),
+          "Mix a masked gesture over a walking pose");
+    Near(pose.world[0][12],6,"The gesture cannot change root locomotion");
+    Near(pose.world[1][12],6,"The masked child still inherits parent locomotion");
+    Near(pose.world[1][13],12,"Both tracks influence the unmasked child");
+    Check(SampleLocalControls(locomotion,{{&locomotion,{0,1,.5f},1},{&gesture,{},1,partialTorso}},pose,error),
+          "Fractional mask evaluates");
+    Near(pose.world[1][13],17.f/1.5f,"Partial mask scales the contribution before normalization");
+    const auto invalid=std::make_shared<const std::vector<float>>(1,1.f);
+    Check(!SampleLocalControls(locomotion,{{&gesture,{},1,invalid}},pose,error)&&pose.world.empty(),
+          "Mask size must match the skeleton");
+
+    LocalPosePlayback playback;
+    Check(playback.Play(gesture,0,0,1,{0,1}),"Register a masked control");
+    Check(!playback.Play(locomotion,.25,1,1,{1,-1}),"Invalid mask leaves playback intact");
+    Check(playback.Play(locomotion,.5,1,1),"Fade from a masked control to a full clip");
+    Check(playback.Evaluate(locomotion,1,pose,error),"Evaluate masked outgoing control");
+    Near(pose.world[0][12],6,"The outgoing mask persists through its fade");
+    Near(pose.world[1][13],12,"The outgoing control can still affect the torso");
+}
 }
 int main(){
     try{
@@ -147,6 +176,7 @@ int main(){
         Check(!SampleLocalControls(a,std::vector<WeightedLocalControl>(65),pose,error),"Control count is bounded");
         CheckInterruptedPlayback();
         CheckRateChanges();
+        CheckBoneMasks();
         std::cout<<"PASS weighted local poses, sparse tracks, hierarchy, quaternion signs and input validation\n";
         return 0;
     }catch(const std::exception& error){

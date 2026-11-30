@@ -1,4 +1,5 @@
 #include <m2/model/WeightedLocalPose.h>
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -38,6 +39,12 @@ bool ValidBinding(const LocalPoseAnimation& clip){
 }
 }
 
+bool ValidBoneWeights(const std::vector<float>& weights,std::size_t boneCount){
+    return boneCount<=512&&weights.size()==boneCount&&std::all_of(weights.begin(),weights.end(),[](float weight){
+        return std::isfinite(weight)&&weight>=0&&weight<=1;
+    });
+}
+
 bool SampleLocalControls(const LocalPoseAnimation& reference,
                          const std::vector<WeightedLocalControl>& controls,
                          SkeletalPose& output,std::string& error){
@@ -49,6 +56,7 @@ bool SampleLocalControls(const LocalPoseAnimation& reference,
     std::vector<const WeightedLocalControl*> active;
     for(const auto& control:controls){
         if(!std::isfinite(control.weight)||control.weight<0||control.weight>1)return fail();
+        if(control.boneWeights&&!ValidBoneWeights(*control.boneWeights,reference.skeleton.size()))return fail();
         if(control.weight<=.001f)continue;
         if(!control.clip)return fail();
         const auto& clip=*control.clip;
@@ -77,7 +85,8 @@ bool SampleLocalControls(const LocalPoseAnimation& reference,
         float total=0;
         for(const auto* control:active){
             const auto& clip=*control->clip;
-            if(!clip.skeleton[i].tracked)continue;
+            const float weight=control->boneWeights?control->weight*(*control->boneWeights)[i]:control->weight;
+            if(weight<=.001f||!clip.skeleton[i].tracked)continue;
             const auto& sample=control->sample;
             const auto& first=clip.transforms[sample.first*boneCount+i];
             const auto& second=clip.transforms[sample.second*boneCount+i];
@@ -87,14 +96,14 @@ bool SampleLocalControls(const LocalPoseAnimation& reference,
             if(total==0)anchor=rotation;
             float dot=0;
             for(unsigned j=0;j<4;++j)dot+=anchor[j]*rotation[j];
-            const float signedWeight=dot<0?-control->weight:control->weight;
+            const float signedWeight=dot<0?-weight:weight;
             for(unsigned j=0;j<4;++j)mixed.orientation[j]+=rotation[j]*signedWeight;
             if(pose.flags&1)
-                for(unsigned j=0;j<3;++j)mixed.position[j]+=pose.position[j]*control->weight;
+                for(unsigned j=0;j<3;++j)mixed.position[j]+=pose.position[j]*weight;
             const auto& scale=(pose.flags&4)?pose.scaleShear:identity.scaleShear;
-            for(unsigned j=0;j<9;++j)mixed.scaleShear[j]+=scale[j]*control->weight;
+            for(unsigned j=0;j<9;++j)mixed.scaleShear[j]+=scale[j]*weight;
             mixed.flags|=pose.flags;
-            total+=control->weight;
+            total+=weight;
         }
         auto transform=bone.rest;
         if(total>0){

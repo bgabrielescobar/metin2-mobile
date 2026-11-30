@@ -28,10 +28,14 @@ double LocalPosePlayback::Control::Phase(double now)const{
     return std::fmod(phaseAtAnchor+wrappedAdvance,duration);
 }
 
-bool LocalPosePlayback::Play(const LocalPoseAnimation& clip,double now,double fadeSeconds,double rate){
+bool LocalPosePlayback::Play(const LocalPoseAnimation& clip,double now,double fadeSeconds,double rate,
+                             std::vector<float> boneWeights){
     if(!std::isfinite(now)||now<lastChange_||!std::isfinite(fadeSeconds)||fadeSeconds<0||
        !std::isfinite(rate)||rate<0||rate>3||clip.frames<2||clip.frames>1000||
        !std::isfinite(clip.duration)||clip.duration<=0)return false;
+    if(!boneWeights.empty()&&!ValidBoneWeights(boneWeights,clip.skeleton.size()))return false;
+    std::shared_ptr<const std::vector<float>> mask;
+    if(!boneWeights.empty())mask=std::make_shared<const std::vector<float>>(std::move(boneWeights));
 
     std::size_t retained=0;
     if(fadeSeconds>0&&count_){
@@ -52,7 +56,8 @@ bool LocalPosePlayback::Play(const LocalPoseAnimation& clip,double now,double fa
             controls_[retained++]=outgoing;
         }
     }
-    controls_[retained]={&clip,now,0,rate,now,retained?fadeSeconds:0,0,1};
+    controls_[retained]={&clip,now,0,rate,now,retained?fadeSeconds:0,0,1,std::move(mask)};
+    for(std::size_t i=retained+1;i<count_;++i)controls_[i]={};
     count_=retained+1;
     lastChange_=now;
     return true;
@@ -89,7 +94,7 @@ bool LocalPosePlayback::Sample(double now,std::vector<WeightedLocalControl>& out
             timing.duration=clip.duration;
             if(!SampleFrames(timing,seconds,frame))return false;
         }
-        samples.push_back({&clip,frame,weight});
+        samples.push_back({&clip,frame,weight,control.boneWeights});
     }
     output=std::move(samples);
     return true;
@@ -107,6 +112,7 @@ bool LocalPosePlayback::Evaluate(const LocalPoseAnimation& reference,double now,
 }
 
 void LocalPosePlayback::Reset(){
+    for(std::size_t i=0;i<count_;++i)controls_[i]={};
     count_=0;
     lastChange_=0;
 }
