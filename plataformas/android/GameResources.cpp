@@ -470,7 +470,9 @@ struct GameResources::Impl {
     std::map<std::string,m2::model::ModelData> motionModels;
     std::string modelError,modelSha;
     std::uint16_t modelRace=0;
-    std::chrono::steady_clock::time_point modelStarted{},lastModelReport{};
+    std::chrono::steady_clock::time_point modelStarted{};
+    mutable std::chrono::steady_clock::time_point lastWorldReport{};
+    mutable bool worldPacketReportPending=false;
     std::chrono::steady_clock::time_point lastMovement{},lastMovePacket{};
     m2::world::TerrainPoint localPosition{},lastTarget{};
     std::vector<m2::world::TerrainPoint> route;
@@ -488,7 +490,7 @@ struct GameResources::Impl {
     bool terrainAttempted=false;
     unsigned handledWorldTransfer=0;
     std::string terrainError;
-    std::uint32_t reportedWorldPackets=0;
+    std::uint32_t observedWorldPackets=0;
     std::string gameMessage;
     std::string username,password,authMessage;
     std::string savedLogin,pendingSavedPassword,savedLoginStatus;
@@ -602,6 +604,8 @@ struct GameResources::Impl {
     }
     void WorldReport()const {
         if(directory.empty())return;
+        lastWorldReport=std::chrono::steady_clock::now();
+        worldPacketReportPending=false;
         const auto& terrain=terrainScene.Center();const auto& gpu=terrainView.Stats();
         const auto& world=game.World();
         const auto& interaction=game.NpcInteraction();
@@ -780,6 +784,12 @@ struct GameResources::Impl {
         json<<']';HudDiagnostics(json);CharacterDiagnostics(json,false);ActorCombatDiagnostics(json);InventoryDiagnostics(json);WeaponDiagnostics(json);ArmorDiagnostics(json);BattleDiagnostics(json);WorldActionDiagnostics(json);GroundItemDiagnostics(json);MobileControlsReport(json,false);SkillDiagnostics(json,false);OffensiveDiagnostics(json);SpinEffectDiagnostics(json);PulseEffectDiagnostics(json);StrikeEffectDiagnostics(json);StompEffectDiagnostics(json);SwordShotEffectDiagnostics(json);json<<",\"remote_warrior_sound_requests\":"<<remoteWarriorSoundRequests<<",\"remote_class_sound_requests\":"<<remoteClassSoundRequests;json<<",\"error\":"<<Quote(terrainError)<<",\"page\":"<<page<<",\"gameplay_ready\":false}\n";
         diagnosticWriter.Queue(Diagnostic::World,directory,json.str());
     }
+    void FlushPeriodicWorldReport()const{
+        const bool worldDrawn=ready&&page==4&&entryPhase!=EntryPhase::Loading&&characterView.Ready();
+        if(!worldPacketReportPending&&!worldDrawn)return;
+        if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
+            WorldReport();
+    }
     void ResetWorld(bool keepQuestTravel=false,bool keepPinnedQuest=false) {
         CloseChat();ReadLatestChat();chatDraft.clear();chatStatus.clear();
         remoteSkillSounds.clear();localBuffSound={};remoteWarriorSoundRequests=remoteClassSoundRequests=0;
@@ -835,7 +845,7 @@ struct GameResources::Impl {
         fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
         skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
         terrainView.Destroy();terrainScene.Clear();terrainAttempted=false;terrainError.clear();
-        selectStartPressed=worldBackPressed=false;reportedWorldPackets=0;
+        selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
         walkSpeed=runSpeed=0;modelSeconds=0;moving=settingsButtonPressed=groundPressed=false;runMode=true;CloseSettings();
@@ -940,7 +950,7 @@ struct GameResources::Impl {
         if(!PrepareCharacter())return false;
         LoadWeaponTracks();
         if(!LoadBattleClips())return false;
-        modelStarted=lastModelReport=lastMovement=std::chrono::steady_clock::now();return true;
+        modelStarted=lastMovement=std::chrono::steady_clock::now();return true;
     }
     static ActorView::TextureReader ActorTextures(AAssetManager* manager,const PackReader& npcPack,
                                                    const PackReader& monsterPack,std::map<std::string,std::string>& records,
@@ -2137,7 +2147,10 @@ struct GameResources::Impl {
         PruneDispelAuras();
         UpdateGameAudio();
         UpdateNpcApproach();SyncNpcUi();SyncInventoryUi();UpdateWorldActions();
-        if(reportedWorldPackets!=game.World().packetsReceived){reportedWorldPackets=game.World().packetsReceived;WorldReport();}
+        if(observedWorldPackets!=game.World().packetsReceived){
+            observedWorldPackets=game.World().packetsReceived;
+            worldPacketReportPending=true;
+        }
         if(changed)Report();
     }
 
@@ -2575,11 +2588,6 @@ struct GameResources::Impl {
         DrawQuestWaypointMarker(dev,frameCameraEye);
         DrawLootApproachMarker(dev,frameCameraEye);
         DrawCombatTargetMarker(dev,frameCameraEye);
-        const auto reportTime=std::chrono::steady_clock::now();
-        if(characterView.Ready()&&reportTime-lastModelReport>std::chrono::milliseconds(250)){
-            lastModelReport=reportTime;
-            WorldReport();
-        }
         if(!camera.Active()){FindWalkTest();FindSeamTest();}
         FindTargetTest();
         float px=0,py=0;
@@ -3133,6 +3141,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     dev.SetRenderState(D3DRS_ALPHABLENDENABLE,1);dev.SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);dev.SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);
     if(!a.ready) {
         if(a.font.id){a.Text(dev,"No se pudieron cargar los recursos",512,368);a.Text(dev,"Revisa el registro de desarrollo",512,408,.8f);}
+        a.FlushPeriodicWorldReport();
         return;
     }
     a.UpdateStartPresentation();
@@ -3153,6 +3162,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
         if(a.WorldMenuOpen())a.DrawWorldMenu(dev);
     }
     a.DrawEntryTransition(dev);
+    a.FlushPeriodicWorldReport();
     dev.SetTexture(0,0);
 }
 void GameResources::Motion(m2::input::TouchAction action,int changedId,const std::vector<m2::input::TouchPoint>& touches) {
