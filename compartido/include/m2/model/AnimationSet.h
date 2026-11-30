@@ -18,8 +18,8 @@ class AnimationSet {
 public:
     static constexpr std::size_t MaxClips=32;
     explicit AnimationSet(std::size_t poseBudget=DefaultModelByteLimit);
-    bool Reset(const ModelData& idle,std::string& error);
-    bool Add(const std::string& name,const ModelData&,std::string& error);
+    bool Reset(const ModelData& idle,std::string& error,const std::atomic_bool* cancelled=nullptr);
+    bool Add(const std::string& name,const ModelData&,std::string& error,const std::atomic_bool* cancelled=nullptr);
     bool MatchesTopology(std::size_t vertices,const std::vector<std::uint32_t>& indices)const;
     // seconds is the same monotonic clock passed to Sample. Selecting the
     // current clip is idempotent unless restart is explicitly requested.

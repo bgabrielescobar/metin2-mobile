@@ -84,7 +84,7 @@
             m2::model::ModelData data;
             const auto path="models/race"+std::to_string(race)+"/"+clip+".m2model";
             if(!ReadAssetBytes(manager,path,bytes,result.error,ActorDecodeLimit,&cancelled)||
-               !m2::model::DecodeModel(bytes.data(),bytes.size(),data,result.error))return result;
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),data,result.error,ActorDecodeLimit,&cancelled))return result;
             const auto clipBytes=data.poses.size()*sizeof(m2::model::PoseVertex);
             if(clipBytes>budget-poseBytes){
                 result.error="Las poses del jugador exceden el presupuesto";

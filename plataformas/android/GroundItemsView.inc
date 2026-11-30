@@ -83,7 +83,7 @@
         {
             std::vector<std::uint8_t> bytes;
             if(!ReadAssetBytes(manager,asset.package+"/"+asset.file,bytes,result.error,MeshLimit,&cancelled)||
-               !m2::model::DecodeModel(bytes.data(),bytes.size(),clips.front().second,result.error,MeshLimit))return result;
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),clips.front().second,result.error,MeshLimit,&cancelled))return result;
         }
         const auto textures=[manager,&asset,&cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
             if(name.rfind("textures/",0)!=0||name.find("..")!=name.npos||name.find('\\')!=name.npos||name.find(':')!=name.npos){

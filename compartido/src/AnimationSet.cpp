@@ -9,7 +9,13 @@ bool ClipName(const std::string& name){
     return !name.empty() && name.size()<=32 && name.front()>='a' && name.front()<='z' &&
         std::all_of(name.begin(),name.end(),[](char c){return (c>='a' && c<='z') || (c>='0' && c<='9') || c=='_';});
 }
-bool Validate(const ModelData& data,std::string& error){
+bool Cancelled(const std::atomic_bool* cancelled,std::string& error){
+    if(!cancelled||!cancelled->load(std::memory_order_relaxed))return false;
+    error="Validación de la animación cancelada.";
+    return true;
+}
+bool Validate(const ModelData& data,std::string& error,const std::atomic_bool* cancelled){
+    if(Cancelled(cancelled,error))return false;
     if(data.vertexCount<3 || data.vertexCount>100000 || data.frameCount<2 || data.frameCount>1000 ||
        data.texCoords.size()!=data.vertexCount || data.indices.size()<3 || data.indices.size()>600000 || data.indices.size()%3 ||
        data.materials.empty() || data.materials.size()>128 || std::uint64_t(data.vertexCount)*data.frameCount!=data.poses.size() ||
@@ -35,6 +41,7 @@ bool Validate(const ModelData& data,std::string& error){
     if(covered!=data.indices.size()){error="Materiales de animación incompletos.";return false;}
     std::size_t i=0;
     for(const auto& pose:data.poses){
+        if((i&1023u)==0&&Cancelled(cancelled,error))return false;
         const double normal=double(pose.nx)*pose.nx+double(pose.ny)*pose.ny+double(pose.nz)*pose.nz;
         if(!std::isfinite(pose.x) || !std::isfinite(pose.y) || !std::isfinite(pose.z) || !std::isfinite(normal) ||
            std::abs(pose.x)>10000000 || std::abs(pose.y)>10000000 || std::abs(pose.z)>10000000 || normal>100 ||
@@ -67,25 +74,26 @@ bool SampleClip(const AnimationClip& clip,double elapsed,bool loop,FrameSample& 
 }
 }
 AnimationSet::AnimationSet(std::size_t poseBudget):budget_(std::min(poseBudget,DefaultModelByteLimit)){}
-bool AnimationSet::Reset(const ModelData& idle,std::string& error){
-    error.clear();if(!Validate(idle,error))return false;
+bool AnimationSet::Reset(const ModelData& idle,std::string& error,const std::atomic_bool* cancelled){
+    error.clear();if(!Validate(idle,error,cancelled))return false;
     const auto clip=Timing(idle);
     if(clip.poseBytes>budget_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
     AnimationSet next(budget_);
     next.geometry_=std::make_shared<const Geometry>(
         Geometry{idle.vertexCount,idle.texCoords,idle.indices,idle.materials});
     next.clips_.emplace("idle",clip);next.poseBytes_=clip.poseBytes;next.current_="idle";
+    if(Cancelled(cancelled,error))return false;
     *this=std::move(next);return true;
 }
 bool AnimationSet::MatchesTopology(std::size_t vertices,const std::vector<std::uint32_t>& indices)const{
     return geometry_&&vertices==geometry_->vertexCount&&indices==geometry_->indices;
 }
-bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string& error){
+bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string& error,const std::atomic_bool* cancelled){
     error.clear();
     if(!geometry_ || clips_.empty() || clips_.size()>=MaxClips || !ClipName(name) || clips_.find(name)!=clips_.end()){
         error="Nombre o cantidad de animaciones incompatible.";return false;
     }
-    if(!Validate(data,error))return false;
+    if(!Validate(data,error,cancelled))return false;
     const auto& geometry=*geometry_;
     bool same=MatchesTopology(data.vertexCount,data.indices) &&
         data.texCoords.size()==geometry.texCoords.size() && data.materials.size()==geometry.materials.size();
@@ -98,6 +106,7 @@ bool AnimationSet::Add(const std::string& name,const ModelData& data,std::string
     if(!same){error="La animación no comparte geometría, UV, índices y materiales con el personaje.";return false;}
     const auto clip=Timing(data);
     if(clip.poseBytes>budget_-poseBytes_){error="Las poses exceden el presupuesto gráfico del personaje.";return false;}
+    if(Cancelled(cancelled,error))return false;
     clips_.emplace(name,clip);poseBytes_+=clip.poseBytes;return true;
 }
 bool AnimationSet::Select(const std::string& name,double seconds,double blendSeconds,bool loop,bool restart,double blendClock,double playbackRate){

@@ -31,9 +31,14 @@ bool TextureName(const std::string& value){
     const auto part=value.substr(begin);return !part.empty() && part!="." && part!="..";
 }
 }
-bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::string& error,std::size_t maxBytes){
+bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::string& error,std::size_t maxBytes,
+                 const std::atomic_bool* cancelled){
     output={};error.clear();
     try {
+        const auto checkCancellation=[cancelled]{
+            Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Lectura del modelo cancelada.");
+        };
+        checkCancellation();
         Need(bytes && size>=48 && size<=maxBytes && maxBytes<=DefaultModelByteLimit,"Tamaño de modelo no permitido.");
         Reader read{static_cast<const std::uint8_t*>(bytes),size};
         Need(read.String(8)==std::string("M2MODEL\0",8),"Firma de modelo incompatible.");
@@ -52,10 +57,15 @@ bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::strin
         Need(minimum<=size,"Cuadros de modelo truncados o fuera de límites.");
         data.texCoords.reserve(data.vertexCount);
         for(std::uint32_t i=0;i<data.vertexCount;++i){
+            if((i&1023u)==0)checkCancellation();
             TexCoord uv{read.Float(),read.Float()};Need(std::abs(uv.u)<=10000 && std::abs(uv.v)<=10000,"Coordenada de textura fuera de límites.");data.texCoords.push_back(uv);
         }
         data.indices.reserve(indexCount);std::vector<bool> referenced(data.vertexCount,false);
-        for(std::uint32_t i=0;i<indexCount;++i){const auto index=read.U32();Need(index<data.vertexCount,"Índice de modelo fuera de límites.");data.indices.push_back(index);referenced[index]=true;}
+        for(std::uint32_t i=0;i<indexCount;++i){
+            if((i&1023u)==0)checkCancellation();
+            const auto index=read.U32();Need(index<data.vertexCount,"Índice de modelo fuera de límites.");
+            data.indices.push_back(index);referenced[index]=true;
+        }
         data.materials.reserve(materialCount);std::uint64_t covered=0;
         for(std::uint32_t i=0;i<materialCount;++i){
             MaterialRange material;material.firstIndex=read.U32();material.indexCount=read.U32();const auto count=read.U32();
@@ -70,6 +80,7 @@ bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::strin
         data.minX=data.minY=data.minZ=std::numeric_limits<float>::max();
         data.maxX=data.maxY=data.maxZ=std::numeric_limits<float>::lowest();
         for(std::uint64_t i=0;i<poseCount;++i){
+            if((i&1023u)==0)checkCancellation();
             PoseVertex vertex{read.Float(),read.Float(),read.Float(),read.Float(),read.Float(),read.Float()};
             Need(std::abs(vertex.x)<=10000000 && std::abs(vertex.y)<=10000000 && std::abs(vertex.z)<=10000000,
                  "Posición de modelo fuera de límites.");
@@ -84,6 +95,7 @@ bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,std::strin
             data.poses.push_back(vertex);
         }
         Need(read.position==size,"Datos adicionales después del modelo.");
+        checkCancellation();
         output=std::move(data);return true;
     } catch(const std::exception& failure){output={};error=failure.what();return false;}
 }

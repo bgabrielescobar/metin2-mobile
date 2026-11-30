@@ -876,7 +876,7 @@ struct GameResources::Impl {
             }
             if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             m2::model::ModelData data;
-            if(!m2::model::DecodeModel(bytes.data(),bytes.size(),data,failure))return false;
+            if(!m2::model::DecodeModel(bytes.data(),bytes.size(),data,failure,m2::model::DefaultModelByteLimit,cancelled))return false;
             if(asset.declaredBounds&&
                (asset.durations[clip.index]!=data.duration||
                 data.minX<asset.minimum[0]||data.minY<asset.minimum[1]||data.minZ<asset.minimum[2]||

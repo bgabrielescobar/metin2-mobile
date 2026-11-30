@@ -72,8 +72,15 @@ bool DecodeLocalPose(const void* data,std::size_t size,LocalPoseAnimation& out,s
     for(auto& t:pose.transforms)readTransform(t);
     if(!Valid(pose))return fail();out=std::move(pose);return true;
 }
-bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,AttachmentPose& hands,std::string& error){
+bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,AttachmentPose& hands,std::string& error,
+                      const std::atomic_bool* cancelled){
     out={};hands={};error.clear();const auto fail=[&](){error="No se puede reconstruir el esqueleto original";return false;};
+    const auto stopping=[cancelled,&error]{
+        if(!cancelled||!cancelled->load(std::memory_order_relaxed))return false;
+        error="Reconstrucción del esqueleto cancelada.";
+        return true;
+    };
+    if(stopping())return false;
     if(!Valid(pose))return fail();const auto count=unsigned(pose.skeleton.size());std::array<unsigned,2> indices{count,count};
     for(unsigned i=0;i<count;++i)for(unsigned hand=0;hand<2;++hand)if(pose.skeleton[i].name==(hand?"equip_left":"equip_right")){
         if(indices[hand]!=count)return fail();indices[hand]=i;
@@ -84,6 +91,7 @@ bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,Attachme
     AttachmentPose tracks{pose.frames,2,pose.fps,pose.duration,{}};
     bones.matrices.reserve(pose.frames*count);tracks.matrices.reserve(pose.frames*2);std::vector<Matrix4> world(count);
     for(unsigned frame=0;frame<pose.frames;++frame){
+        if(stopping())return false;
         for(unsigned i=0;i<count;++i){
             const auto& bone=pose.skeleton[i];const auto local=LocalTransformMatrix(pose.transforms[frame*count+i]);
             world[i]=bone.parent<0?local:ComposeAttachment(world[bone.parent],local);
@@ -94,6 +102,7 @@ bool RebuildLocalPose(const LocalPoseAnimation& pose,BoneAnimation& out,Attachme
         }
         for(auto index:indices)tracks.matrices.push_back(world[index]);
     }
+    if(stopping())return false;
     out=std::move(bones);hands=std::move(tracks);return true;
 }
 LocalTransform BlendLocalTransform(const LocalTransform& a,const LocalTransform& b,float alpha){

@@ -21,7 +21,8 @@ struct LocalPoseAnimation {
 // Hierarchy is parent-before-child. Decoding/reconstruction clear outputs on failure.
 bool DecodeLocalPose(const void*,std::size_t,LocalPoseAnimation&,std::string&);
 Matrix4 LocalTransformMatrix(const LocalTransform&);
-bool RebuildLocalPose(const LocalPoseAnimation&,BoneAnimation&,AttachmentPose&,std::string&);
+bool RebuildLocalPose(const LocalPoseAnimation&,BoneAnimation&,AttachmentPose&,std::string&,
+                      const std::atomic_bool* cancelled=nullptr);
 struct LocalFramePose {std::vector<Matrix4> composite;std::array<Matrix4,2> hands;};
 // Normalized quaternion interpolation, with equivalent signs in one hemisphere.
 LocalTransform BlendLocalTransform(const LocalTransform&,const LocalTransform&,float alpha);

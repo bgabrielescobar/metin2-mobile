@@ -155,9 +155,9 @@
             m2::model::ModelData data;
             const auto path="armors/race"+std::to_string(race)+"/"+clip+".m2bones";
             if(!ReadAssetBytes(manager,path,bytes,error,32*1024*1024,&cancelled)||
-               !m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error))return false;
+               !m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error,&cancelled))return false;
             if(!fits(bones)){error="Las poses de la armadura exceden el presupuesto";return false;}
-            if(cancelled.load(std::memory_order_relaxed)||!BakeArmorClip(appearance,skin,bones,data,error))return false;
+            if(!BakeArmorClip(appearance,skin,bones,data,error,&cancelled))return false;
             const auto& reference=asset.locomotion[i];
             if(data.frameCount!=reference.frames||std::abs(data.duration-reference.duration)>.00001f||
                std::abs(data.fps-reference.fps)>.00001f){error="La armadura y el modelo usan tiempos distintos";return false;}
@@ -177,7 +177,7 @@
                 }
                 m2::model::ModelData data;
                 std::string optionalError;
-                if(!BakeArmorClip(appearance,skin,clip.bones,data,optionalError))continue;
+                if(!BakeArmorClip(appearance,skin,clip.bones,data,optionalError,&cancelled))continue;
                 includeBounds(data);
                 poseBytes+=data.poses.size()*sizeof(m2::model::PoseVertex);
                 clips.emplace_back(name,std::move(data));

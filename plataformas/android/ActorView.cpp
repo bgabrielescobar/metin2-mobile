@@ -91,11 +91,11 @@ bool ActorView::PrepareModelData(const Clips& clips,const TextureReader& reader,
     const auto& idle=idleClip->second;
     prepared.idleIndex=static_cast<std::size_t>(idleClip-clips.begin());
     Need(cutouts.empty()||cutouts.size()==idle.materials.size(),"Opacidad de material incompatible.");
-    if(!prepared.animations.Reset(idle,error))return false;
+    if(!prepared.animations.Reset(idle,error,cancelled))return false;
     for(const auto& [name,data]:clips){
         if(stopping())return false;
         Need(prepared.counters.emplace(name,ActorClipDrawStats{}).second,"Animación de actor duplicada.");
-        if(name!="idle"&&!prepared.animations.Add(name,data,error))return false;
+        if(name!="idle"&&!prepared.animations.Add(name,data,error,cancelled))return false;
     }
     prepared.geometry=idle.texCoords.size()*sizeof(m2::model::TexCoord)+idle.indices.size()*sizeof(std::uint32_t);
     const auto meshBytes=prepared.geometry+prepared.animations.PoseBytes();

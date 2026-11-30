@@ -25,10 +25,11 @@ struct BoneAnimation {
 // M2BONES v1: 32-byte LE header, frames*bones*64 bytes. No SDK/platform code.
 // Every failure empties output. Serialized data and reconstruction are bounded.
 bool DecodeSkinMesh(const void*,std::size_t,SkinMesh&,std::string&);
-bool DecodeBoneAnimation(const void*,std::size_t,BoneAnimation&,std::string&);
+bool DecodeBoneAnimation(const void*,std::size_t,BoneAnimation&,std::string&,const std::atomic_bool* cancelled=nullptr);
 // Rebuild the existing GPU-ready sampled format once at equipment load time.
 // Keeps original frame count, durations and interpolation. No per-draw skinning.
-bool BakeSkinAnimation(const SkinMesh&,const BoneAnimation&,ModelData&,std::string&);
+bool BakeSkinAnimation(const SkinMesh&,const BoneAnimation&,ModelData&,std::string&,
+                       const std::atomic_bool* cancelled=nullptr);
 // One CPU-skinned frame for the local skeleton renderer. Failure clears output.
 bool DeformSkinPose(const SkinMesh&,const std::vector<std::array<float,16>>&,
                     std::vector<PoseVertex>&,std::string&);

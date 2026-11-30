@@ -72,7 +72,7 @@
                                std::string& error,const std::atomic_bool* cancelled){
         std::vector<std::uint8_t> bytes;
         return ReadAssetBytes(manager,"weapons/"+file,bytes,error,16*1024*1024,cancelled)&&
-            m2::model::DecodeModel(bytes.data(),bytes.size(),model,error,16*1024*1024);
+            m2::model::DecodeModel(bytes.data(),bytes.size(),model,error,16*1024*1024,cancelled);
     }
     static CharacterView::TextureReader WeaponTextures(AAssetManager* manager,const std::atomic_bool* cancelled){
         return [manager,cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){

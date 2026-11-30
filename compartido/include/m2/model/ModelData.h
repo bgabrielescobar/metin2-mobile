@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -32,7 +33,7 @@ struct FrameSample { std::uint32_t first=0,second=0;float alpha=0; };
 // then frame-major position/normal records sampled offline from original GR2.
 // Failure leaves output empty. No Granny or platform API is required here.
 bool DecodeModel(const void* bytes,std::size_t size,ModelData& output,
-                 std::string& error,std::size_t maxBytes=DefaultModelByteLimit);
+                 std::string& error,std::size_t maxBytes=DefaultModelByteLimit,const std::atomic_bool* cancelled=nullptr);
 // Select adjacent baked frames using exact source duration, looping at its end.
 // This interpolates real sampled animation; it does not synthesize motion.
 bool SampleFrames(const ModelData&,double seconds,FrameSample& output);

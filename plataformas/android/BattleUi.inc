@@ -57,8 +57,8 @@
             if(!ReadAssetBytes(manager,base+".m2local",bytes,error,8*1024*1024,cancelled)||
                !m2::model::DecodeLocalPose(bytes.data(),bytes.size(),local,error))return false;
             if(local.oneShot!=(clip=="attack_bow")){error="Modo de reproducción original de arco incompatible";return false;}
-            if(!m2::model::RebuildLocalPose(local,bones,hands,error))return false;
-        }else if(!ReadAssetBytes(manager,base+".m2bones",bytes,error,8*1024*1024,cancelled)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error)||
+            if(!m2::model::RebuildLocalPose(local,bones,hands,error,cancelled))return false;
+        }else if(!ReadAssetBytes(manager,base+".m2bones",bytes,error,8*1024*1024,cancelled)||!m2::model::DecodeBoneAnimation(bytes.data(),bytes.size(),bones,error,cancelled)||
                  !ReadAssetBytes(manager,base+".m2attach",bytes,error,128032,cancelled)||!m2::model::DecodeAttachment(bytes.data(),bytes.size(),hands,error))return false;
         if(bones.frames!=hands.frames||std::abs(bones.duration-hands.duration)>.00001f||
            std::abs(bones.fps-hands.fps)>.00001f||(duration&&std::abs(bones.duration-duration)>.00001)){

@@ -42,8 +42,9 @@
         return ReadArmorMesh(activity?activity->assetManager:nullptr,appearance,mesh,error,nullptr,digest);
     }
     static bool BakeArmorClip(const ArmorAppearance& appearance,const m2::model::SkinMesh& mesh,
-                      const m2::model::BoneAnimation& bones,m2::model::ModelData& data,std::string& error){
-        if(!m2::model::BakeSkinAnimation(mesh,bones,data,error))return false;
+                      const m2::model::BoneAnimation& bones,m2::model::ModelData& data,std::string& error,
+                      const std::atomic_bool* cancelled=nullptr){
+        if(!m2::model::BakeSkinAnimation(mesh,bones,data,error,cancelled))return false;
         for(auto& material:data.materials){
             const auto skin=appearance.skins.find(material.texture);
             if(skin==appearance.skins.end()){error="Falta un material original de armadura";return false;}
