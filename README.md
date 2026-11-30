@@ -1,3 +1,7 @@
+# Hito 195 · Subida de materiales del terreno por capas
+
+La versión **1.0.155** sube los materiales del terreno en lotes de hasta ocho capas al entrar al mapa. Publica la textura tras completar las capas y generar los mipmaps. [Alcance y estado del hito](HITO-195.md).
+
 # Hito 194 · Precarga guiada por rutas en Android
 
 La versión **1.0.154** sigue los puntos de la ruta para anticipar el primer cruce de celda. La precarga participa en la cola de preparación de modelos del mundo. [Alcance y estado del hito](HITO-194.md).

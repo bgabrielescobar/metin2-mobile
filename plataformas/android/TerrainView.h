@@ -40,7 +40,11 @@ public:
     bool CommitLoad(std::uint64_t revision,const m2::world::TerrainShadowLight&,ShadowReader,std::string& error);
     std::size_t StagedCells()const;
     void CancelLoad();
-    bool SetMaterials(const std::vector<TerrainMaterial>&,std::string& error);
+    static constexpr std::size_t MaterialLayerBytes=256u*256u*4u;
+    // Keep the same material list through publication. Completed layers
+    // release their decoded pixels after upload.
+    LoadProgress StepMaterials(std::vector<TerrainMaterial>&,unsigned layersPerTurn,std::string& error);
+    unsigned StagedMaterialLayers()const;
     bool SetShadows(const m2::world::TerrainScene&,const m2::world::TerrainShadowLight&,const ShadowReader&,std::string&);
     const TerrainViewStats& Stats()const;
     void Draw(int width,int height);

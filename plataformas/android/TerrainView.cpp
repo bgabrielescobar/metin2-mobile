@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -77,6 +79,13 @@ struct TerrainView::Impl {
     GLuint program=0;GLint matrixLocation=-1,samplerLocation=-1;
     GLuint materialTexture=0;GLint tileLocation=-1,materialLocation=-1,materialCountLocation=-1,uvLocation=-1;
     std::size_t materialBytes=0;unsigned materialCount=0;std::vector<float> materialUvs;float anisotropy=1;
+    struct MaterialUpload {
+        GLuint texture=0;
+        unsigned uploaded=0;
+        std::size_t bytes=0;
+        const std::vector<TerrainMaterial>* source=nullptr;
+        std::vector<float> uvs;
+    } materialUpload;
     std::map<Key,Cell> cells;std::string mapName;std::int32_t baseX=0,baseY=0;
     std::map<Key,Cell> neighbors;
     Vec3 spawn{},focus{},eyeOffset{176,-1650,1760};Matrix transform{};bool drawn=false,mapLocal=false;
@@ -96,12 +105,16 @@ struct TerrainView::Impl {
     bool OwnsContext()const{
         return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
     }
+    void CancelMaterialUpload(){
+        if(materialUpload.texture&&OwnsContext())glDeleteTextures(1,&materialUpload.texture);
+        materialUpload={};
+    }
     void Destroy(){
         if(OwnsContext()){
             for(auto& item:cells)Delete(item.second);
             if(program)glDeleteProgram(program);if(materialTexture)glDeleteTextures(1,&materialTexture);
         }
-        CancelNeighbors();
+        CancelMaterialUpload();CancelNeighbors();
         cells.clear();context=EGL_NO_CONTEXT;display=EGL_NO_DISPLAY;
         program=materialTexture=0;materialBytes=materialCount=0;materialUvs.clear();anisotropy=1;drawn=false;stats={};dynamicTexture=0;dynamicMatrix={};shadowReader={};shadowLight={};}
     ~Impl(){Destroy();}
@@ -380,23 +393,91 @@ bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,
     return impl_->PrepareWindow(window,error,prepared);
 }
 void TerrainView::PublishWindow(const m2::world::TerrainScene& scene){impl_->PublishWindow(scene);}
-bool TerrainView::SetMaterials(const std::vector<TerrainMaterial>& data,std::string& error){
-    auto& a=*impl_;error.clear();if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||data.empty()||data.size()>32){error="Materiales de terreno incompatibles";return false;}State state;
-    for(const auto& m:data)if(m.image.width!=256||m.image.height!=256||m.image.rgba.size()!=256*256*4||!std::all_of(m.uv.begin(),m.uv.end(),[](float f){return std::isfinite(f)&&std::abs(f)<=10000;})||m.uv[0]<=0||m.uv[0]>64||m.uv[1]<=0||m.uv[1]>64){error="Textura o escala del terreno inválida";return false;}
-    const auto bytes=data.size()*256*256*4*4/3;if(a.stats.geometryBytes+a.stats.textureBytes-a.materialBytes+bytes>Impl::Budget){error="Materiales fuera del presupuesto GPU";return false;}
-    GLint layers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);if(layers<int(data.size())){error="El dispositivo no admite las capas de terreno";return false;}
-    GLuint texture=0;glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D_ARRAY,texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glBindSampler(0,0);
-    glTexStorage3D(GL_TEXTURE_2D_ARRAY,9,GL_RGBA8,256,256,GLsizei(data.size()));
-    for(unsigned i=0;i<data.size();++i)glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,i,256,256,1,GL_RGBA,GL_UNSIGNED_BYTE,data[i].image.rgba.data());
-    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
-    float anisotropy=1;GLint count=0;glGetIntegerv(GL_NUM_EXTENSIONS,&count);
-    for(int i=0;i<count;++i){const auto* name=reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS,i));if(name&&std::string(name)=="GL_EXT_texture_filter_anisotropic"){
-        GLfloat maximum=1;glGetFloatv(0x84ff,&maximum);anisotropy=std::min(4.f,maximum);glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,anisotropy);break;}}
-    if(!texture||glGetError()!=GL_NO_ERROR){if(texture)glDeleteTextures(1,&texture);error="No se pudieron cargar los materiales originales";return false;}
-    if(a.materialTexture)glDeleteTextures(1,&a.materialTexture);a.materialTexture=texture;a.materialBytes=bytes;a.materialCount=unsigned(data.size());a.anisotropy=anisotropy;a.materialUvs.clear();
-    for(const auto& m:data)a.materialUvs.insert(a.materialUvs.end(),m.uv.begin(),m.uv.end());a.Counts();return true;
+TerrainView::LoadProgress TerrainView::StepMaterials(std::vector<TerrainMaterial>& data,unsigned layersPerTurn,
+                                                     std::string& error){
+    auto& a=*impl_;
+    auto& pending=a.materialUpload;
+    error.clear();
+    try{
+        if(!Ready()||!a.OwnsContext()||data.empty()||data.size()>32||!layersPerTurn)
+            throw std::runtime_error("Materiales de terreno incompatibles");
+        constexpr unsigned Size=256;
+        if(!pending.texture){
+            pending.uvs.reserve(data.size()*4);
+            for(const auto& material:data){
+                if(material.image.width!=Size||material.image.height!=Size||material.image.rgba.size()!=MaterialLayerBytes||
+                   !std::all_of(material.uv.begin(),material.uv.end(),[](float f){return std::isfinite(f)&&std::abs(f)<=10000;})||
+                   material.uv[0]<=0||material.uv[0]>64||material.uv[1]<=0||material.uv[1]>64)
+                    throw std::runtime_error("Textura o escala del terreno inválida");
+                pending.uvs.insert(pending.uvs.end(),material.uv.begin(),material.uv.end());
+            }
+            constexpr auto BytesWithMips=(MaterialLayerBytes-1u)*4u/3u;
+            pending.bytes=data.size()*BytesWithMips;
+            const auto occupied=a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes();
+            if(occupied+pending.bytes>Impl::Budget)throw std::runtime_error("Materiales fuera del presupuesto GPU");
+            State state;
+            GLint layers=0;glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&layers);
+            if(layers<int(data.size()))throw std::runtime_error("El dispositivo no admite las capas de terreno");
+            glGenTextures(1,&pending.texture);
+            if(!pending.texture)throw std::runtime_error("No se pudieron reservar los materiales originales");
+            glBindTexture(GL_TEXTURE_2D_ARRAY,pending.texture);
+            glTexStorage3D(GL_TEXTURE_2D_ARRAY,9,GL_RGBA8,Size,Size,GLsizei(data.size()));
+            if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("No se pudieron reservar los materiales originales");
+            pending.source=&data;
+            return LoadProgress::Pending;
+        }
+        if(pending.source!=&data||pending.uvs.size()!=data.size()*4)
+            throw std::runtime_error("Cambió el catálogo durante la subida de materiales");
+        if(pending.uploaded<data.size()){
+            State state;
+            glBindTexture(GL_TEXTURE_2D_ARRAY,pending.texture);
+            glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+            const auto end=pending.uploaded+std::min(layersPerTurn,static_cast<unsigned>(data.size())-pending.uploaded);
+            for(;pending.uploaded<end;++pending.uploaded){
+                auto& image=data[pending.uploaded].image;
+                if(image.rgba.size()!=MaterialLayerBytes)throw std::runtime_error("Faltan píxeles de una capa de terreno");
+                glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,pending.uploaded,Size,Size,1,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
+                if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de una capa de terreno");
+                image={};
+            }
+            return LoadProgress::Pending;
+        }
+        float anisotropy=1;
+        {
+            State state;
+            glBindTexture(GL_TEXTURE_2D_ARRAY,pending.texture);
+            glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
+            GLint count=0;glGetIntegerv(GL_NUM_EXTENSIONS,&count);
+            for(int i=0;i<count;++i){
+                const auto* name=reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS,i));
+                if(!name||std::string_view(name)!="GL_EXT_texture_filter_anisotropic")continue;
+                GLfloat maximum=1;glGetFloatv(0x84ff,&maximum);
+                anisotropy=std::min(4.f,maximum);
+                glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,anisotropy);
+                break;
+            }
+            if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("No se pudieron finalizar los materiales originales");
+        }
+        if(a.materialTexture)glDeleteTextures(1,&a.materialTexture);
+        a.materialTexture=std::exchange(pending.texture,0);
+        a.materialBytes=pending.bytes;
+        a.materialCount=pending.uploaded;
+        a.anisotropy=anisotropy;
+        a.materialUvs=std::move(pending.uvs);
+        pending={};
+        a.Counts();
+        return LoadProgress::Complete;
+    }catch(const std::exception& cause){
+        a.CancelMaterialUpload();
+        error=cause.what();
+        return LoadProgress::Failed;
+    }
 }
+unsigned TerrainView::StagedMaterialLayers()const{return impl_->materialUpload.uploaded;}
 void TerrainView::Draw(int width,int height){
     auto& a=*impl_;if(!Ready()||width<=0||height<=0)return;State state;
     glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
