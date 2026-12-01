@@ -1,3 +1,7 @@
+# Hito 204 · Reutilización de precargas parciales al cruzar
+
+Android **1.0.164** conserva los bloques ya subidos si el personaje alcanza el cruce previsto antes de terminar la precarga. [Detalle del hito](HITO-204.md).
+
 # Hito 203 · Precarga de celdas vecinas por bloques
 
 Android **1.0.163** reparte la precarga gráfica de terreno, sombra fija y agua de una celda vecina. [Detalle del hito](HITO-203.md).

@@ -30,7 +30,8 @@ public:
                                    m2mapgl::TransferBudget&,std::string&);
     void CancelNeighbors();
     // As with terrain, staged cells stay separate until the scene commits.
-    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,const CellReader&,std::string&);
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,const CellReader&,std::string&,
+                       bool fromPrefetch,std::size_t& reusedBytes);
     void PublishWindow(const m2::world::TerrainScene&);
     bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose);
     bool Ready()const;void Destroy();const WaterViewStats& Stats()const;

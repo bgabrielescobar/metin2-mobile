@@ -235,7 +235,8 @@ m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,con
     }
 }
 void WaterView::CancelNeighbors(){impl_->CancelNeighbors();}
-bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,const CellReader& read,std::string& error){
+bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,const CellReader& read,
+                               std::string& error,bool fromPrefetch,std::size_t& reusedBytes){
     auto& a=*impl_;
     error.clear();
     if(!a.OwnsContext()||!Ready()||window.empty()||window.size()>m2::world::TerrainScene::MaxCells){
@@ -243,8 +244,27 @@ bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,co
         return false;
     }
     State state;
-    a.CancelPartialNeighbor();
     try{
+        if(a.partialNeighbor){
+            auto& pending=*a.partialNeighbor;
+            const auto cell=window.find(pending.key);
+            if(fromPrefetch&&cell!=window.end()){
+                Need(cell->second->mapName==a.map&&!a.meshes.count(pending.key),"La precarga no coincide con la celda de agua");
+                m2::world::WaterCell data;
+                if(!read||!read(*cell->second,data,error))return false;
+                Need(data.vertices.size()==pending.mesh.vertices,"Cambió la geometría de agua precargada");
+                const auto retained=pending.offset;
+                const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
+                Need(a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes()+bytes<=StagingBudget,
+                     "Precarga de agua fuera del presupuesto GPU");
+                m2mapgl::TransferBudget remaining{bytes,1};
+                Need(a.StepMesh(data.vertices,pending.mesh,pending.offset,remaining),"No se completó la precarga de agua");
+                pending.mesh.patches=std::move(data.patches);
+                a.neighbors.emplace(pending.key,std::move(pending.mesh));
+                a.partialNeighbor.reset();
+                reusedBytes+=retained;
+            }else a.CancelPartialNeighbor();
+        }
         std::size_t wanted=0,staging=a.NeighborBytes();
         for(const auto& [key,cell]:window){
             Need(cell->mapName==a.map,"Celda de agua de otro mapa");

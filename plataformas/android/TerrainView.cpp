@@ -338,16 +338,38 @@ void main(){
         if(OwnsContext())for(auto& entry:neighbors)Delete(entry.second);
         neighbors.clear();
     }
-    bool PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,const ShadowImages* prepared){
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,
+                       const ShadowImages* prepared,std::size_t& reusedBytes){
         error.clear();
         if(!OwnsContext()||window.empty()||window.size()>m2::world::TerrainScene::MaxCells){
             error="Ventana de terreno inválida.";
             return false;
         }
-        // The crossing path may reuse completed neighbors and fill missing cells.
-        CancelPartialNeighbor();
         try{
             std::size_t usedBytes=stats.geometryBytes+stats.textureBytes+NeighborBytes();
+            if(partialNeighbor){
+                auto& pending=*partialNeighbor;
+                const auto cell=window.find(pending.key);
+                if(prepared&&cell!=window.end()){
+                    const auto& data=*cell->second;
+                    if(data.mapName!=mapName||data.baseX!=baseX||data.baseY!=baseY||cells.count(pending.key))
+                        throw std::runtime_error("La precarga no coincide con la celda de terreno.");
+                    const auto bytes=CellBytes(data,true);
+                    if(usedBytes>Budget||bytes>Budget-usedBytes)
+                        throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
+                    const auto& uploaded=pending.upload;
+                    const auto retained=uploaded.vertexBytes+uploaded.indexBytes+
+                        std::size_t(uploaded.minimapRow)*data.minimap.width*4+(pending.cell.tiles?data.tiles.size():0);
+                    // At the boundary, finish only the portion still missing from the reserved cell.
+                    m2mapgl::TransferBudget remaining{bytes,8};
+                    if(!StepCell(data,prepared->at(pending.key),pending.cell,pending.upload,usedBytes,remaining,error))
+                        throw std::runtime_error("No se completó la precarga de terreno.");
+                    neighbors.emplace(pending.key,std::move(pending.cell));
+                    partialNeighbor.reset();
+                    reusedBytes+=retained;
+                    usedBytes+=bytes;
+                }else CancelPartialNeighbor();
+            }
             for(const auto& [key,cell]:window){
                 if(cell->mapName!=mapName||cell->baseX!=baseX||cell->baseY!=baseY)
                     throw std::runtime_error("Celda de otro mapa.");
@@ -397,7 +419,8 @@ bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
     auto next=std::make_unique<Impl>();next->SetScene(scene);
     m2::world::TerrainScene::CellRefs window;
     for(const auto& [key,cell]:scene.Cells())window.emplace(key,&cell);
-    if(!next->Initialize(error)||!next->PrepareWindow(window,error,nullptr))return false;
+    std::size_t reusedBytes=0;
+    if(!next->Initialize(error)||!next->PrepareWindow(window,error,nullptr,reusedBytes))return false;
     next->PublishWindow(scene);
     impl_.swap(next);return true;
 }
@@ -492,13 +515,14 @@ TerrainView::LoadProgress TerrainView::StepNeighbor(const m2::world::TerrainData
     }
 }
 void TerrainView::CancelNeighbors(){impl_->CancelNeighbors();}
-bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,const ShadowImages* prepared){
+bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,
+                                const ShadowImages* prepared,std::size_t& reusedBytes){
     if(!Ready()||!impl_->OwnsContext()||!impl_->mapLocal){
         error="No hay contexto gráfico para el terreno.";
         return false;
     }
     State state;
-    return impl_->PrepareWindow(window,error,prepared);
+    return impl_->PrepareWindow(window,error,prepared,reusedBytes);
 }
 void TerrainView::PublishWindow(const m2::world::TerrainScene& scene){impl_->PublishWindow(scene);}
 TerrainView::LoadProgress TerrainView::StepMaterials(std::vector<TerrainMaterial>& data,unsigned layersPerTurn,

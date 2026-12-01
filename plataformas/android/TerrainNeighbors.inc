@@ -18,6 +18,7 @@
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
     std::size_t neighborPeakTransferBytes=0;
+    std::uint64_t neighborPartialReusedBytes=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
@@ -208,11 +209,12 @@
         }
         ActorShadowCells nextTints;
         bool checkedWindow=false;
+        std::size_t reusedBytes=0;
         const auto check=[&](const m2::world::TerrainScene::CellRefs& window,std::string& error){
             checkedWindow=true;
             return PrepareActorShadowWindow(window,nextTints,cached?&cached->actorTints:nullptr,error)&&
-                terrainView.PrepareWindow(window,error,cached?&cached->shadows:nullptr)&&
-                waterView.PrepareWindow(window,water,error);
+                terrainView.PrepareWindow(window,error,cached?&cached->shadows:nullptr,reusedBytes)&&
+                waterView.PrepareWindow(window,water,error,cached.has_value(),reusedBytes);
         };
         const bool updated=cached?
             terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError,check):
@@ -230,6 +232,7 @@
         if(cached){
             records.merge(cached->resources);
             ++neighborHits;
+            neighborPartialReusedBytes+=reusedBytes;
             if(cached->uploaded==cached->plan.missing.size())++neighborGpuHits;
         }
         ++sceneCellChanges;

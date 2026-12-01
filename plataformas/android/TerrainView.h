@@ -30,7 +30,8 @@ public:
     using ShadowImages=std::map<m2::world::TerrainScene::CellKey,m2::assets::DecodedTexture>;
     // Prepare against a candidate window. Publish after the scene commits,
     // or call CancelNeighbors to release all staged cells on failure.
-    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,std::string& error,const ShadowImages* prepared);
+    bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,std::string& error,
+                       const ShadowImages* prepared,std::size_t& reusedBytes);
     void PublishWindow(const m2::world::TerrainScene&);
     enum class LoadProgress { Pending, Complete, Failed };
     LoadProgress StepNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,
