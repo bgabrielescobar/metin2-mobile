@@ -55,7 +55,8 @@
         const auto water=WaterReader(manager,&cancelled);
         result.plan=std::move(plan);
         if(!m2::world::TerrainScene::ReadNeighbors(read,result.plan,result.cells,error,&cancelled))return result;
-        for(const auto& [key,cell]:result.cells){
+        for(const auto& key:result.plan.missing){
+            const auto& cell=result.cells.at(key);
             if(!shadow(cell,result.shadows[key],error)||
                !ReadActorShadowCell(manager,cell,result.actorTints[key],error,&cancelled)||
                !water(cell,result.water[key],error)){
@@ -71,26 +72,36 @@
            preparedNeighbors->plan.revision!=terrainScene.Revision())return;
         auto& prepared=*preparedNeighbors;
         if(prepared.uploaded>=prepared.plan.missing.size()||DeferModelUpload(ModelUpload::Neighbor))return;
-        const auto key=prepared.plan.missing[prepared.uploaded];
         const auto started=BeginModelUpload(ModelUpload::Neighbor);
-        std::string error;
-        const auto& cell=prepared.cells.at(key);
         m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
-        const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
-        auto water=m2mapgl::Progress::Pending;
-        if(terrain==TerrainView::LoadProgress::Complete&&(budget.bytes&&budget.operations))
-            water=waterView.StepNeighbor(cell,prepared.water.at(key),budget,error);
-        neighborPeakTransferBytes=std::max(neighborPeakTransferBytes,StreamedTransferBytesPerTurn-budget.bytes);
-        if(water==m2mapgl::Progress::Complete)++prepared.uploaded;
-        if(terrain==TerrainView::LoadProgress::Failed||water==m2mapgl::Progress::Failed){
-            terrainView.CancelNeighbors();
-            waterView.CancelNeighbors();
-            prepared.uploaded=0;
-            prepared.uploadFailed=true;
+        constexpr unsigned MaxCellsPerTurn=3;
+        for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.plan.missing.size()&&
+                             budget.bytes&&budget.operations;++count){
+            const auto& key=prepared.plan.missing[prepared.uploaded];
+            const auto& cell=prepared.cells.at(key);
+            std::string error;
+            const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
+            auto water=m2mapgl::Progress::Pending;
+            if(terrain==TerrainView::LoadProgress::Complete&&budget.bytes&&budget.operations)
+                water=waterView.StepNeighbor(cell,prepared.water.at(key),budget,error);
+            if(terrain==TerrainView::LoadProgress::Failed||water==m2mapgl::Progress::Failed){
+                terrainView.CancelNeighbors();
+                waterView.CancelNeighbors();
+                prepared.uploaded=0;
+                prepared.uploadFailed=true;
+                break;
+            }
+            if(water!=m2mapgl::Progress::Complete)break;
+            ++prepared.uploaded;
         }
+        neighborPeakTransferBytes=std::max(neighborPeakTransferBytes,StreamedTransferBytesPerTurn-budget.bytes);
         FinishModelUpload(ModelUpload::Neighbor,started);
     }
-    std::optional<m2::world::TerrainScene::CellKey> PredictNeighbor(bool followingRoute)const{
+    struct NeighborPrediction {
+        m2::world::TerrainScene::CellKey target;
+        m2::world::TerrainPoint entry;
+    };
+    std::optional<NeighborPrediction> PredictNeighbor(bool followingRoute)const{
         constexpr float LookAhead=3000.f;
         constexpr float CellSize=m2::world::MapTerrain::CellSize;
         const auto& center=terrainScene.Center();
@@ -102,7 +113,7 @@
         };
         if(!inside(localPosition))return std::nullopt;
         const auto firstExit=[&](m2::world::TerrainPoint from,m2::world::TerrainPoint to)
-            ->std::optional<m2::world::TerrainScene::CellKey>{
+            ->std::optional<NeighborPrediction>{
             const int x=to.x<left?-1:(to.x>=right?1:0);
             const int y=to.y<top?-1:(to.y>=bottom?1:0);
             const float tx=x?((x<0?left:right)-from.x)/(to.x-from.x):2.f;
@@ -111,7 +122,9 @@
             const int nextY=int(center.cellY)+(ty<=tx?y:0);
             if(nextX<0||nextY<0||unsigned(nextX)>=center.mapCellsX||unsigned(nextY)>=center.mapCellsY)
                 return std::nullopt;
-            return m2::world::TerrainScene::CellKey{unsigned(nextX),unsigned(nextY)};
+            const auto fraction=std::clamp(std::min(tx,ty),0.f,1.f);
+            return NeighborPrediction{{unsigned(nextX),unsigned(nextY)},
+                {from.x+(to.x-from.x)*fraction,from.y+(to.y-from.y)*fraction}};
         };
         if(!followingRoute){
             const auto radians=heading*(3.141592654f/180.f);
@@ -133,6 +146,19 @@
         }
         return std::nullopt;
     }
+    static void PrioritizeNeighborCells(m2::world::TerrainScene::NeighborPlan& plan,
+                                        m2::world::TerrainPoint entry){
+        const auto distance=[entry](const auto& cell){
+            constexpr float size=m2::world::MapTerrain::CellSize;
+            const float x=cell.first*size,y=cell.second*size;
+            const auto dx=entry.x-std::clamp(entry.x,x,x+size);
+            const auto dy=entry.y-std::clamp(entry.y,y,y+size);
+            return dx*dx+dy*dy;
+        };
+        std::stable_sort(plan.missing.begin(),plan.missing.end(),[&](const auto& a,const auto& b){
+            return distance(a)<distance(b);
+        });
+    }
     void AdvanceNeighborLoad(){
         if(page!=4||game.GetState()!=m2::net::GameState::World||!terrainView.Ready()||
            entryPhase==EntryPhase::Loading||WorldTransferView()||streamingPaused.load(std::memory_order_relaxed)){
@@ -149,14 +175,15 @@
             return;
         }
         const auto revision=terrainScene.Revision();
-        if(preparedNeighbors&&preparedNeighbors->plan.revision==revision&&preparedNeighbors->plan.target==*predicted)return;
+        if(preparedNeighbors&&preparedNeighbors->plan.revision==revision&&preparedNeighbors->plan.target==predicted->target)return;
         if(neighborJob){
-            if(neighborJob->revision!=revision||neighborJob->target!=*predicted)CancelNeighborLoad();
+            if(neighborJob->revision!=revision||neighborJob->target!=predicted->target)CancelNeighborLoad();
             return;
         }
         CancelNeighborLoad();
         m2::world::TerrainScene::NeighborPlan plan;
-        if(!terrainScene.PlanNeighbor(*predicted,plan))return;
+        if(!terrainScene.PlanNeighbor(predicted->target,plan))return;
+        PrioritizeNeighborCells(plan,predicted->entry);
         RequestModelPreparation(ModelUpload::Neighbor,[this,plan=std::move(plan),followingRoute]() mutable {
             StartNeighborLoad(std::move(plan),followingRoute);
         });

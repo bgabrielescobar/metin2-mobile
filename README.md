@@ -1,3 +1,7 @@
+# Hito 205 · Prioridad de precarga en los cruces
+
+Android **1.0.165** prepara primero las celdas vecinas más próximas al punto previsto de cruce. [Detalle del hito](HITO-205.md).
+
 # Hito 204 · Reutilización de precargas parciales al cruzar
 
 Android **1.0.164** conserva los bloques ya subidos si el personaje alcanza el cruce previsto antes de terminar la precarga. [Detalle del hito](HITO-204.md).
