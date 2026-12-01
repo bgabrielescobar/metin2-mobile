@@ -1,3 +1,7 @@
+# Hito 207 · Precarga según la velocidad
+
+Android **1.0.167** anticipa más terreno cuando aumenta la velocidad del personaje. [Detalle del hito](HITO-207.md).
+
 # Hito 206 · Precarga progresiva de celdas vecinas
 
 Android **1.0.166** puede aprovechar cada celda vecina en cuanto se prepara, incluso mientras el trabajo de lectura sigue activo. [Detalle del hito](HITO-206.md).

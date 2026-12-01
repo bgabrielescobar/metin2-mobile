@@ -731,6 +731,7 @@ struct GameResources::Impl {
             <<",\"scene_neighbor_peak_transfer_bytes\":"<<neighborPeakTransferBytes
             <<",\"scene_neighbor_partial_reused_bytes\":"<<neighborPartialReusedBytes
             <<",\"scene_neighbor_partial_cpu_hits\":"<<neighborPartialCpuHits
+            <<",\"scene_neighbor_plan_lookahead\":"<<neighborPlanLookAhead
             <<",\"scene_neighbor_cells_prepared\":"<<(preparedNeighbors?preparedNeighbors->cells.size():0)
             <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&!preparedNeighbors->cells.empty()&&

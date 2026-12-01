@@ -30,6 +30,7 @@
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
     std::size_t neighborPeakTransferBytes=0;
+    float neighborPlanLookAhead=0;
     std::uint64_t neighborPartialReusedBytes=0,neighborPartialCpuHits=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
@@ -58,6 +59,7 @@
         terrainView.CancelNeighbors();
         waterView.CancelNeighbors();
         preparedNeighbors.reset();
+        neighborPlanLookAhead=0;
         if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
         PollNeighborLoad();
     }
@@ -121,8 +123,16 @@
         m2::world::TerrainScene::CellKey target;
         m2::world::TerrainPoint entry;
     };
-    std::optional<NeighborPrediction> PredictNeighbor(bool followingRoute)const{
-        constexpr float LookAhead=3000.f;
+    float NeighborLookAhead()const{
+        constexpr float BaseDistance=3000.f,MaxDistance=8000.f,SpeedLeadSeconds=4.f;
+        const float speedFactor=std::clamp(game.World().points[19]/100.f,0.f,3.f);
+        const float baseSpeed=LocalMovementSpeed();
+        if(!std::isfinite(baseSpeed)||baseSpeed<=0.f)return BaseDistance;
+        const auto axis=touchControls.Axis();
+        const float strength=manualDriving?std::min(1.f,std::hypot(axis[0],axis[1])):1.f;
+        return std::min(MaxDistance,BaseDistance+baseSpeed*speedFactor*strength*SpeedLeadSeconds);
+    }
+    std::optional<NeighborPrediction> PredictNeighbor(bool followingRoute,float lookAhead)const{
         constexpr float CellSize=m2::world::MapTerrain::CellSize;
         const auto& center=terrainScene.Center();
         // Movement rounds the map-local position before selecting a cell.
@@ -148,12 +158,12 @@
         };
         if(!followingRoute){
             const auto radians=heading*(3.141592654f/180.f);
-            const m2::world::TerrainPoint ahead{localPosition.x+LookAhead*std::sin(radians),
-                                                 localPosition.y+LookAhead*std::cos(radians)};
+            const m2::world::TerrainPoint ahead{localPosition.x+lookAhead*std::sin(radians),
+                                                 localPosition.y+lookAhead*std::cos(radians)};
             return inside(ahead)?std::nullopt:firstExit(localPosition,ahead);
         }
         auto from=localPosition;
-        float remaining=LookAhead;
+        float remaining=lookAhead;
         for(auto i=routeIndex;i<route.size()&&remaining>0.f;++i){
             const auto next=route[i];
             const float dx=next.x-from.x,dy=next.y-from.y;
@@ -189,7 +199,13 @@
         if(!moving||!movementCellValid||!characterView.Ready()||
            terrainView.Stats().revision!=terrainScene.Revision()||waterView.Stats().revision!=terrainScene.Revision())return;
         const bool followingRoute=!manualDriving&&routeIndex<route.size();
-        const auto predicted=PredictNeighbor(followingRoute);
+        const auto lookAhead=NeighborLookAhead();
+        auto predicted=PredictNeighbor(followingRoute,lookAhead);
+        if(!predicted&&preparedNeighbors&&neighborPlanLookAhead>lookAhead){
+            // Keep work in flight when slowing down still leads to the same crossing.
+            auto retained=PredictNeighbor(followingRoute,neighborPlanLookAhead);
+            if(retained&&retained->target==preparedNeighbors->plan.target)predicted=retained;
+        }
         if(!predicted){
             CancelNeighborLoad();
             return;
@@ -204,11 +220,11 @@
         m2::world::TerrainScene::NeighborPlan plan;
         if(!terrainScene.PlanNeighbor(predicted->target,plan))return;
         PrioritizeNeighborCells(plan,predicted->entry);
-        RequestModelPreparation(ModelUpload::Neighbor,[this,plan=std::move(plan),followingRoute]() mutable {
-            StartNeighborLoad(std::move(plan),followingRoute);
+        RequestModelPreparation(ModelUpload::Neighbor,[this,plan=std::move(plan),followingRoute,lookAhead]() mutable {
+            StartNeighborLoad(std::move(plan),followingRoute,lookAhead);
         });
     }
-    void StartNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,bool followingRoute){
+    void StartNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,bool followingRoute,float lookAhead){
         const auto target=plan.target;
         const auto revision=plan.revision;
         try{
@@ -220,6 +236,7 @@
                     ReadNeighborLoad(manager,packs,plan,*inbox,*cancelled);
                 });
             neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(inbox),std::move(result)});
+            neighborPlanLookAhead=lookAhead;
             ++neighborLoads;
             if(followingRoute)++neighborRouteLoads;
         }catch(const std::exception&){
