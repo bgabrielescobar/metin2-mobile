@@ -1,3 +1,7 @@
+# Hito 208 · Reutilización al cambiar el cruce previsto
+
+Android **1.0.168** conserva las celdas preparadas que también necesita el nuevo cruce. [Detalle del hito](HITO-208.md).
+
 # Hito 207 · Precarga según la velocidad
 
 Android **1.0.167** anticipa más terreno cuando aumenta la velocidad del personaje. [Detalle del hito](HITO-207.md).

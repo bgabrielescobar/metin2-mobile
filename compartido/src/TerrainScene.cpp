@@ -102,6 +102,21 @@ bool TerrainScene::PlanNeighbor(CellKey target,NeighborPlan& plan)const{
     }
     return !plan.missing.empty();
 }
+bool TerrainScene::SkipPreparedNeighbors(NeighborPlan& plan,const CellMap& prepared){
+    auto remaining=plan.availableBytes;
+    for(const auto& key:plan.missing){
+        const auto cell=prepared.find(key);
+        if(cell==prepared.end())continue;
+        const auto bytes=Bytes(cell->second);
+        if(bytes>remaining)return false;
+        remaining-=bytes;
+    }
+    plan.availableBytes=remaining;
+    plan.missing.erase(std::remove_if(plan.missing.begin(),plan.missing.end(),[&](const auto& key){
+        return prepared.count(key)!=0;
+    }),plan.missing.end());
+    return true;
+}
 bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan& plan,CellMap& output,
                                  std::string& error,const std::atomic_bool* cancelled){
     CellMap pending;

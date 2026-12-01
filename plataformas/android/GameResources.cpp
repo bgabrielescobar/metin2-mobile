@@ -731,6 +731,7 @@ struct GameResources::Impl {
             <<",\"scene_neighbor_peak_transfer_bytes\":"<<neighborPeakTransferBytes
             <<",\"scene_neighbor_partial_reused_bytes\":"<<neighborPartialReusedBytes
             <<",\"scene_neighbor_partial_cpu_hits\":"<<neighborPartialCpuHits
+            <<",\"scene_neighbor_retarget_reused_cells\":"<<neighborRetargetReusedCells
             <<",\"scene_neighbor_plan_lookahead\":"<<neighborPlanLookAhead
             <<",\"scene_neighbor_cells_prepared\":"<<(preparedNeighbors?preparedNeighbors->cells.size():0)
             <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
@@ -896,7 +897,7 @@ struct GameResources::Impl {
         CancelTerrainEntry(false);
         terrainRecoveryPending=false;
         CancelNeighborLoad();neighborHits=neighborLoads=neighborRouteLoads=neighborGpuHits=neighborRejectedWindows=0;
-        neighborPeakTransferBytes=neighborPartialReusedBytes=neighborPartialCpuHits=0;
+        neighborPeakTransferBytes=neighborPartialReusedBytes=neighborPartialCpuHits=neighborRetargetReusedCells=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();

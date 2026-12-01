@@ -41,6 +41,8 @@ public:
     bool PlanNeighbor(CellKey target,NeighborPlan&)const;
     static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,CellMap&,std::string&,
                               const std::atomic_bool* cancelled=nullptr);
+    // Restrict a copy of the plan to unread cells and account for retained CPU data.
+    static bool SkipPreparedNeighbors(NeighborPlan&,const CellMap&);
     using NeighborSink=std::function<bool(CellKey,TerrainData&&)>;
     static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,const NeighborSink&,std::string&,
                               const std::atomic_bool* cancelled=nullptr);

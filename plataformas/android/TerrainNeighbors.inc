@@ -4,9 +4,11 @@
         TerrainView::ShadowImages shadows;
         ActorShadowCells actorTints;
         std::map<m2::world::TerrainScene::CellKey,m2::world::WaterCell> water;
-        std::map<std::string,std::string> resources;
+        std::map<m2::world::TerrainScene::CellKey,std::map<std::string,std::string>> resources;
+        std::vector<m2::world::TerrainScene::CellKey> uploadOrder;
         std::size_t uploaded=0;
         bool uploadFailed=false;
+        bool needsRead=true;
     };
     struct PreparedNeighborCell {
         m2::world::TerrainScene::CellKey key;
@@ -21,7 +23,6 @@
         std::vector<PreparedNeighborCell> cells;
     };
     struct NeighborJob {
-        m2::world::TerrainScene::CellKey target;
         std::uint64_t revision;
         std::shared_ptr<std::atomic_bool> cancelled;
         std::shared_ptr<NeighborInbox> inbox;
@@ -31,7 +32,7 @@
     std::optional<PreparedNeighbors> preparedNeighbors;
     std::size_t neighborPeakTransferBytes=0;
     float neighborPlanLookAhead=0;
-    std::uint64_t neighborPartialReusedBytes=0,neighborPartialCpuHits=0;
+    std::uint64_t neighborPartialReusedBytes=0,neighborPartialCpuHits=0,neighborRetargetReusedCells=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
@@ -49,8 +50,9 @@
                 prepared.shadows.emplace(cell.key,std::move(cell.shadow));
                 prepared.actorTints.emplace(cell.key,std::move(cell.tint));
                 prepared.water.emplace(cell.key,std::move(cell.water));
-                prepared.resources.merge(cell.resources);
+                prepared.resources.emplace(cell.key,std::move(cell.resources));
                 prepared.cells.emplace(cell.key,std::move(cell.terrain));
+                prepared.uploadOrder.push_back(cell.key);
             }
         }
         if(finished)neighborJob.reset();
@@ -93,13 +95,13 @@
         if(!preparedNeighbors||preparedNeighbors->uploadFailed||
            preparedNeighbors->plan.revision!=terrainScene.Revision())return;
         auto& prepared=*preparedNeighbors;
-        if(prepared.uploaded>=prepared.cells.size()||DeferModelUpload(ModelUpload::Neighbor))return;
+        if(prepared.uploaded>=prepared.uploadOrder.size()||DeferModelUpload(ModelUpload::Neighbor))return;
         const auto started=BeginModelUpload(ModelUpload::Neighbor);
         m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
         constexpr unsigned MaxCellsPerTurn=3;
-        for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.cells.size()&&
+        for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.uploadOrder.size()&&
                              budget.bytes&&budget.operations;++count){
-            const auto& key=prepared.plan.missing[prepared.uploaded];
+            const auto& key=prepared.uploadOrder[prepared.uploaded];
             const auto& cell=prepared.cells.at(key);
             std::string error;
             const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
@@ -211,38 +213,65 @@
             return;
         }
         const auto revision=terrainScene.Revision();
-        if(preparedNeighbors&&preparedNeighbors->plan.revision==revision&&preparedNeighbors->plan.target==predicted->target)return;
-        if(neighborJob){
-            if(neighborJob->revision!=revision||neighborJob->target!=predicted->target)CancelNeighborLoad();
-            return;
+        if(!preparedNeighbors||preparedNeighbors->plan.revision!=revision||preparedNeighbors->plan.target!=predicted->target){
+            m2::world::TerrainScene::NeighborPlan plan;
+            if(!terrainScene.PlanNeighbor(predicted->target,plan)){
+                CancelNeighborLoad();
+                return;
+            }
+            PrioritizeNeighborCells(plan,predicted->entry);
+            RetargetNeighborLoad(std::move(plan),lookAhead);
         }
-        CancelNeighborLoad();
-        m2::world::TerrainScene::NeighborPlan plan;
-        if(!terrainScene.PlanNeighbor(predicted->target,plan))return;
-        PrioritizeNeighborCells(plan,predicted->entry);
-        RequestModelPreparation(ModelUpload::Neighbor,[this,plan=std::move(plan),followingRoute,lookAhead]() mutable {
-            StartNeighborLoad(std::move(plan),followingRoute,lookAhead);
+        if(neighborJob||!preparedNeighbors->needsRead)return;
+        RequestModelPreparation(ModelUpload::Neighbor,[this,followingRoute]{
+            StartNeighborLoad(followingRoute);
         });
     }
-    void StartNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,bool followingRoute,float lookAhead){
-        const auto target=plan.target;
-        const auto revision=plan.revision;
+    void RetargetNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,float lookAhead){
+        terrainView.CancelNeighbors();
+        waterView.CancelNeighbors();
+        if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
+
+        PreparedNeighbors next;
+        next.plan=std::move(plan);
+        next.uploadOrder.reserve(next.plan.missing.size());
+        if(preparedNeighbors&&preparedNeighbors->plan.revision==next.plan.revision&&
+           preparedNeighbors->plan.source==next.plan.source){
+            auto& previous=*preparedNeighbors;
+            for(const auto& key:next.plan.missing){
+                auto cell=previous.cells.extract(key);
+                if(cell.empty())continue;
+                next.cells.insert(std::move(cell));
+                next.shadows.insert(previous.shadows.extract(key));
+                next.actorTints.insert(previous.actorTints.extract(key));
+                next.water.insert(previous.water.extract(key));
+                next.resources.insert(previous.resources.extract(key));
+                next.uploadOrder.push_back(key);
+            }
+            neighborRetargetReusedCells+=next.cells.size();
+        }
+        preparedNeighbors=std::move(next);
+        neighborPlanLookAhead=lookAhead;
+    }
+    void StartNeighborLoad(bool followingRoute){
+        if(neighborJob||!preparedNeighbors||!preparedNeighbors->needsRead)return;
+        auto& prepared=*preparedNeighbors;
+        prepared.needsRead=false;
         try{
+            auto plan=prepared.plan;
+            if(!m2::world::TerrainScene::SkipPreparedNeighbors(plan,prepared.cells)||plan.missing.empty())return;
+            const auto revision=plan.revision;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto inbox=std::make_shared<NeighborInbox>();
-            preparedNeighbors.emplace().plan=plan;
             auto result=std::async(std::launch::async,
                 [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),plan=std::move(plan),inbox,cancelled]{
                     ReadNeighborLoad(manager,packs,plan,*inbox,*cancelled);
                 });
-            neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(inbox),std::move(result)});
-            neighborPlanLookAhead=lookAhead;
+            neighborJob.emplace(NeighborJob{revision,std::move(cancelled),std::move(inbox),std::move(result)});
             ++neighborLoads;
             if(followingRoute)++neighborRouteLoads;
         }catch(const std::exception&){
-            auto& failed=preparedNeighbors.emplace();
-            failed.plan.target=target;
-            failed.plan.revision=revision;
+            // The completed cells remain available for a crossing.
         }
     }
     bool EnsureScene(std::int32_t worldX,std::int32_t worldY){
@@ -300,7 +329,7 @@
         PublishActorShadowWindow(nextTints);
         CancelNeighborLoad();
         if(cached){
-            records.merge(cached->resources);
+            for(auto& entry:cached->resources)records.merge(entry.second);
             ++neighborHits;
             if(partial)++neighborPartialCpuHits;
             neighborPartialReusedBytes+=reusedBytes;
