@@ -71,9 +71,21 @@ GLuint Shader(GLenum type,const char* source,std::string& error){
 #include <map>
 #include <stdexcept>
 #include <limits>
+#include <optional>
 struct TerrainView::Impl {
     using Key=std::pair<unsigned,unsigned>;
     struct Cell {GLuint vao=0,vertices=0,indices=0,texture=0,tiles=0,shadow=0;GLsizei count=0;std::size_t geometry=0,image=0;};
+    struct CellUpload {
+        std::vector<m2::world::TerrainVertex> vertices;
+        std::size_t vertexBytes=0,indexBytes=0;
+        unsigned minimapRow=0;
+    };
+    struct NeighborUpload {
+        Key key;
+        Cell cell;
+        CellUpload upload;
+    };
+    std::optional<NeighborUpload> partialNeighbor;
     static constexpr std::size_t Budget=64*1024*1024;
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
@@ -235,6 +247,48 @@ void main(){
         CountCell(data,cell);
         return true;
     }
+    bool StepCell(const m2::world::TerrainData& data,const m2::assets::DecodedTexture& shadow,Cell& output,
+                  CellUpload& pending,std::size_t occupied,m2mapgl::TransferBudget& budget,std::string& error){
+        m2fxgl::TextureUnpackState unpack;
+        if(!output.vao){
+            if(!Valid(data,error))throw std::runtime_error(error);
+            if(occupied>Budget||CellBytes(data,true)>Budget-occupied)
+                throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
+            CellVertices(data,pending.vertices);
+            CellGeometry(data,output,nullptr,false);
+            CellMinimap(data,output,nullptr);
+            if(!output.vao||!output.vertices||!output.indices||!output.texture||glGetError()!=GL_NO_ERROR)
+                throw std::runtime_error("No se pudo reservar la celda de terreno.");
+        }
+        const auto vertexBytes=data.vertices.size()*sizeof(m2::world::TerrainVertex);
+        const auto indexBytes=data.indices.size()*sizeof(std::uint16_t);
+        const auto* vertices=pending.vertices.empty()?data.vertices.data():pending.vertices.data();
+        m2mapgl::StepBuffer(output.vertices,vertices,vertexBytes,pending.vertexBytes,budget);
+        m2mapgl::StepBuffer(output.indices,data.indices.data(),indexBytes,pending.indexBytes,budget);
+        if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de geometría del terreno.");
+        if(pending.vertexBytes!=vertexBytes||pending.indexBytes!=indexBytes)return false;
+
+        if(pending.minimapRow<data.minimap.height&&budget.operations){
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D,output.texture);
+            m2mapgl::StepRgbaRows(data.minimap,pending.minimapRow,budget);
+            if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida del minimapa.");
+        }
+        if(pending.minimapRow<data.minimap.height)return false;
+
+        if(!output.tiles){
+            if(!budget.operations||budget.bytes<data.tiles.size())return false;
+            CellTiles(data,output);
+            budget.Consume(data.tiles.size());
+            if(!output.tiles||glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de teselas del terreno.");
+        }
+        const auto shadowBytes=shadow.rgba.size();
+        if(!budget.operations||budget.bytes<shadowBytes)return false;
+        if(!ShadowTexture(shadow,output.shadow,error))throw std::runtime_error(error);
+        budget.Consume(shadowBytes);
+        CountCell(data,output);
+        return true;
+    }
     bool AddCell(const Key& key,const m2::world::TerrainData& data,std::map<Key,Cell>& target,
                  std::size_t& usedBytes,std::string& error,const m2::assets::DecodedTexture* shadow=nullptr){
         if(!Valid(data,error))return false;
@@ -273,7 +327,13 @@ void main(){
         for(const auto& entry:neighbors)bytes+=entry.second.geometry+entry.second.image;
         return bytes;
     }
+    void CancelPartialNeighbor(){
+        if(!partialNeighbor)return;
+        if(OwnsContext())Delete(partialNeighbor->cell);
+        partialNeighbor.reset();
+    }
     void CancelNeighbors(){
+        CancelPartialNeighbor();
         if(neighbors.empty())return;
         if(OwnsContext())for(auto& entry:neighbors)Delete(entry.second);
         neighbors.clear();
@@ -284,6 +344,8 @@ void main(){
             error="Ventana de terreno inválida.";
             return false;
         }
+        // The crossing path may reuse completed neighbors and fill missing cells.
+        CancelPartialNeighbor();
         try{
             std::size_t usedBytes=stats.geometryBytes+stats.textureBytes+NeighborBytes();
             for(const auto& [key,cell]:window){
@@ -315,9 +377,7 @@ struct TerrainView::StagedLoad {
     const m2::world::TerrainScene* source=nullptr;
     std::uint64_t revision=0;
     std::size_t total=0,completed=0;
-    std::vector<m2::world::TerrainVertex> vertices;
-    std::size_t vertexBytes=0,indexBytes=0;
-    unsigned minimapRow=0;
+    Impl::CellUpload upload;
     std::unique_ptr<Impl> view;
 };
 TerrainView::TerrainView():impl_(new Impl){}
@@ -369,56 +429,17 @@ TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& s
         const auto& data=cell->second;
         const auto shadow=shadows.find(cell->first);
         if(shadow==shadows.end())throw std::runtime_error("Falta la sombra de una celda de terreno.");
-        m2fxgl::TextureUnpackState unpack;
-        auto mesh=next.cells.find(cell->first);
-        if(mesh==next.cells.end()){
-            if(!Impl::Valid(data,error))throw std::runtime_error(error);
-            std::size_t used=next.stats.geometryBytes+next.stats.textureBytes;
-            if(impl_->OwnsContext())used+=impl_->stats.geometryBytes+impl_->stats.textureBytes+impl_->NeighborBytes();
-            if(used>Impl::Budget||Impl::CellBytes(data,true)>Impl::Budget-used)
-                throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
-            mesh=next.cells.try_emplace(cell->first).first;
-            next.CellVertices(data,pending.vertices);
-            Impl::CellGeometry(data,mesh->second,nullptr,false);
-            Impl::CellMinimap(data,mesh->second,nullptr);
-            if(!mesh->second.vao||!mesh->second.vertices||!mesh->second.indices||!mesh->second.texture||glGetError()!=GL_NO_ERROR)
-                throw std::runtime_error("No se pudo reservar la celda de terreno.");
-        }
-        auto& output=mesh->second;
-        const auto vertexBytes=data.vertices.size()*sizeof(m2::world::TerrainVertex);
-        const auto indexBytes=data.indices.size()*sizeof(std::uint16_t);
-        const auto* vertices=pending.vertices.empty()?data.vertices.data():pending.vertices.data();
-        m2mapgl::StepBuffer(output.vertices,vertices,vertexBytes,pending.vertexBytes,budget);
-        m2mapgl::StepBuffer(output.indices,data.indices.data(),indexBytes,pending.indexBytes,budget);
-        if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de geometría del terreno.");
-        if(pending.vertexBytes!=vertexBytes||pending.indexBytes!=indexBytes)return LoadProgress::Pending;
-
-        if(pending.minimapRow<data.minimap.height&&budget.operations){
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D,output.texture);
-            m2mapgl::StepRgbaRows(data.minimap,pending.minimapRow,budget);
-            if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida del minimapa.");
-        }
-        if(pending.minimapRow<data.minimap.height)return LoadProgress::Pending;
-
-        if(!output.tiles){
-            if(!budget.operations||budget.bytes<data.tiles.size())return LoadProgress::Pending;
-            Impl::CellTiles(data,output);
-            budget.Consume(data.tiles.size());
-            if(!output.tiles||glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de teselas del terreno.");
-        }
-        const auto shadowBytes=shadow->second.rgba.size();
-        if(!budget.operations||budget.bytes<shadowBytes)return LoadProgress::Pending;
-        if(!Impl::ShadowTexture(shadow->second,output.shadow,error))throw std::runtime_error(error);
-        budget.Consume(shadowBytes);
+        std::size_t occupied=next.stats.geometryBytes+next.stats.textureBytes;
+        if(impl_->OwnsContext())occupied+=impl_->stats.geometryBytes+impl_->stats.textureBytes+impl_->NeighborBytes();
+        if(!next.StepCell(data,shadow->second,next.cells[cell->first],pending.upload,occupied,budget,error))
+            return LoadProgress::Pending;
         shadows.erase(shadow);
-        Impl::CountCell(data,output);
         ++next.stats.uploads;
         next.Counts();
         ++pending.completed;
-        pending.vertexBytes=pending.indexBytes=0;
-        pending.minimapRow=0;
-        pending.vertices.clear();
+        pending.upload.vertexBytes=pending.upload.indexBytes=0;
+        pending.upload.minimapRow=0;
+        pending.upload.vertices.clear();
         return pending.completed==pending.total?LoadProgress::Complete:LoadProgress::Pending;
     }catch(const std::exception& cause){
         CancelLoad();
@@ -442,21 +463,33 @@ bool TerrainView::CommitLoad(std::uint64_t revision,const m2::world::TerrainShad
 }
 std::size_t TerrainView::StagedCells()const{return staged_?staged_->completed:0;}
 void TerrainView::CancelLoad(){staged_.reset();}
-bool TerrainView::StageNeighbor(const m2::world::TerrainData& cell,const m2::assets::DecodedTexture& shadow,std::string& error){
+TerrainView::LoadProgress TerrainView::StepNeighbor(const m2::world::TerrainData& cell,
+                                                    const m2::assets::DecodedTexture& shadow,
+                                                    m2mapgl::TransferBudget& budget,std::string& error){
     auto& a=*impl_;
     const Impl::Key key{cell.cellX,cell.cellY};
     if(!a.OwnsContext()||!Ready()||!a.mapLocal||!a.shadowReader||a.mapName!=cell.mapName||
-       a.baseX!=cell.baseX||a.baseY!=cell.baseY||a.cells.count(key)||a.neighbors.count(key)||
-       a.neighbors.size()>=m2::world::TerrainScene::MaxCells){
+       a.baseX!=cell.baseX||a.baseY!=cell.baseY||a.cells.count(key)){
         error="Celda gráfica vecina incompatible.";
-        return false;
+        return LoadProgress::Failed;
     }
+    if(a.neighbors.count(key))return LoadProgress::Complete;
     try{
+        if(a.neighbors.size()>=m2::world::TerrainScene::MaxCells||(a.partialNeighbor&&a.partialNeighbor->key!=key))
+            throw std::runtime_error("La precarga de terreno cambió de celda.");
+        if(!a.partialNeighbor)a.partialNeighbor.emplace(Impl::NeighborUpload{key,{},{}});
+        auto& pending=*a.partialNeighbor;
         State state;
-        std::size_t used=a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes();
-        if(!a.AddCell(key,cell,a.neighbors,used,error,&shadow))return false;
-        return true;
-    }catch(const std::exception& cause){error=cause.what();return false;}
+        const auto occupied=a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes();
+        if(!a.StepCell(cell,shadow,pending.cell,pending.upload,occupied,budget,error))return LoadProgress::Pending;
+        a.neighbors.emplace(key,std::move(pending.cell));
+        a.partialNeighbor.reset();
+        return LoadProgress::Complete;
+    }catch(const std::exception& cause){
+        a.CancelPartialNeighbor();
+        error=cause.what();
+        return LoadProgress::Failed;
+    }
 }
 void TerrainView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,const ShadowImages* prepared){

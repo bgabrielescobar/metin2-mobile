@@ -1,3 +1,7 @@
+# Hito 203 · Precarga de celdas vecinas por bloques
+
+Android **1.0.163** reparte la precarga gráfica de terreno, sombra fija y agua de una celda vecina. [Detalle del hito](HITO-203.md).
+
 # Hito 202 · Terreno y agua por bloques de GPU
 
 Android **1.0.162** aplica el presupuesto de transferencia por fotograma al terreno y al agua al entrar al mapa o recuperarlo. [Detalle del hito](HITO-202.md).

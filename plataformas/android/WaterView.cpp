@@ -21,6 +21,12 @@ struct WaterView::Impl {
     GLuint program=0,texture=0;GLint camera=-1,surface=-1,frame=-1,height=-1,textured=-1;m2foggl::Uniforms fog;
     std::map<Key,Mesh> meshes;std::string map;WaterViewStats stats;
     std::map<Key,Mesh> neighbors;
+    struct NeighborUpload {
+        Key key;
+        Mesh mesh;
+        std::size_t offset=0;
+    };
+    std::optional<NeighborUpload> partialNeighbor;
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
     unsigned uploadedFrames=0;
@@ -41,6 +47,14 @@ struct WaterView::Impl {
         glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(m2::world::WaterVertex),reinterpret_cast<void*>(12));
         Need(glGetError()==GL_NO_ERROR&&mesh.vao&&mesh.buffer,"Falló la geometría de agua");
     }
+    bool StepMesh(const std::vector<m2::world::WaterVertex>& vertices,Mesh& mesh,
+                  std::size_t& offset,m2mapgl::TransferBudget& budget){
+        if(!mesh.buffer)UploadMesh(vertices,mesh,false);
+        const auto bytes=vertices.size()*sizeof(m2::world::WaterVertex);
+        m2mapgl::StepBuffer(mesh.buffer,vertices.data(),bytes,offset,budget);
+        Need(glGetError()==GL_NO_ERROR,"Falló la subida de geometría del agua");
+        return offset==bytes;
+    }
     void Publish(const m2::world::TerrainScene& scene){
         stats.cells=unsigned(meshes.size());
         stats.vertices=stats.patches=0;
@@ -57,7 +71,13 @@ struct WaterView::Impl {
         for(const auto& entry:neighbors)bytes+=entry.second.vertices*sizeof(m2::world::WaterVertex);
         return bytes;
     }
+    void CancelPartialNeighbor(){
+        if(!partialNeighbor)return;
+        if(OwnsContext())Release(partialNeighbor->mesh);
+        partialNeighbor.reset();
+    }
     void CancelNeighbors(){
+        CancelPartialNeighbor();
         if(neighbors.empty())return;
         if(OwnsContext())for(auto& entry:neighbors)Release(entry.second);
         neighbors.clear();
@@ -158,13 +178,10 @@ m2mapgl::Progress WaterView::StepInitialCell(Key key,m2::world::WaterCell& data,
         if(!a.initialCell){
             Need(a.meshes.size()<m2::world::TerrainScene::MaxCells&&!a.meshes.count(key),"Celda de agua duplicada");
             Need(a.stats.geometryBytes+a.stats.textureBytes+bytes<=GpuBudget,"Agua fuera del presupuesto GPU");
-            a.UploadMesh(data.vertices,a.meshes[key],false);
             a.initialCell=key;
         }
-        auto& mesh=a.meshes.at(key);
-        m2mapgl::StepBuffer(mesh.buffer,data.vertices.data(),bytes,a.initialCellOffset,budget);
-        Need(glGetError()==GL_NO_ERROR,"Falló la subida de geometría del agua");
-        if(a.initialCellOffset!=bytes)return Progress::Pending;
+        auto& mesh=a.meshes[key];
+        if(!a.StepMesh(data.vertices,mesh,a.initialCellOffset,budget))return Progress::Pending;
         mesh.patches=std::move(data.patches);
         a.initialCell.reset();
         a.initialCellOffset=0;
@@ -188,21 +205,34 @@ bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string&
     a.Publish(scene);
     return true;
 }
-bool WaterView::StageNeighbor(const m2::world::TerrainData& cell,const m2::world::WaterCell& data,std::string& error){
+m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,const m2::world::WaterCell& data,
+                                          m2mapgl::TransferBudget& budget,std::string& error){
+    using m2mapgl::Progress;
     auto& a=*impl_;
     const Key key{cell.cellX,cell.cellY};
     try{
-        Need(a.OwnsContext()&&Ready()&&a.map==cell.mapName&&!a.meshes.count(key)&&!a.neighbors.count(key)&&
-             a.neighbors.size()<m2::world::TerrainScene::MaxCells,"Celda de agua vecina incompatible");
-        const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
-        Need(a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes()+bytes<=StagingBudget,
-             "Precarga de agua fuera del presupuesto GPU");
+        Need(a.OwnsContext()&&Ready()&&a.map==cell.mapName&&!a.meshes.count(key),"Celda de agua vecina incompatible");
+        if(a.neighbors.count(key))return Progress::Complete;
+        if(!a.partialNeighbor){
+            Need(a.neighbors.size()<m2::world::TerrainScene::MaxCells,"Demasiadas celdas de agua en precarga");
+            const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
+            Need(a.stats.geometryBytes+a.stats.textureBytes+a.NeighborBytes()+bytes<=StagingBudget,
+                 "Precarga de agua fuera del presupuesto GPU");
+            a.partialNeighbor.emplace(Impl::NeighborUpload{key,{},0});
+        }
+        auto& pending=*a.partialNeighbor;
+        Need(pending.key==key,"La precarga de agua cambió de celda");
         State state;
-        auto& mesh=a.neighbors[key];
-        mesh.patches=data.patches;
-        a.UploadMesh(data.vertices,mesh);
-        return true;
-    }catch(const std::exception& cause){error=cause.what();return false;}
+        if(!a.StepMesh(data.vertices,pending.mesh,pending.offset,budget))return Progress::Pending;
+        pending.mesh.patches=data.patches;
+        a.neighbors.emplace(key,std::move(pending.mesh));
+        a.partialNeighbor.reset();
+        return Progress::Complete;
+    }catch(const std::exception& cause){
+        a.CancelPartialNeighbor();
+        error=cause.what();
+        return Progress::Failed;
+    }
 }
 void WaterView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,const CellReader& read,std::string& error){
@@ -213,6 +243,7 @@ bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,co
         return false;
     }
     State state;
+    a.CancelPartialNeighbor();
     try{
         std::size_t wanted=0,staging=a.NeighborBytes();
         for(const auto& [key,cell]:window){

@@ -17,6 +17,7 @@
     };
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
+    std::size_t neighborPeakTransferBytes=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
@@ -73,10 +74,14 @@
         const auto started=BeginModelUpload(ModelUpload::Neighbor);
         std::string error;
         const auto& cell=prepared.cells.at(key);
-        if(terrainView.StageNeighbor(cell,prepared.shadows.at(key),error)&&
-           waterView.StageNeighbor(cell,prepared.water.at(key),error)){
-            ++prepared.uploaded;
-        }else{
+        m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
+        const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
+        auto water=m2mapgl::Progress::Pending;
+        if(terrain==TerrainView::LoadProgress::Complete&&(budget.bytes&&budget.operations))
+            water=waterView.StepNeighbor(cell,prepared.water.at(key),budget,error);
+        neighborPeakTransferBytes=std::max(neighborPeakTransferBytes,StreamedTransferBytesPerTurn-budget.bytes);
+        if(water==m2mapgl::Progress::Complete)++prepared.uploaded;
+        if(terrain==TerrainView::LoadProgress::Failed||water==m2mapgl::Progress::Failed){
             terrainView.CancelNeighbors();
             waterView.CancelNeighbors();
             prepared.uploaded=0;

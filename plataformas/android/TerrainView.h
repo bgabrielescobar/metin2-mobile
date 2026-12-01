@@ -32,9 +32,10 @@ public:
     // or call CancelNeighbors to release all staged cells on failure.
     bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,std::string& error,const ShadowImages* prepared);
     void PublishWindow(const m2::world::TerrainScene&);
-    bool StageNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,std::string&);
-    void CancelNeighbors();
     enum class LoadProgress { Pending, Complete, Failed };
+    LoadProgress StepNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,
+                              m2mapgl::TransferBudget&,std::string&);
+    void CancelNeighbors();
     using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     // Keep the same CPU scene until committing or cancelling this upload.
     LoadProgress StepLoad(const m2::world::TerrainScene&,ShadowImages&,m2mapgl::TransferBudget&,std::string& error);
