@@ -22,7 +22,7 @@
         std::string digest;
         float fogSplit=0;
         unsigned uploadedFrames=0;
-        bool started=false;
+        bool started=false,framesReady=false;
     };
     static bool ReadWater(AAssetManager* manager,const std::string& map,
                           const m2::world::TerrainScene::CellMap& cells,PreparedWater& prepared,
@@ -83,12 +83,21 @@
             const auto count=std::min(MaxFramesPerTurn,WaterView::FrameCount-prepared.uploadedFrames);
             if(!waterView.UploadFrames(prepared.frames,count,terrainError))return MapInstallProgress::Failed;
             prepared.uploadedFrames+=count;
+            waterPeakTransferBytes=std::max(waterPeakTransferBytes,count*WaterView::FrameBytes);
+            return MapInstallProgress::Pending;
+        }
+        if(!prepared.framesReady){
+            if(!waterView.FinishFrames(terrainError))return MapInstallProgress::Failed;
+            prepared.framesReady=true;
             return MapInstallProgress::Pending;
         }
         if(!prepared.cells.empty()){
             const auto next=prepared.cells.begin();
-            if(!waterView.AddInitialCell(next->first,std::move(next->second),terrainError))return MapInstallProgress::Failed;
-            prepared.cells.erase(next);
+            m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
+            const auto progress=waterView.StepInitialCell(next->first,next->second,budget,terrainError);
+            waterPeakTransferBytes=std::max(waterPeakTransferBytes,StreamedTransferBytesPerTurn-budget.bytes);
+            if(progress==m2mapgl::Progress::Failed)return MapInstallProgress::Failed;
+            if(progress==m2mapgl::Progress::Complete)prepared.cells.erase(next);
             return MapInstallProgress::Pending;
         }
         if(!waterView.PublishInitial(terrainScene,terrainError))return MapInstallProgress::Failed;

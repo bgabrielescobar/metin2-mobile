@@ -634,7 +634,7 @@ struct GameResources::Impl {
             <<",\"points_ready\":"<<(world.pointsReady?"true":"false")<<",\"terrain_loaded\":"<<(terrainView.Ready()?"true":"false")
             <<",\"terrain_entry_pending\":"<<((terrainEntryUpload||
                 (terrainEntryJob&&!terrainEntryJob->cancelled->load(std::memory_order_relaxed)))?"true":"false")
-            <<",\"terrain_entry_cells_uploaded\":"<<(terrainEntryUpload&&terrainScene.Ready()?gpu.cells:terrainView.StagedCells())
+            <<",\"terrain_entry_cells_uploaded\":"<<(terrainEntryUpload&&terrainEntryUpload->stage!=TerrainEntryStage::Cells&&terrainScene.Ready()?gpu.cells:terrainView.StagedCells())
             <<",\"terrain_entry_cells_total\":"<<(terrainEntryUpload?
                 (terrainScene.Ready()?terrainScene.Cells().size():terrainEntryUpload->prepared.scene.Cells().size()):0)
             <<",\"terrain_entry_stage\":"<<Quote(TerrainEntryStageName())
@@ -646,6 +646,8 @@ struct GameResources::Impl {
             <<",\"terrain_entry_actor_models_uploaded\":"<<(terrainEntryUpload?actorView.Stats().models:0)
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_map_mesh_peak_transfer_bytes\":"<<terrainMapMeshPeakBytes
+            <<",\"terrain_cell_peak_transfer_bytes\":"<<terrainCellPeakTransferBytes
+            <<",\"terrain_water_peak_transfer_bytes\":"<<waterPeakTransferBytes
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
@@ -891,7 +893,7 @@ struct GameResources::Impl {
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
-        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=0;
+        terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=terrainCellPeakTransferBytes=waterPeakTransferBytes=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
         CancelDarkAuraAim();darkAuraSurfaces.clear();
@@ -2200,7 +2202,7 @@ struct GameResources::Impl {
     bool terrainRecoveryPending=false;
     std::optional<TerrainEntryJob> terrainEntryJob;
     std::optional<TerrainEntryUpload> terrainEntryUpload;
-    std::size_t terrainMapMeshPeakBytes=0;
+    std::size_t terrainMapMeshPeakBytes=0,terrainCellPeakTransferBytes=0,waterPeakTransferBytes=0;
     std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0,terrainEntryInstallPeakUs=0;
     const char* TerrainEntryStageName()const{
         if(!terrainEntryUpload)return terrainEntryJob?"preparing":"idle";
@@ -2380,7 +2382,9 @@ struct GameResources::Impl {
         auto& upload=*terrainEntryUpload;
         const auto started=std::chrono::steady_clock::now();
         const auto& scene=upload.target.recoveryRevision?terrainScene:upload.prepared.scene;
-        const auto progress=terrainView.StepLoad(scene,upload.prepared.shadows,terrainError);
+        m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
+        const auto progress=terrainView.StepLoad(scene,upload.prepared.shadows,budget,terrainError);
+        terrainCellPeakTransferBytes=std::max(terrainCellPeakTransferBytes,StreamedTransferBytesPerTurn-budget.bytes);
         const auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now()-started).count());
         terrainEntryPublishUs+=elapsed;
@@ -2496,7 +2500,7 @@ struct GameResources::Impl {
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
         try{
-            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=0;
+            terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=terrainCellPeakTransferBytes=waterPeakTransferBytes=0;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto* manager=activity?activity->assetManager:nullptr;
             TerrainEntryTarget target{world.vid,world.x,world.y,{}};

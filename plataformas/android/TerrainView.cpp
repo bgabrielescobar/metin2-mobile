@@ -1,4 +1,5 @@
 #include "TerrainView.h"
+#include "MapGpuUpload.h"
 #include "FogShader.h"
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -182,38 +183,62 @@ void main(){
         GLint maximum=0;glGetIntegerv(GL_MAX_TEXTURE_SIZE,&maximum);
         if(data.minimap.width>unsigned(maximum)||data.minimap.height>unsigned(maximum)){error="Textura fuera del límite del dispositivo.";return false;}return true;
     }
-    bool UploadValidated(const m2::world::TerrainData& data,Cell& cell,std::string& error,
-                         const m2::assets::DecodedTexture* shadow=nullptr){
-        std::vector<m2::world::TerrainVertex> vertices;
+    const m2::world::TerrainVertex* CellVertices(const m2::world::TerrainData& data,
+                                                std::vector<m2::world::TerrainVertex>& vertices)const{
         const auto* source=data.vertices.data();
         if(mapLocal){vertices=data.vertices;for(auto& v:vertices){v.x+=float(data.cellX*25600);v.y-=float(data.cellY*25600);}source=vertices.data();}
+        return source;
+    }
+    static void CellGeometry(const m2::world::TerrainData& data,Cell& cell,
+                             const m2::world::TerrainVertex* source,bool uploadIndices){
         glGenVertexArrays(1,&cell.vao);glBindVertexArray(cell.vao);glGenBuffers(1,&cell.vertices);glBindBuffer(GL_ARRAY_BUFFER,cell.vertices);
         glBufferData(GL_ARRAY_BUFFER,data.vertices.size()*sizeof(m2::world::TerrainVertex),source,GL_STATIC_DRAW);
         glGenBuffers(1,&cell.indices);glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,cell.indices);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint16_t),data.indices.data(),GL_STATIC_DRAW);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER,data.indices.size()*sizeof(std::uint16_t),uploadIndices?data.indices.data():nullptr,GL_STATIC_DRAW);
         using Vertex=m2::world::TerrainVertex;
         glEnableVertexAttribArray(0);glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,x)));
         glEnableVertexAttribArray(1);glVertexAttribPointer(1,2,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,u)));
         glEnableVertexAttribArray(2);glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(offsetof(Vertex,nx)));
+    }
+    static void CellMinimap(const m2::world::TerrainData& data,Cell& cell,const void* pixels){
         glActiveTexture(GL_TEXTURE0);
         glGenTextures(1,&cell.texture);glBindTexture(GL_TEXTURE_2D,cell.texture);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,data.minimap.width,data.minimap.height,0,GL_RGBA,GL_UNSIGNED_BYTE,data.minimap.rgba.data());
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,data.minimap.width,data.minimap.height,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    }
+    static void CellTiles(const m2::world::TerrainData& data,Cell& cell){
+        glActiveTexture(GL_TEXTURE0);
         glGenTextures(1,&cell.tiles);glBindTexture(GL_TEXTURE_2D,cell.tiles);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);glTexImage2D(GL_TEXTURE_2D,0,GL_R8UI,258,258,0,GL_RED_INTEGER,GL_UNSIGNED_BYTE,data.tiles.data());
+    }
+    static std::size_t CellBytes(const m2::world::TerrainData& data,bool shaded){
+        return data.vertices.size()*sizeof(m2::world::TerrainVertex)+data.indices.size()*sizeof(std::uint16_t)+
+            data.minimap.rgba.size()+data.tiles.size()+(shaded?256*256*4:0);
+    }
+    static void CountCell(const m2::world::TerrainData& data,Cell& cell){
+        cell.count=GLsizei(data.indices.size());
+        cell.geometry=data.vertices.size()*sizeof(m2::world::TerrainVertex)+data.indices.size()*sizeof(std::uint16_t);
+        cell.image=data.minimap.rgba.size()+data.tiles.size()+(cell.shadow?256*256*4:0);
+    }
+    bool UploadValidated(const m2::world::TerrainData& data,Cell& cell,std::string& error,
+                         const m2::assets::DecodedTexture* shadow=nullptr){
+        m2fxgl::TextureUnpackState unpack;
+        std::vector<m2::world::TerrainVertex> vertices;
+        CellGeometry(data,cell,CellVertices(data,vertices),true);
+        CellMinimap(data,cell,data.minimap.rgba.data());
+        CellTiles(data,cell);
         if(!cell.vao||!cell.vertices||!cell.indices||!cell.texture||!cell.tiles||glGetError()!=GL_NO_ERROR){error="Falló la carga gráfica del terreno.";Delete(cell);return false;}
         if(shadow){
             if(!ShadowTexture(*shadow,cell.shadow,error)){Delete(cell);return false;}
         }else if(shadowReader&&!ShadowTexture(data,shadowReader,cell.shadow,error)){Delete(cell);return false;}
-        cell.count=GLsizei(data.indices.size());cell.geometry=data.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint16_t);cell.image=data.minimap.rgba.size()+data.tiles.size()+(cell.shadow?256*256*4:0);return true;
+        CountCell(data,cell);
+        return true;
     }
     bool AddCell(const Key& key,const m2::world::TerrainData& data,std::map<Key,Cell>& target,
                  std::size_t& usedBytes,std::string& error,const m2::assets::DecodedTexture* shadow=nullptr){
         if(!Valid(data,error))return false;
-        const auto bytes=data.vertices.size()*sizeof(m2::world::TerrainVertex)+
-            data.indices.size()*sizeof(std::uint16_t)+data.minimap.rgba.size()+
-            data.tiles.size()+(shadow||shadowReader?256*256*4:0);
+        const auto bytes=CellBytes(data,shadow||shadowReader);
         if(usedBytes>Budget||bytes>Budget-usedBytes){
             error="El terreno excede el presupuesto GPU de 64 MiB.";
             return false;
@@ -289,7 +314,10 @@ void main(){
 struct TerrainView::StagedLoad {
     const m2::world::TerrainScene* source=nullptr;
     std::uint64_t revision=0;
-    std::size_t total=0;
+    std::size_t total=0,completed=0;
+    std::vector<m2::world::TerrainVertex> vertices;
+    std::size_t vertexBytes=0,indexBytes=0;
+    unsigned minimapRow=0;
     std::unique_ptr<Impl> view;
 };
 TerrainView::TerrainView():impl_(new Impl){}
@@ -313,7 +341,8 @@ bool TerrainView::Load(const m2::world::TerrainScene& scene,std::string& error){
     next->PublishWindow(scene);
     impl_.swap(next);return true;
 }
-TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,ShadowImages& shadows,std::string& error){
+TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& scene,ShadowImages& shadows,
+                                                m2mapgl::TransferBudget& budget,std::string& error){
     error.clear();
     try{
         if(eglGetCurrentContext()==EGL_NO_CONTEXT||!scene.Ready()||scene.Cells().size()>m2::world::TerrainScene::MaxCells)
@@ -334,17 +363,63 @@ TerrainView::LoadProgress TerrainView::StepLoad(const m2::world::TerrainScene& s
         auto& next=*staged_->view;
         if(staged_->source!=&scene||staged_->revision!=scene.Revision()||!next.OwnsContext())
             throw std::runtime_error("Cambió la escena durante la subida de terreno.");
-        if(next.cells.size()==staged_->total)return LoadProgress::Complete;
-        const auto cell=std::next(scene.Cells().begin(),next.cells.size());
+        auto& pending=*staged_;
+        if(pending.completed==pending.total)return LoadProgress::Complete;
+        const auto cell=std::next(scene.Cells().begin(),pending.completed);
+        const auto& data=cell->second;
         const auto shadow=shadows.find(cell->first);
         if(shadow==shadows.end())throw std::runtime_error("Falta la sombra de una celda de terreno.");
-        std::size_t usedBytes=next.stats.geometryBytes+next.stats.textureBytes;
-        if(impl_->OwnsContext())usedBytes+=impl_->stats.geometryBytes+impl_->stats.textureBytes;
-        if(!next.AddCell(cell->first,cell->second,next.cells,usedBytes,error,&shadow->second))throw std::runtime_error(error);
+        m2fxgl::TextureUnpackState unpack;
+        auto mesh=next.cells.find(cell->first);
+        if(mesh==next.cells.end()){
+            if(!Impl::Valid(data,error))throw std::runtime_error(error);
+            std::size_t used=next.stats.geometryBytes+next.stats.textureBytes;
+            if(impl_->OwnsContext())used+=impl_->stats.geometryBytes+impl_->stats.textureBytes+impl_->NeighborBytes();
+            if(used>Impl::Budget||Impl::CellBytes(data,true)>Impl::Budget-used)
+                throw std::runtime_error("El terreno excede el presupuesto GPU de 64 MiB.");
+            mesh=next.cells.try_emplace(cell->first).first;
+            next.CellVertices(data,pending.vertices);
+            Impl::CellGeometry(data,mesh->second,nullptr,false);
+            Impl::CellMinimap(data,mesh->second,nullptr);
+            if(!mesh->second.vao||!mesh->second.vertices||!mesh->second.indices||!mesh->second.texture||glGetError()!=GL_NO_ERROR)
+                throw std::runtime_error("No se pudo reservar la celda de terreno.");
+        }
+        auto& output=mesh->second;
+        const auto vertexBytes=data.vertices.size()*sizeof(m2::world::TerrainVertex);
+        const auto indexBytes=data.indices.size()*sizeof(std::uint16_t);
+        const auto* vertices=pending.vertices.empty()?data.vertices.data():pending.vertices.data();
+        m2mapgl::StepBuffer(output.vertices,vertices,vertexBytes,pending.vertexBytes,budget);
+        m2mapgl::StepBuffer(output.indices,data.indices.data(),indexBytes,pending.indexBytes,budget);
+        if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de geometría del terreno.");
+        if(pending.vertexBytes!=vertexBytes||pending.indexBytes!=indexBytes)return LoadProgress::Pending;
+
+        if(pending.minimapRow<data.minimap.height&&budget.operations){
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D,output.texture);
+            m2mapgl::StepRgbaRows(data.minimap,pending.minimapRow,budget);
+            if(glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida del minimapa.");
+        }
+        if(pending.minimapRow<data.minimap.height)return LoadProgress::Pending;
+
+        if(!output.tiles){
+            if(!budget.operations||budget.bytes<data.tiles.size())return LoadProgress::Pending;
+            Impl::CellTiles(data,output);
+            budget.Consume(data.tiles.size());
+            if(!output.tiles||glGetError()!=GL_NO_ERROR)throw std::runtime_error("Falló la subida de teselas del terreno.");
+        }
+        const auto shadowBytes=shadow->second.rgba.size();
+        if(!budget.operations||budget.bytes<shadowBytes)return LoadProgress::Pending;
+        if(!Impl::ShadowTexture(shadow->second,output.shadow,error))throw std::runtime_error(error);
+        budget.Consume(shadowBytes);
         shadows.erase(shadow);
+        Impl::CountCell(data,output);
         ++next.stats.uploads;
         next.Counts();
-        return next.cells.size()==staged_->total?LoadProgress::Complete:LoadProgress::Pending;
+        ++pending.completed;
+        pending.vertexBytes=pending.indexBytes=0;
+        pending.minimapRow=0;
+        pending.vertices.clear();
+        return pending.completed==pending.total?LoadProgress::Complete:LoadProgress::Pending;
     }catch(const std::exception& cause){
         CancelLoad();
         error=cause.what();
@@ -365,7 +440,7 @@ bool TerrainView::CommitLoad(std::uint64_t revision,const m2::world::TerrainShad
     CancelLoad();
     return true;
 }
-std::size_t TerrainView::StagedCells()const{return staged_?staged_->view->cells.size():0;}
+std::size_t TerrainView::StagedCells()const{return staged_?staged_->completed:0;}
 void TerrainView::CancelLoad(){staged_.reset();}
 bool TerrainView::StageNeighbor(const m2::world::TerrainData& cell,const m2::assets::DecodedTexture& shadow,std::string& error){
     auto& a=*impl_;

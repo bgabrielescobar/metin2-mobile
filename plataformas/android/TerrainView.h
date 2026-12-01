@@ -18,6 +18,7 @@ struct TerrainViewStats {
 };
 struct TerrainMaterial {m2::assets::DecodedTexture image;std::array<float,4> uv{};};
 // Original cells share one camera and retain original cell textures.
+namespace m2mapgl { struct TransferBudget; }
 class TerrainView {
 public:
     TerrainView();
@@ -36,7 +37,7 @@ public:
     enum class LoadProgress { Pending, Complete, Failed };
     using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     // Keep the same CPU scene until committing or cancelling this upload.
-    LoadProgress StepLoad(const m2::world::TerrainScene&,ShadowImages&,std::string& error);
+    LoadProgress StepLoad(const m2::world::TerrainScene&,ShadowImages&,m2mapgl::TransferBudget&,std::string& error);
     bool CommitLoad(std::uint64_t revision,const m2::world::TerrainShadowLight&,ShadowReader,std::string& error);
     std::size_t StagedCells()const;
     void CancelLoad();

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <optional>
 #include <stdexcept>
 namespace {
 using Key=m2::world::TerrainScene::CellKey;
@@ -23,15 +24,18 @@ struct WaterView::Impl {
     EGLContext context=EGL_NO_CONTEXT;
     EGLDisplay display=EGL_NO_DISPLAY;
     unsigned uploadedFrames=0;
+    bool framesReady=false;
+    std::optional<Key> initialCell;
+    std::size_t initialCellOffset=0;
     bool OwnsContext()const{
         return context!=EGL_NO_CONTEXT&&context==eglGetCurrentContext()&&display==eglGetCurrentDisplay();
     }
-    void UploadMesh(const std::vector<m2::world::WaterVertex>& vertices,Mesh& mesh){
+    void UploadMesh(const std::vector<m2::world::WaterVertex>& vertices,Mesh& mesh,bool transfer=true){
         mesh.vertices=unsigned(vertices.size());
         if(!mesh.vertices)return;
         glGenVertexArrays(1,&mesh.vao);glBindVertexArray(mesh.vao);
         glGenBuffers(1,&mesh.buffer);glBindBuffer(GL_ARRAY_BUFFER,mesh.buffer);
-        glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(m2::world::WaterVertex),vertices.data(),GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER,vertices.size()*sizeof(m2::world::WaterVertex),transfer?vertices.data():nullptr,GL_STATIC_DRAW);
         glEnableVertexAttribArray(0);glEnableVertexAttribArray(1);
         glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(m2::world::WaterVertex),nullptr);
         glVertexAttribPointer(1,4,GL_UNSIGNED_BYTE,GL_TRUE,sizeof(m2::world::WaterVertex),reinterpret_cast<void*>(12));
@@ -104,8 +108,9 @@ bool WaterView::UploadFrames(Frames& frames,unsigned count,std::string& error){
         return false;
     }
     State state;
+    m2fxgl::TextureUnpackState unpack;
     glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
-    glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
     const auto end=a.uploadedFrames+count;
     for(;a.uploadedFrames<end;++a.uploadedFrames){
         auto& image=frames[a.uploadedFrames];
@@ -117,36 +122,64 @@ bool WaterView::UploadFrames(Frames& frames,unsigned count,std::string& error){
         if(glGetError()!=GL_NO_ERROR){error="Falló la subida de una capa del agua";return false;}
         image={};
     }
-    if(a.uploadedFrames==FrameCount){
-        glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
-        a.stats.anisotropy=Anisotropy();
-        if(a.stats.anisotropy>1)glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,a.stats.anisotropy);
-        if(glGetError()!=GL_NO_ERROR){error="Falló la configuración de las texturas del agua";return false;}
-    }
     return true;
 }
-bool WaterView::AddInitialCell(Key key,m2::world::WaterCell&& data,std::string& error){
+bool WaterView::FinishFrames(std::string& error){
+    auto& a=*impl_;
+    error.clear();
+    if(!a.OwnsContext()||!a.texture||a.uploadedFrames!=FrameCount||a.framesReady){
+        error="Faltan fotogramas para publicar el agua";
+        return false;
+    }
+    State state;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT);
+    a.stats.anisotropy=Anisotropy();
+    if(a.stats.anisotropy>1)glTexParameterf(GL_TEXTURE_2D_ARRAY,0x84fe,a.stats.anisotropy);
+    if(glGetError()!=GL_NO_ERROR){error="Falló la configuración de las texturas del agua";return false;}
+    a.framesReady=true;
+    return true;
+}
+m2mapgl::Progress WaterView::StepInitialCell(Key key,m2::world::WaterCell& data,m2mapgl::TransferBudget& budget,
+                                          std::string& error){
+    using m2mapgl::Progress;
     auto& a=*impl_;
     error.clear();
     try{
-        Need(a.OwnsContext()&&a.program&&a.uploadedFrames==FrameCount&&a.map.empty()&&
-             a.meshes.size()<m2::world::TerrainScene::MaxCells&&!a.meshes.count(key),"Celda de agua incompatible");
+        Need(a.OwnsContext()&&a.program&&a.framesReady&&a.map.empty()&&(!a.initialCell||*a.initialCell==key),
+             "Celda de agua incompatible");
         const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);
-        Need(a.stats.geometryBytes+a.stats.textureBytes+bytes<=GpuBudget,"Agua fuera del presupuesto GPU");
         State state;
-        a.AddMesh(std::move(data),a.meshes[key]);
+        if(!a.initialCell){
+            Need(a.meshes.size()<m2::world::TerrainScene::MaxCells&&!a.meshes.count(key),"Celda de agua duplicada");
+            Need(a.stats.geometryBytes+a.stats.textureBytes+bytes<=GpuBudget,"Agua fuera del presupuesto GPU");
+            a.UploadMesh(data.vertices,a.meshes[key],false);
+            a.initialCell=key;
+        }
+        auto& mesh=a.meshes.at(key);
+        m2mapgl::StepBuffer(mesh.buffer,data.vertices.data(),bytes,a.initialCellOffset,budget);
+        Need(glGetError()==GL_NO_ERROR,"Falló la subida de geometría del agua");
+        if(a.initialCellOffset!=bytes)return Progress::Pending;
+        mesh.patches=std::move(data.patches);
+        a.initialCell.reset();
+        a.initialCellOffset=0;
         a.stats.geometryBytes+=bytes;
         ++a.stats.uploads;
-        return true;
-    }catch(const std::exception& cause){error=cause.what();Destroy();return false;}
+        return Progress::Complete;
+    }catch(const std::exception& cause){
+        error=cause.what();
+        Destroy();
+        return Progress::Failed;
+    }
 }
 bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string& error){
     auto& a=*impl_;
-    if(!a.OwnsContext()||!scene.Ready()||!a.map.empty()||a.meshes.size()!=scene.Cells().size()||
+    if(!a.OwnsContext()||!a.framesReady||a.initialCell||!scene.Ready()||!a.map.empty()||a.meshes.size()!=scene.Cells().size()||
        !std::all_of(a.meshes.begin(),a.meshes.end(),[&](const auto& entry){return scene.Cells().count(entry.first)!=0;})){
         error="Ventana inicial de agua incompleta";
         return false;

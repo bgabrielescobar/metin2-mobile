@@ -1,4 +1,5 @@
 #pragma once
+#include "MapGpuUpload.h"
 #include <m2/world/WaterGeometry.h>
 #include <m2/world/TerrainScene.h>
 #include <m2/world/FogEnvironment.h>
@@ -21,7 +22,9 @@ public:
     WaterView();~WaterView();
     bool Begin(std::string&);
     bool UploadFrames(Frames&,unsigned count,std::string&);
-    bool AddInitialCell(m2::world::TerrainScene::CellKey,m2::world::WaterCell&&,std::string&);
+    bool FinishFrames(std::string&);
+    m2mapgl::Progress StepInitialCell(m2::world::TerrainScene::CellKey,m2::world::WaterCell&,
+                                       m2mapgl::TransferBudget&,std::string&);
     bool PublishInitial(const m2::world::TerrainScene&,std::string&);
     bool StageNeighbor(const m2::world::TerrainData&,const m2::world::WaterCell&,std::string&);
     void CancelNeighbors();

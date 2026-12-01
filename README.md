@@ -1,3 +1,7 @@
+# Hito 202 · Terreno y agua por bloques de GPU
+
+Android **1.0.162** aplica el presupuesto de transferencia por fotograma al terreno y al agua al entrar al mapa o recuperarlo. [Detalle del hito](HITO-202.md).
+
 # Hito 201 · Edificios y árboles por bloques de GPU
 
 Android **1.0.161** limita a 2 MiB por fotograma la transferencia de geometría y texturas de edificios y árboles. [Detalle del hito](HITO-201.md) · [Resumen de los hitos 151–200](RESUMEN-HITOS-151-200.md).

@@ -28,6 +28,16 @@ inline std::size_t MipBytes(unsigned width,unsigned height){
     }
 }
 
+inline void StepRgbaRows(const m2::assets::DecodedTexture& image,unsigned& row,TransferBudget& budget){
+    if(row==image.height||!budget.operations)return;
+    const auto rowBytes=std::size_t(image.width)*4;
+    const auto rows=static_cast<unsigned>(std::min<std::size_t>(image.height-row,budget.bytes/rowBytes));
+    if(!rows)return;
+    glTexSubImage2D(GL_TEXTURE_2D,0,0,row,image.width,rows,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data()+row*rowBytes);
+    row+=rows;
+    budget.Consume(rows*rowBytes);
+}
+
 // The texture map owns the GL name as soon as it is allocated. A canceled
 // map load destroys it together with the other resources of that view.
 struct TextureCursor {
@@ -49,8 +59,7 @@ struct TextureCursor {
                 return Progress::Failed;
             }
             const auto rowBytes=std::size_t(image.width)*4;
-            const auto rows=static_cast<unsigned>(std::min<std::size_t>(image.height-row,budget.bytes/rowBytes));
-            if(row<image.height&&!rows)return Progress::Pending;
+            if(row<image.height&&budget.bytes<rowBytes)return Progress::Pending;
 
             glActiveTexture(GL_TEXTURE0);
             glBindSampler(0,0);
@@ -75,14 +84,11 @@ struct TextureCursor {
             }else glBindTexture(GL_TEXTURE_2D,textures.at(front->first));
 
             if(row<image.height){
-                glTexSubImage2D(GL_TEXTURE_2D,0,0,row,image.width,rows,GL_RGBA,GL_UNSIGNED_BYTE,
-                                image.rgba.data()+row*rowBytes);
-                budget.Consume(rows*rowBytes);
+                StepRgbaRows(image,row,budget);
                 if(glGetError()!=GL_NO_ERROR){
                     error="No se pudo subir una textura de mapa";
                     return Progress::Failed;
                 }
-                row+=rows;
                 if(row<image.height||!budget.bytes)return Progress::Pending;
                 continue;
             }
