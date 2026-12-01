@@ -41,8 +41,11 @@ public:
     bool PlanNeighbor(CellKey target,NeighborPlan&)const;
     static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,CellMap&,std::string&,
                               const std::atomic_bool* cancelled=nullptr);
+    using NeighborSink=std::function<bool(CellKey,TerrainData&&)>;
+    static bool ReadNeighbors(const ResourceReader&,const NeighborPlan&,const NeighborSink&,std::string&,
+                              const std::atomic_bool* cancelled=nullptr);
     bool UpdatePrepared(const NeighborPlan&,CellMap&&,std::int32_t worldX,std::int32_t worldY,std::string&,
-                        const WindowCheck& check={});
+                        const WindowCheck& check={},const ResourceReader& fallback={});
     const TerrainData& Center()const;
     const CellMap& Cells()const{return cells_;}
     std::uint64_t Revision()const{return revision_;}

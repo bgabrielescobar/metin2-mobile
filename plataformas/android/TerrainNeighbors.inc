@@ -7,33 +7,52 @@
         std::map<std::string,std::string> resources;
         std::size_t uploaded=0;
         bool uploadFailed=false;
-        bool ready=false;
+    };
+    struct PreparedNeighborCell {
+        m2::world::TerrainScene::CellKey key;
+        m2::world::TerrainData terrain;
+        m2::assets::DecodedTexture shadow;
+        std::vector<std::uint8_t> tint;
+        m2::world::WaterCell water;
+        std::map<std::string,std::string> resources;
+    };
+    struct NeighborInbox {
+        std::mutex mutex;
+        std::vector<PreparedNeighborCell> cells;
     };
     struct NeighborJob {
         m2::world::TerrainScene::CellKey target;
         std::uint64_t revision;
         std::shared_ptr<std::atomic_bool> cancelled;
-        std::future<PreparedNeighbors> result;
+        std::shared_ptr<NeighborInbox> inbox;
+        std::future<void> result;
     };
     std::optional<NeighborJob> neighborJob;
     std::optional<PreparedNeighbors> preparedNeighbors;
     std::size_t neighborPeakTransferBytes=0;
-    std::uint64_t neighborPartialReusedBytes=0;
+    std::uint64_t neighborPartialReusedBytes=0,neighborPartialCpuHits=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
-        if(!neighborJob||neighborJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-        auto job=std::move(*neighborJob);
-        neighborJob.reset();
-        if(job.cancelled->load(std::memory_order_relaxed)||job.revision!=terrainScene.Revision())return;
-        try{
-            preparedNeighbors=job.result.get();
-        }catch(const std::exception&){
-            // Suppress further speculation for this target until it changes.
-            auto& failed=preparedNeighbors.emplace();
-            failed.plan.target=job.target;
-            failed.plan.revision=job.revision;
+        if(!neighborJob)return;
+        auto& job=*neighborJob;
+        const bool finished=job.result.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+        if(preparedNeighbors&&!job.cancelled->load(std::memory_order_relaxed)&&job.revision==terrainScene.Revision()){
+            std::vector<PreparedNeighborCell> cells;
+            {
+                std::lock_guard<std::mutex> lock(job.inbox->mutex);
+                cells.swap(job.inbox->cells);
+            }
+            auto& prepared=*preparedNeighbors;
+            for(auto& cell:cells){
+                prepared.shadows.emplace(cell.key,std::move(cell.shadow));
+                prepared.actorTints.emplace(cell.key,std::move(cell.tint));
+                prepared.water.emplace(cell.key,std::move(cell.water));
+                prepared.resources.merge(cell.resources);
+                prepared.cells.emplace(cell.key,std::move(cell.terrain));
+            }
         }
+        if(finished)neighborJob.reset();
     }
     void CancelNeighborLoad(){
         terrainView.CancelNeighbors();
@@ -46,36 +65,37 @@
         CancelNeighborLoad();
         neighborJob.reset();
     }
-    static PreparedNeighbors ReadNeighborLoad(AAssetManager* manager,const TerrainPacks& packs,
-        m2::world::TerrainScene::NeighborPlan plan,const std::atomic_bool& cancelled){
-        PreparedNeighbors result;
+    static void ReadNeighborLoad(AAssetManager* manager,const TerrainPacks& packs,
+                                 const m2::world::TerrainScene::NeighborPlan& plan,
+                                 NeighborInbox& inbox,const std::atomic_bool& cancelled){
+        std::map<std::string,std::string> resources;
         std::string error;
-        const auto read=TerrainReader(packs,result.resources,&cancelled);
+        const auto read=TerrainReader(packs,resources,&cancelled);
         const auto shadow=TerrainShadowReader(manager,&cancelled);
         const auto water=WaterReader(manager,&cancelled);
-        result.plan=std::move(plan);
-        if(!m2::world::TerrainScene::ReadNeighbors(read,result.plan,result.cells,error,&cancelled))return result;
-        for(const auto& key:result.plan.missing){
-            const auto& cell=result.cells.at(key);
-            if(!shadow(cell,result.shadows[key],error)||
-               !ReadActorShadowCell(manager,cell,result.actorTints[key],error,&cancelled)||
-               !water(cell,result.water[key],error)){
-                result.cells.clear();result.shadows.clear();result.actorTints.clear();result.water.clear();result.resources.clear();
-                return result;
-            }
-        }
-        result.ready=true;
-        return result;
+        const auto receive=[&](auto key,m2::world::TerrainData&& terrain){
+            PreparedNeighborCell cell;
+            cell.key=key;
+            cell.terrain=std::move(terrain);
+            if(!shadow(cell.terrain,cell.shadow,error)||
+               !ReadActorShadowCell(manager,cell.terrain,cell.tint,error,&cancelled)||
+               !water(cell.terrain,cell.water,error)||cancelled.load(std::memory_order_relaxed))return false;
+            cell.resources.swap(resources);
+            std::lock_guard<std::mutex> lock(inbox.mutex);
+            inbox.cells.push_back(std::move(cell));
+            return true;
+        };
+        m2::world::TerrainScene::ReadNeighbors(read,plan,receive,error,&cancelled);
     }
     void AdvanceNeighborUpload(){
-        if(!preparedNeighbors||!preparedNeighbors->ready||preparedNeighbors->uploadFailed||
+        if(!preparedNeighbors||preparedNeighbors->uploadFailed||
            preparedNeighbors->plan.revision!=terrainScene.Revision())return;
         auto& prepared=*preparedNeighbors;
-        if(prepared.uploaded>=prepared.plan.missing.size()||DeferModelUpload(ModelUpload::Neighbor))return;
+        if(prepared.uploaded>=prepared.cells.size()||DeferModelUpload(ModelUpload::Neighbor))return;
         const auto started=BeginModelUpload(ModelUpload::Neighbor);
         m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
         constexpr unsigned MaxCellsPerTurn=3;
-        for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.plan.missing.size()&&
+        for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.cells.size()&&
                              budget.bytes&&budget.operations;++count){
             const auto& key=prepared.plan.missing[prepared.uploaded];
             const auto& cell=prepared.cells.at(key);
@@ -193,11 +213,13 @@
         const auto revision=plan.revision;
         try{
             auto cancelled=std::make_shared<std::atomic_bool>(false);
+            auto inbox=std::make_shared<NeighborInbox>();
+            preparedNeighbors.emplace().plan=plan;
             auto result=std::async(std::launch::async,
-                [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),plan=std::move(plan),cancelled]() mutable {
-                    return ReadNeighborLoad(manager,packs,std::move(plan),*cancelled);
+                [manager=activity?activity->assetManager:nullptr,packs=MapPacks(),plan=std::move(plan),inbox,cancelled]{
+                    ReadNeighborLoad(manager,packs,plan,*inbox,*cancelled);
                 });
-            neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(result)});
+            neighborJob.emplace(NeighborJob{target,revision,std::move(cancelled),std::move(inbox),std::move(result)});
             ++neighborLoads;
             if(followingRoute)++neighborRouteLoads;
         }catch(const std::exception&){
@@ -210,12 +232,13 @@
         const auto revision=terrainScene.Revision();
         PollNeighborLoad();
         std::optional<PreparedNeighbors> cached;
-        if(preparedNeighbors&&preparedNeighbors->ready){
+        if(preparedNeighbors&&!preparedNeighbors->cells.empty()){
             m2::world::TerrainScene::NeighborPlan target;
             if(terrainScene.PlanNeighbor(worldX,worldY,target)&&target.revision==preparedNeighbors->plan.revision&&
                target.target==preparedNeighbors->plan.target){
                 cached=std::move(preparedNeighbors);
                 preparedNeighbors.reset();
+                if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
             }
         }
         if(!cached){
@@ -225,11 +248,13 @@
             const auto size=m2::world::MapTerrain::CellSize;
             if(x<0||y<0||x/size!=center.cellX||y/size!=center.cellY)CancelNeighborLoad();
         }
-        auto water=WaterReader();
+        const auto read=TerrainReader();
+        const auto readWater=WaterReader();
+        auto water=readWater;
         if(cached){
-            water=[&cached](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
+            water=[&cached,&readWater](const m2::world::TerrainData& cell,m2::world::WaterCell& out,std::string& error){
                 auto node=cached->water.extract({cell.cellX,cell.cellY});
-                if(node.empty()){error="Falta el agua de una celda precargada";return false;}
+                if(node.empty())return readWater(cell,out,error);
                 out=std::move(node.mapped());
                 return true;
             };
@@ -243,9 +268,10 @@
                 terrainView.PrepareWindow(window,error,cached?&cached->shadows:nullptr,reusedBytes)&&
                 waterView.PrepareWindow(window,water,error,cached.has_value(),reusedBytes);
         };
+        const bool partial=cached&&cached->cells.size()<cached->plan.missing.size();
         const bool updated=cached?
-            terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError,check):
-            terrainScene.Update(TerrainReader(),worldX,worldY,terrainError,check);
+            terrainScene.UpdatePrepared(cached->plan,std::move(cached->cells),worldX,worldY,terrainError,check,read):
+            terrainScene.Update(read,worldX,worldY,terrainError,check);
         if(!updated){
             CancelNeighborLoad();
             if(checkedWindow)++neighborRejectedWindows;
@@ -259,6 +285,7 @@
         if(cached){
             records.merge(cached->resources);
             ++neighborHits;
+            if(partial)++neighborPartialCpuHits;
             neighborPartialReusedBytes+=reusedBytes;
             if(cached->uploaded==cached->plan.missing.size())++neighborGpuHits;
         }

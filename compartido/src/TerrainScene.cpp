@@ -104,10 +104,20 @@ bool TerrainScene::PlanNeighbor(CellKey target,NeighborPlan& plan)const{
 }
 bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan& plan,CellMap& output,
                                  std::string& error,const std::atomic_bool* cancelled){
+    CellMap pending;
+    const NeighborSink store=[&](CellKey key,TerrainData&& data){
+        pending.emplace(key,std::move(data));
+        return true;
+    };
+    if(!ReadNeighbors(reader,plan,store,error,cancelled))return false;
+    output=std::move(pending);
+    return true;
+}
+bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan& plan,const NeighborSink& receive,
+                                 std::string& error,const std::atomic_bool* cancelled){
     error.clear();
     try{
-        Need(bool(plan.source),"Falta el mapa validado para leer las celdas vecinas");
-        CellMap pending;
+        Need(bool(plan.source)&&bool(receive),"Falta el mapa validado o el receptor de celdas vecinas");
         std::size_t remaining=plan.availableBytes;
         for(const auto& key:plan.missing){
             Need(!cancelled||!cancelled->load(std::memory_order_relaxed),"Precarga de terreno cancelada");
@@ -117,21 +127,20 @@ bool TerrainScene::ReadNeighbors(const ResourceReader& reader,const NeighborPlan
             const auto bytes=Bytes(data);
             Need(bytes<=remaining,"La precarga del terreno excede el presupuesto CPU de 64 MiB");
             remaining-=bytes;
-            pending.emplace(key,std::move(data));
+            if(!receive(key,std::move(data)))return false;
         }
-        output=std::move(pending);
         return true;
     }catch(const std::exception& cause){error=cause.what();return false;}
 }
 bool TerrainScene::UpdatePrepared(const NeighborPlan& plan,CellMap&& cells,std::int32_t worldX,std::int32_t worldY,
-                                  std::string& error,const WindowCheck& check){
+                                  std::string& error,const WindowCheck& check,const ResourceReader& fallback){
     unsigned x=0,y=0;
     if(!Ready()||!map_||plan.source!=map_||plan.revision!=revision_||!SameMap(plan.map,Center())||
        !Position(Center(),worldX,worldY,x,y)||plan.target!=CellKey{x,y}||plan.target==center_){
         error="La precarga no corresponde a la ventana actual del terreno";
         return false;
     }
-    return Build({},*map_,UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells,check);
+    return Build(fallback,*map_,UpdateSeed(Center(),x,y,worldX,worldY),true,error,nullptr,&cells,check);
 }
 bool TerrainScene::Build(const ResourceReader& reader,const MapTerrain::Map& source,TerrainData seed,bool reuse,std::string& error,
                          const std::atomic_bool* cancelled,CellMap* prepared,const WindowCheck& check){
@@ -155,11 +164,11 @@ bool TerrainScene::Build(const ResourceReader& reader,const MapTerrain::Map& sou
             }
             TerrainData data;
             if(key==nextCenter&&!seed.vertices.empty())data=std::move(seed);
-            else if(prepared){
+            else if(prepared&&prepared->count(key)){
                 auto node=prepared->extract(key);
-                Need(!node.empty(),"Falta una celda de terreno precargada");
                 data=std::move(node.mapped());
             }else{
+                Need(bool(reader),"Falta una celda de terreno precargada");
                 std::string cause;
                 if(!ReadCell(reader,source,info,key,data,cause,cancelled))
                     throw std::runtime_error("No se pudo cargar la celda vecina: "+cause);

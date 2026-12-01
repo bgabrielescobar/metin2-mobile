@@ -730,8 +730,11 @@ struct GameResources::Impl {
             <<",\"scene_neighbor_cells_uploaded\":"<<(preparedNeighbors?preparedNeighbors->uploaded:0)
             <<",\"scene_neighbor_peak_transfer_bytes\":"<<neighborPeakTransferBytes
             <<",\"scene_neighbor_partial_reused_bytes\":"<<neighborPartialReusedBytes
+            <<",\"scene_neighbor_partial_cpu_hits\":"<<neighborPartialCpuHits
+            <<",\"scene_neighbor_cells_prepared\":"<<(preparedNeighbors?preparedNeighbors->cells.size():0)
             <<",\"scene_neighbor_pending\":"<<(neighborJob&&!neighborJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
-            <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&preparedNeighbors->ready?"true":"false")
+            <<",\"scene_neighbor_ready\":"<<(preparedNeighbors&&!preparedNeighbors->cells.empty()&&
+                preparedNeighbors->cells.size()==preparedNeighbors->plan.missing.size()?"true":"false")
             <<",\"scene_gpu_cells\":"<<gpu.cells<<",\"scene_vertices\":"<<gpu.vertices<<",\"scene_indices\":"<<gpu.indices
             <<",\"terrain_material_layers\":"<<gpu.materialLayers<<",\"terrain_anisotropy\":"<<gpu.anisotropy<<",\"terrain_material_manifest\":"<<Quote(terrainMaterialsSha)
             <<",\"scene_draws\":"<<gpu.draws<<",\"scene_uploads\":"<<gpu.uploads<<",\"scene_evictions\":"<<gpu.evictions
@@ -892,7 +895,7 @@ struct GameResources::Impl {
         CancelTerrainEntry(false);
         terrainRecoveryPending=false;
         CancelNeighborLoad();neighborHits=neighborLoads=neighborRouteLoads=neighborGpuHits=neighborRejectedWindows=0;
-        neighborPeakTransferBytes=neighborPartialReusedBytes=0;
+        neighborPeakTransferBytes=neighborPartialReusedBytes=neighborPartialCpuHits=0;
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();

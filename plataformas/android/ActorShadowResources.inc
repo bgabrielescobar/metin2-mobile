@@ -18,9 +18,12 @@
             if(actorShadowMap==cell->mapName&&actorShadowCells.count(key))continue;
             if(prepared){
                 auto node=prepared->extract(key);
-                if(node.empty()){error="Falta el tinte de una celda precargada";return false;}
-                next.insert(std::move(node));
-            }else if(!ReadActorShadowCell(manager,*cell,next[key],error))return false;
+                if(!node.empty()){
+                    next.insert(std::move(node));
+                    continue;
+                }
+            }
+            if(!ReadActorShadowCell(manager,*cell,next[key],error))return false;
         }
         return true;
     }

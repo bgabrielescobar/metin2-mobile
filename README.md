@@ -1,3 +1,7 @@
+# Hito 206 · Precarga progresiva de celdas vecinas
+
+Android **1.0.166** puede aprovechar cada celda vecina en cuanto se prepara, incluso mientras el trabajo de lectura sigue activo. [Detalle del hito](HITO-206.md).
+
 # Hito 205 · Prioridad de precarga en los cruces
 
 Android **1.0.165** prepara primero las celdas vecinas más próximas al punto previsto de cruce. [Detalle del hito](HITO-205.md).

@@ -374,7 +374,11 @@ void main(){
                 if(cell->mapName!=mapName||cell->baseX!=baseX||cell->baseY!=baseY)
                     throw std::runtime_error("Celda de otro mapa.");
                 if(cells.count(key)||neighbors.count(key))continue;
-                const auto* shadow=prepared?&prepared->at(key):nullptr;
+                const m2::assets::DecodedTexture* shadow=nullptr;
+                if(prepared){
+                    const auto image=prepared->find(key);
+                    if(image!=prepared->end())shadow=&image->second;
+                }
                 if(!AddCell(key,*cell,neighbors,usedBytes,error,shadow))return false;
             }
             return true;
