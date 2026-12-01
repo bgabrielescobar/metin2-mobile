@@ -234,6 +234,23 @@ m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,con
         return Progress::Failed;
     }
 }
+void WaterView::RetainNeighbors(const m2::world::TerrainScene::CellMap& retained){
+    auto& a=*impl_;
+    if(retained.empty()){
+        a.CancelNeighbors();
+        return;
+    }
+    if(a.partialNeighbor&&!retained.count(a.partialNeighbor->key))a.CancelPartialNeighbor();
+    const bool ownsContext=a.OwnsContext();
+    for(auto it=a.neighbors.begin();it!=a.neighbors.end();){
+        if(retained.count(it->first)){
+            ++it;
+            continue;
+        }
+        if(ownsContext)a.Release(it->second);
+        it=a.neighbors.erase(it);
+    }
+}
 void WaterView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,const CellReader& read,
                                std::string& error,bool fromPrefetch,std::size_t& reusedBytes){

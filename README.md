@@ -1,3 +1,7 @@
+# Hito 209 · Reutilización de GPU al cambiar de cruce
+
+Android **1.0.169** conserva las subidas de terreno y agua de las celdas que todavía necesita el nuevo cruce. [Detalle del hito](HITO-209.md).
+
 # Hito 208 · Reutilización al cambiar el cruce previsto
 
 Android **1.0.168** conserva las celdas preparadas que también necesita el nuevo cruce. [Detalle del hito](HITO-208.md).

@@ -33,6 +33,7 @@
     std::size_t neighborPeakTransferBytes=0;
     float neighborPlanLookAhead=0;
     std::uint64_t neighborPartialReusedBytes=0,neighborPartialCpuHits=0,neighborRetargetReusedCells=0;
+    std::uint64_t neighborRetargetGpuCells=0;
     std::uint64_t neighborLoads=0,neighborRouteLoads=0,neighborHits=0,neighborGpuHits=0,neighborRejectedWindows=0;
 
     void PollNeighborLoad(){
@@ -228,8 +229,6 @@
         });
     }
     void RetargetNeighborLoad(m2::world::TerrainScene::NeighborPlan plan,float lookAhead){
-        terrainView.CancelNeighbors();
-        waterView.CancelNeighbors();
         if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
 
         PreparedNeighbors next;
@@ -246,10 +245,26 @@
                 next.actorTints.insert(previous.actorTints.extract(key));
                 next.water.insert(previous.water.extract(key));
                 next.resources.insert(previous.resources.extract(key));
-                next.uploadOrder.push_back(key);
+            }
+            for(std::size_t i=0;i<previous.uploaded;++i){
+                const auto key=previous.uploadOrder[i];
+                if(next.cells.count(key))next.uploadOrder.push_back(key);
+            }
+            next.uploaded=next.uploadOrder.size();
+            // Finish the retained cell in progress before starting another reservation.
+            if(!previous.uploadFailed&&previous.uploaded<previous.uploadOrder.size()){
+                const auto key=previous.uploadOrder[previous.uploaded];
+                if(next.cells.count(key))next.uploadOrder.push_back(key);
+            }
+            for(const auto& key:next.plan.missing){
+                if(next.cells.count(key)&&std::find(next.uploadOrder.begin(),next.uploadOrder.end(),key)==next.uploadOrder.end())
+                    next.uploadOrder.push_back(key);
             }
             neighborRetargetReusedCells+=next.cells.size();
+            neighborRetargetGpuCells+=next.uploaded;
         }
+        terrainView.RetainNeighbors(next.cells);
+        waterView.RetainNeighbors(next.cells);
         preparedNeighbors=std::move(next);
         neighborPlanLookAhead=lookAhead;
     }

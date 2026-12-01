@@ -36,6 +36,7 @@ public:
     enum class LoadProgress { Pending, Complete, Failed };
     LoadProgress StepNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,
                               m2mapgl::TransferBudget&,std::string&);
+    void RetainNeighbors(const m2::world::TerrainScene::CellMap&);
     void CancelNeighbors();
     using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
     // Keep the same CPU scene until committing or cancelling this upload.

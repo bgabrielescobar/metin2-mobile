@@ -28,6 +28,7 @@ public:
     bool PublishInitial(const m2::world::TerrainScene&,std::string&);
     m2mapgl::Progress StepNeighbor(const m2::world::TerrainData&,const m2::world::WaterCell&,
                                    m2mapgl::TransferBudget&,std::string&);
+    void RetainNeighbors(const m2::world::TerrainScene::CellMap&);
     void CancelNeighbors();
     // As with terrain, staged cells stay separate until the scene commits.
     bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,const CellReader&,std::string&,

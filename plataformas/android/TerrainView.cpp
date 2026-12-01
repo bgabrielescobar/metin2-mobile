@@ -518,6 +518,23 @@ TerrainView::LoadProgress TerrainView::StepNeighbor(const m2::world::TerrainData
         return LoadProgress::Failed;
     }
 }
+void TerrainView::RetainNeighbors(const m2::world::TerrainScene::CellMap& retained){
+    auto& a=*impl_;
+    if(retained.empty()){
+        a.CancelNeighbors();
+        return;
+    }
+    if(a.partialNeighbor&&!retained.count(a.partialNeighbor->key))a.CancelPartialNeighbor();
+    const bool ownsContext=a.OwnsContext();
+    for(auto it=a.neighbors.begin();it!=a.neighbors.end();){
+        if(retained.count(it->first)){
+            ++it;
+            continue;
+        }
+        if(ownsContext)Impl::Delete(it->second);
+        it=a.neighbors.erase(it);
+    }
+}
 void TerrainView::CancelNeighbors(){impl_->CancelNeighbors();}
 bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,std::string& error,
                                 const ShadowImages* prepared,std::size_t& reusedBytes){
