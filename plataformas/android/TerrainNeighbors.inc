@@ -1,6 +1,6 @@
     struct PreparedNeighbors {
         m2::world::TerrainScene::NeighborPlan plan;
-        m2::world::TerrainScene::CellMap cells;
+        m2::world::TerrainScene::PreparedCells cells;
         TerrainView::ShadowImages shadows;
         ActorShadowCells actorTints;
         std::map<m2::world::TerrainScene::CellKey,m2::world::WaterCell> water;
@@ -12,7 +12,7 @@
     };
     struct PreparedNeighborCell {
         m2::world::TerrainScene::CellKey key;
-        m2::world::TerrainData terrain;
+        m2::world::TerrainScene::PreparedCell terrain;
         m2::assets::DecodedTexture shadow;
         std::vector<std::uint8_t> tint;
         m2::world::WaterCell water;
@@ -78,19 +78,18 @@
         const auto read=TerrainReader(packs,resources,&cancelled);
         const auto shadow=TerrainShadowReader(manager,&cancelled);
         const auto water=WaterReader(manager,&cancelled);
-        const auto receive=[&](auto key,m2::world::TerrainData&& terrain){
-            PreparedNeighborCell cell;
-            cell.key=key;
-            cell.terrain=std::move(terrain);
-            if(!shadow(cell.terrain,cell.shadow,error)||
-               !ReadActorShadowCell(manager,cell.terrain,cell.tint,error,&cancelled)||
-               !water(cell.terrain,cell.water,error)||cancelled.load(std::memory_order_relaxed))return false;
+        const auto receive=[&](auto key,m2::world::TerrainScene::PreparedCell&& terrain){
+            PreparedNeighborCell cell{key,std::move(terrain),{},{},{},{}};
+            const auto& data=cell.terrain.Data();
+            if(!shadow(data,cell.shadow,error)||
+               !ReadActorShadowCell(manager,data,cell.tint,error,&cancelled)||
+               !water(data,cell.water,error)||cancelled.load(std::memory_order_relaxed))return false;
             cell.resources.swap(resources);
             std::lock_guard<std::mutex> lock(inbox.mutex);
             inbox.cells.push_back(std::move(cell));
             return true;
         };
-        m2::world::TerrainScene::ReadNeighbors(read,plan,receive,error,&cancelled);
+        m2::world::TerrainScene::ReadPreparedNeighbors(read,plan,receive,error,&cancelled);
     }
     void AdvanceNeighborUpload(){
         if(!preparedNeighbors||preparedNeighbors->uploadFailed||
@@ -103,7 +102,7 @@
         for(unsigned count=0;count<MaxCellsPerTurn&&prepared.uploaded<prepared.uploadOrder.size()&&
                              budget.bytes&&budget.operations;++count){
             const auto& key=prepared.uploadOrder[prepared.uploaded];
-            const auto& cell=prepared.cells.at(key);
+            const auto& cell=prepared.cells.at(key).Data();
             std::string error;
             const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
             auto water=m2mapgl::Progress::Pending;
@@ -290,25 +289,19 @@
         }
     }
     bool EnsureScene(std::int32_t worldX,std::int32_t worldY){
+        if(terrainScene.ContainsCenter(worldX,worldY)){
+            terrainError.clear();
+            return true;
+        }
         const auto revision=terrainScene.Revision();
         PollNeighborLoad();
         std::optional<PreparedNeighbors> cached;
-        if(preparedNeighbors&&!preparedNeighbors->cells.empty()){
-            m2::world::TerrainScene::NeighborPlan target;
-            if(terrainScene.PlanNeighbor(worldX,worldY,target)&&target.revision==preparedNeighbors->plan.revision&&
-               target.target==preparedNeighbors->plan.target){
-                cached=std::move(preparedNeighbors);
-                preparedNeighbors.reset();
-                if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
-            }
-        }
-        if(!cached){
-            const auto& center=terrainScene.Center();
-            const auto x=std::int64_t(worldX)-center.baseX;
-            const auto y=std::int64_t(worldY)-center.baseY;
-            const auto size=m2::world::MapTerrain::CellSize;
-            if(x<0||y<0||x/size!=center.cellX||y/size!=center.cellY)CancelNeighborLoad();
-        }
+        if(preparedNeighbors&&!preparedNeighbors->cells.empty()&&
+           terrainScene.MatchesNeighbor(preparedNeighbors->plan,worldX,worldY)){
+            cached=std::move(preparedNeighbors);
+            preparedNeighbors.reset();
+            if(neighborJob)neighborJob->cancelled->store(true,std::memory_order_relaxed);
+        }else CancelNeighborLoad();
         const auto read=TerrainReader();
         const auto readWater=WaterReader();
         auto water=readWater;

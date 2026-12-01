@@ -234,7 +234,7 @@ m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,con
         return Progress::Failed;
     }
 }
-void WaterView::RetainNeighbors(const m2::world::TerrainScene::CellMap& retained){
+void WaterView::RetainNeighbors(const m2::world::TerrainScene::PreparedCells& retained){
     auto& a=*impl_;
     if(retained.empty()){
         a.CancelNeighbors();

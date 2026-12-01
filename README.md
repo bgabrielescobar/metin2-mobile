@@ -1,3 +1,7 @@
+# Hito 210 · Activación de celdas ya validadas
+
+Android **1.0.170** reutiliza la validación de terreno realizada por la precarga al cruzar entre celdas. [Detalle del hito](HITO-210.md).
+
 # Hito 209 · Reutilización de GPU al cambiar de cruce
 
 Android **1.0.169** conserva las subidas de terreno y agua de las celdas que todavía necesita el nuevo cruce. [Detalle del hito](HITO-209.md).

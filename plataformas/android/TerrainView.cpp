@@ -518,7 +518,7 @@ TerrainView::LoadProgress TerrainView::StepNeighbor(const m2::world::TerrainData
         return LoadProgress::Failed;
     }
 }
-void TerrainView::RetainNeighbors(const m2::world::TerrainScene::CellMap& retained){
+void TerrainView::RetainNeighbors(const m2::world::TerrainScene::PreparedCells& retained){
     auto& a=*impl_;
     if(retained.empty()){
         a.CancelNeighbors();
