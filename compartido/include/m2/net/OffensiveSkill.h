@@ -51,7 +51,7 @@ inline constexpr std::array<double,SkillMotionGrades> FlyingTalismanRelease{1.09
 inline constexpr double LightningShotDuration=1.5;
 inline constexpr std::array<double,SkillMotionGrades> LightningShotRelease{1.076642,1.076642,1.076642,1.069343};
 inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
-inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,RollingDaggerSkillId=33,FireArrowSkillId=48,FingerStrikeSkillId=61,
+inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,RollingDaggerSkillId=33,PoisonCloudSkillId=35,FireArrowSkillId=48,FingerStrikeSkillId=61,
     DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
@@ -65,7 +65,7 @@ struct NinjaCastMotion {
 };
 inline constexpr std::array<NinjaCastMotion,6> NinjaCastMotions{{
     {QuickAttackSkillId,2,"gungsin","gungsin",1.5}, {RollingDaggerSkillId,3,"charyun","charyun",1.4},
-    {35,5,"sangong","sangong",1.5}, {46,16,"gwangyeok","yeonsa",2.},
+    {PoisonCloudSkillId,5,"sangong","sangong",1.5}, {46,16,"gwangyeok","yeonsa",2.},
     {47,17,"gwangyeok","gwangyeok",2.}, {50,20,"dokgigung","dokgigung",2.}
 }};
 inline const NinjaCastMotion* NinjaCastForSkill(unsigned skill){
@@ -115,7 +115,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     return distanceSquared<=radius*radius;
 }
 inline constexpr unsigned ThreeWayCut=1,WarriorCharge=5;
-inline constexpr std::array<OffensiveRule,20> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,21> OffensiveRules{{
     {WarriorCharge,5,1,4,60,120,800,"Rociada","tanhwan",.8,0,170,{},12000,OffensiveDelivery::Charge},
     {ThreeWayCut,1,1,6,40,100,1334,"Corte de tres maneras","samyeon",1.333333,0,200,
      {{{.162206,.2,120,200},{.434712,.2,120,200},{.849959,.2,170,200}}},12000},
@@ -135,6 +135,8 @@ inline constexpr std::array<OffensiveRule,20> OffensiveRules{{
      {{{.3,.2,70,50},{.6,.2,70,150},{.9,.2,70,250}}},25000,OffensiveDelivery::SelectedHit,1},
     {QuickAttackSkillId,2,1,6,40,160,1500,"Ataque rápido",nullptr,1.5,0,800,
      {{{.542308,.2,100,190}}},20000,OffensiveDelivery::SelectedHit,1},
+    {PoisonCloudSkillId,5,1,0,40,130,1500,"Nube tóxica",nullptr,1.5,0,800,
+     {{{.638686,1.5-.638686,0,0}}},25000,OffensiveDelivery::Projectile,1},
     {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,
      {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,170,
@@ -161,9 +163,14 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
     return nullptr;
 }
 inline constexpr bool OffensiveRequiresWeapon(const OffensiveRule& rule){
-    return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId;
+    return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId&&rule.id!=PoisonCloudSkillId;
 }
-inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
+inline constexpr bool AimsAtCast(unsigned id){return id==DispelSkillId||id==PoisonCloudSkillId;}
+inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade,unsigned race=0){
+    if(rule.id==PoisonCloudSkillId){
+        constexpr std::array<double,4> release{.638686,.554745,.562044,.562044};
+        return grade==0&&race==5?.656934:release[grade];
+    }
     if(rule.id==ThreeWayCut&&grade)return .139497;
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
     if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];

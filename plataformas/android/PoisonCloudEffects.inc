@@ -1,0 +1,84 @@
+    struct PoisonCloudCast {
+        unsigned model,grade;
+        std::uint32_t started,generation;
+        LocalRenderPose pose;
+        double stopped=std::numeric_limits<double>::infinity();
+    };
+    EffectView poisonCloudView;
+    std::array<std::array<m2::effects::BakedEffect,4>,2> poisonCloudTracks;
+    std::optional<PoisonCloudCast> localPoisonCloud;
+    std::map<std::uint32_t,PoisonCloudCast> remotePoisonClouds;
+    double poisonCloudLifetime=0;
+
+    bool LoadPoisonCloudEffects(std::string& error){
+        const std::string root="effects/poison-cloud/";
+        std::vector<std::uint8_t> bytes;
+        std::vector<m2::assets::DecodedTexture> textures(2);
+        for(unsigned i=0;i<textures.size();++i){
+            if(!AssetBytes(root+std::to_string(i)+".dds",bytes,error,2*1024*1024)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),textures[i],error,2*1024*1024))return false;
+        }
+        poisonCloudLifetime=0;
+        for(unsigned model=0;model<2;++model)for(unsigned grade=0;grade<4;++grade){
+            auto& track=poisonCloudTracks[model][grade];
+            if(!AssetBytes(root+std::to_string(model)+"-"+std::to_string(grade)+".m2effect",bytes,error,2*1024*1024)||
+               !m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),track,error)||
+               track.textureCount!=textures.size()||track.framesPerSecond!=60)return false;
+            poisonCloudLifetime=std::max(poisonCloudLifetime,track.frames.size()/60.);
+        }
+        return poisonCloudView.Load(textures,error);
+    }
+    void BeginPoisonCloud(const char* clip){
+        const auto grade=game.Skills().levels[m2::net::PoisonCloudSkillId].master;
+        localPoisonCloud=PoisonCloudCast{modelRace/4u,grade,m2::net::GameClient::ActorTimeMs(),0,{ActorPosition(),heading}};
+        StartAnimationSound(clip,m2::net::PoisonCloudSkillId,grade);
+    }
+    void DrawPoisonCloudCast(PoisonCloudCast& cast,double age,bool casting){
+        if(cast.grade>=4||cast.model>=2)return;
+        if(!casting)cast.stopped=std::min(cast.stopped,age);
+        auto particles=m2::effects::SampleBakedEffect(poisonCloudTracks[cast.model][cast.grade],age);
+        particles.erase(std::remove_if(particles.begin(),particles.end(),[&](const auto& q){
+            return q.birthFrame/60.>cast.stopped;
+        }),particles.end());
+        constexpr m2::model::Matrix4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        if(!particles.empty())poisonCloudView.Draw(particles,terrainView.WorldToClip(),cast.pose.position,
+            cast.pose.heading,identity,width,height);
+    }
+    void DrawPoisonCloudEffects(){
+        using namespace m2::net;
+        if(localPoisonCloud){
+            const auto dt=std::uint32_t(frameActorTime-localPoisonCloud->started);
+            if(dt<0x80000000u){
+                const double age=dt/1000.;
+                if(age>=poisonCloudLifetime)localPoisonCloud.reset();
+                else DrawPoisonCloudCast(*localPoisonCloud,age,game.OffensiveSkill().active&&
+                    game.OffensiveSkill().id==PoisonCloudSkillId);
+            }
+        }
+        for(auto it=remotePoisonClouds.begin();it!=remotePoisonClouds.end();){
+            const auto found=game.Actors().find(it->first);
+            if(found==game.Actors().end()||found->second.generation!=it->second.generation||
+               std::uint32_t(frameActorTime-it->second.started)/1000.>=poisonCloudLifetime)it=remotePoisonClouds.erase(it);
+            else ++it;
+        }
+        const auto& cell=terrainScene.Center();
+        for(auto vid:actorVisibleLast){
+            const auto found=game.Actors().find(vid);
+            if(found==game.Actors().end())continue;
+            const auto& actor=found->second;
+            if(!IsPlayerActor(actor)||(actor.race!=1&&actor.race!=5))continue;
+            const auto& shot=actor.classProjectile;
+            const bool casting=shot.skill==PoisonCloudSkillId&&!shot.poseInterrupted&&!actor.dead&&!actor.stunned;
+            auto it=remotePoisonClouds.find(vid);
+            if(casting&&(it==remotePoisonClouds.end()||it->second.started!=shot.startedMs)){
+                if(std::uint32_t(frameActorTime-shot.startedMs)/1000.>=poisonCloudLifetime)continue;
+                const float x=shot.x-cell.baseX,y=shot.y-cell.baseY;
+                float z=0;
+                if(!WorldHeight(x,y,z))continue;
+                PoisonCloudCast cast{actor.race/4u,shot.grade,shot.startedMs,actor.generation,{{x,-y,z},shot.heading}};
+                it=remotePoisonClouds.insert_or_assign(vid,cast).first;
+            }
+            if(it!=remotePoisonClouds.end())
+                DrawPoisonCloudCast(it->second,std::uint32_t(frameActorTime-it->second.started)/1000.,casting);
+        }
+    }

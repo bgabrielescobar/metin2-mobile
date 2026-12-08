@@ -89,7 +89,7 @@
     }
 
     static std::string GradedCueName(const std::string& clip,unsigned id,unsigned grade){
-        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId||id==m2::net::RollingDaggerSkillId))
+        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId||id==m2::net::RollingDaggerSkillId||id==m2::net::PoisonCloudSkillId))
             return clip+"_"+std::to_string(grade+1);
         return clip;
     }
@@ -274,8 +274,13 @@
                         return play(clip,cast.x,cast.y);
                     });
                 }
-            }else if(const auto* ninja=m2::net::NinjaCastForSkill(actor.meleeSkill.skill)){
-                const auto& cast=actor.meleeSkill;
+            }else if(const auto* ninja=m2::net::NinjaCastForSkill(actor.classProjectile.skill?actor.classProjectile.skill:actor.meleeSkill.skill)){
+                auto cast=actor.meleeSkill;
+                if(actor.classProjectile.skill){
+                    const auto& shot=actor.classProjectile;
+                    if(shot.poseInterrupted)continue;
+                    cast={shot.skill,shot.startedMs,shot.x,shot.y,shot.heading,shot.grade};
+                }
                 const double elapsed=std::uint32_t(now-cast.startedMs)/1000.;
                 if(actor.dead||actor.stunned||elapsed>=ninja->duration)continue;
                 std::string name=ninja->sound;

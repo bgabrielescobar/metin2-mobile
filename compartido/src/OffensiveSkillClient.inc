@@ -31,7 +31,7 @@
     }
     bool QueueOffensiveUse(const OffensiveRule& rule,std::uint32_t victim,unsigned cooldown){
         std::array<unsigned char,28> frames{};
-        const unsigned aimBytes=rule.id==DispelSkillId?16:0;
+        const unsigned aimBytes=AimsAtCast(rule.id)?16:0;
         if(aimBytes)WriteFlyTarget(frames.data(),actors.at(victim));
         auto* use=frames.data()+aimBytes;
         Write16(use,0x0402);Write16(use+2,12);
@@ -55,9 +55,9 @@
     bool QueueOffensiveShot(const OffensiveRule& rule){
         const auto* victim=OffensiveVictimInRange(rule);
         if(!victim)return false;
-        if(rule.id==DispelSkillId){
+        if(AimsAtCast(rule.id)){
             std::array<unsigned char,5> shot{};
-            Write16(shot.data(),0x0403);Write16(shot.data()+2,shot.size());shot[4]=DispelSkillId;
+            Write16(shot.data(),0x0403);Write16(shot.data()+2,shot.size());shot[4]=static_cast<unsigned char>(rule.id);
             if(!Queue(shot.data(),shot.size()))return false;
         }else if(!QueueTargetedShot(*victim,static_cast<unsigned char>(rule.id)))return false;
         offensiveFrames.push_back({output.size(),3});
@@ -102,7 +102,7 @@
         const auto* weapon=FindInventoryItem(inventory,{1,274});
         const auto cost=OffensiveMana(*rule,skills.levels[id].level),cooldown=OffensiveCooldownDuration(world.points[21],rule->cooldownMs);
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x,y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
-        const unsigned castBytes=id==DispelSkillId?47:31;
+        const unsigned castBytes=AimsAtCast(id)?47:31;
         if(!cooldown||(!charged&&world.points[7]<int(cost))||output.size()+castBytes>MaxBuffer)return false;
         if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
         if(!selfArea&&!freeRoll){
@@ -141,7 +141,7 @@
         }
         if(!offensive.manaObserved&&(rule->delivery!=OffensiveDelivery::SelfArea||offensiveAreaReleased)&&world.points[7]<offensiveMana){offensive.manaObserved=true;++offensive.revision;}
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
-        const auto impact=OffensiveFirstImpact(*rule,offensiveGrade);
+        const auto impact=OffensiveFirstImpact(*rule,offensiveGrade,world.race);
         const auto impactEnd=OffensiveLastImpactEnd(*rule,offensiveGrade);
         if(!offensive.windowClosed&&seconds>=impact&&seconds<=impactEnd){
             if(rule->delivery==OffensiveDelivery::SelfArea&&world.points[7]>=int(OffensiveMana(*rule,skills.levels[rule->id].level))&&

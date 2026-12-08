@@ -992,7 +992,7 @@ struct GameClient::Impl {
                 }else if(packet[4]!=0){
                     auto& projectile=actor->classProjectile;
                     if(!projectile.launched||
-                       (projectile.skill==DispelSkillId&&std::uint32_t(now-projectile.launchedMs)>0x7fffffffu))
+                       (AimsAtCast(projectile.skill)&&std::uint32_t(now-projectile.launchedMs)>0x7fffffffu))
                         projectile={};
                     else projectile.poseInterrupted=true;
                     actor->meleeSkill={};actor->buffCast={};
@@ -1095,15 +1095,15 @@ struct GameClient::Impl {
         const auto target=Read32(packet+8);
         const auto x=Signed32(packet+12),y=Signed32(packet+16);
         const unsigned launchWindow=rule&&(rule->job==3||rule->id==FireArrowSkillId||
-            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId||rule->id==DispelSkillId)?rule->recoveryMs:1400u;
+            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId||AimsAtCast(rule->id))?rule->recoveryMs:1400u;
         if(!rule||std::uint32_t(now-projectile.startedMs)>launchWindow||!target||target==actor.vid||x<0||y<0||
            std::hypot(double(x)-projectile.x,double(y)-projectile.y)>rule->castRange+150.)return;
         projectile.targetX=x;projectile.targetY=y;projectile.target=target;
         const auto recipient=actors.find(target);
         projectile.targetGeneration=recipient==actors.end()?0:recipient->second.generation;
-        const unsigned releaseMs=unsigned(DispelRelease*1000.+.5);
+        const unsigned releaseMs=unsigned(OffensiveFirstImpact(*rule,projectile.grade,actor.race)*1000.+.5);
         const auto elapsed=std::uint32_t(now-projectile.startedMs);
-        projectile.launchedMs=rule->id==DispelSkillId&&elapsed<releaseMs?projectile.startedMs+releaseMs:now;
+        projectile.launchedMs=AimsAtCast(rule->id)&&elapsed<releaseMs?projectile.startedMs+releaseMs:now;
         projectile.launched=true;
     }
     void ReceiveRemoteFlyTarget(const unsigned char* packet){

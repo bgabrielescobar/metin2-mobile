@@ -1,3 +1,7 @@
+# Hito 224 · Lanzamiento de Nube tóxica
+
+Android 1.0.184 incorpora Nube tóxica a la barra del Ninja de la doctrina de dagas. Usa un objetivo y admite el lanzamiento sin arma. El alcance base es de 800 unidades. El servidor resuelve el impacto, el daño de área y la posibilidad de envenenamiento. [Detalle del hito](HITO-224.md).
+
 # Hito 223 · Efectos de Daga rodante
 
 Android 1.0.183 incorpora los cinco eventos visuales de charyun al lanzamiento local y al observar a otro Ninja. Cuatro eventos nacen en los pies y uno en el cuerpo. La conversión usa los tiempos y las nueve texturas del cliente de PC para los cuatro grados. [Detalle del hito](HITO-223.md).

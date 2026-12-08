@@ -9,8 +9,8 @@
         {m2::net::DarkProtectionSkillId,"heuksin"},{m2::net::SpiritStrikeSkillId,"tusok"},
         {m2::net::DarkOrbSkillId,"geomhwan"}
     }};
-    static constexpr std::array<std::pair<unsigned,const char*>,6> NinjaSkillIcons{{
-        {m2::net::RollingDaggerSkillId,"charyun"},{m2::net::QuickAttackSkillId,"gungsin"},{m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
+    static constexpr std::array<std::pair<unsigned,const char*>,7> NinjaSkillIcons{{
+        {m2::net::PoisonCloudSkillId,"sangong"},{m2::net::RollingDaggerSkillId,"charyun"},{m2::net::QuickAttackSkillId,"gungsin"},{m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
         {m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"}
     }};
     static constexpr std::array<std::pair<unsigned,const char*>,8> ShamanSkillIcons{{
