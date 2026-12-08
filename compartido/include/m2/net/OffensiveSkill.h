@@ -56,6 +56,19 @@ inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,RollingDaggerSk
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
 inline constexpr unsigned DispelSkillId=66;
+inline constexpr unsigned RepeatedShotSkillId=46;
+inline constexpr double RepeatedShotLoopStart=1.250608,RepeatedShotLoopEnd=1.425791;
+struct RepeatedShotFrame {
+    double clipTime;
+    unsigned pass;
+};
+inline RepeatedShotFrame SampleRepeatedShot(double elapsed,unsigned motionCount){
+    const unsigned count=motionCount?motionCount:7;
+    if(elapsed<RepeatedShotLoopEnd)return {elapsed,0};
+    constexpr double span=RepeatedShotLoopEnd-RepeatedShotLoopStart;
+    const auto repeats=std::min(double(count-1),1.+std::floor((elapsed-RepeatedShotLoopEnd)/span));
+    return {elapsed-repeats*span,unsigned(repeats)};
+}
 // PC assassin skill registrations available for playback on observed actors.
 struct NinjaCastMotion {
     unsigned skill, index;
@@ -65,7 +78,7 @@ struct NinjaCastMotion {
 };
 inline constexpr std::array<NinjaCastMotion,6> NinjaCastMotions{{
     {QuickAttackSkillId,2,"gungsin","gungsin",1.5}, {RollingDaggerSkillId,3,"charyun","charyun",1.4},
-    {PoisonCloudSkillId,5,"sangong","sangong",1.5}, {46,16,"gwangyeok","yeonsa",2.},
+    {PoisonCloudSkillId,5,"sangong","sangong",1.5}, {RepeatedShotSkillId,16,"gwangyeok","yeonsa",2.},
     {47,17,"gwangyeok","gwangyeok",2.}, {50,20,"dokgigung","dokgigung",2.}
 }};
 inline const NinjaCastMotion* NinjaCastForSkill(unsigned skill){

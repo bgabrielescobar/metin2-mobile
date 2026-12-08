@@ -133,6 +133,7 @@ struct RemoteSkillMotion {
     std::int32_t x=0,y=0;
     float heading=0;
     unsigned grade=0;
+    unsigned motionCount=0;
 };
 struct RemoteSkillAura {unsigned skill,flag,alternate=0;};
 inline constexpr unsigned FearAffectFlag=21,DarkProtectionAffectFlag=26,FlameSpiritAffectFlag=27;

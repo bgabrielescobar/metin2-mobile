@@ -1,3 +1,7 @@
+# Hito 226 · Disparo repetido de otros Ninjas
+
+Android 1.0.186 reproduce el tramo de disparo de la animación de arco tantas veces como indica el movimiento recibido. La pose y los sonidos del Ninja siguen el mismo reloj. [Detalle del hito](HITO-226.md).
+
 # Hito 225 · Vuelo e impacto de Nube tóxica
 
 Android 1.0.185 reproduce el proyectil de Nube tóxica desde el lanzamiento hasta el impacto, tanto para el Ninja local como para otros jugadores visibles. El origen combina la posición de la cabeza con el desplazamiento del evento de vuelo del modelo y el grado correspondientes. [Detalle del hito](HITO-225.md).

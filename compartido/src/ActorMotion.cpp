@@ -38,7 +38,12 @@ std::optional<RemoteClassSkillSample> SampleRemoteClassSkill(const net::GameActo
         return RemoteClassSkillSample{cast.skill,elapsed/1000.,cast.heading};
     };
     if(actor.buffCast.skill)return sample(actor.buffCast);
-    if(actor.meleeSkill.skill)return sample(actor.meleeSkill);
+    if(actor.meleeSkill.skill){
+        auto motion=sample(actor.meleeSkill);
+        if(motion&&motion->skill==net::RepeatedShotSkillId)
+            motion->seconds=net::SampleRepeatedShot(motion->seconds,actor.meleeSkill.motionCount).clipTime;
+        return motion;
+    }
     if(!actor.classProjectile.poseInterrupted)return sample(actor.classProjectile);
     return std::nullopt;
 }

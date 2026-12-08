@@ -21,6 +21,7 @@
         unsigned skill=0;
         std::size_t next=0;
         bool released=false,arrived=false;
+        unsigned loopPass=0;
     };
     std::map<std::uint32_t,RemoteSkillSound> remoteSkillSounds;
     unsigned remoteWarriorSoundRequests=0,remoteClassSoundRequests=0;
@@ -282,12 +283,19 @@
                     cast={shot.skill,shot.startedMs,shot.x,shot.y,shot.heading,shot.grade};
                 }
                 const double elapsed=std::uint32_t(now-cast.startedMs)/1000.;
-                if(actor.dead||actor.stunned||elapsed>=ninja->duration)continue;
+                const auto frame=cast.skill==m2::net::RepeatedShotSkillId?
+                    m2::net::SampleRepeatedShot(elapsed,cast.motionCount):m2::net::RepeatedShotFrame{elapsed,0};
+                if(actor.dead||actor.stunned||frame.clipTime>=ninja->duration)continue;
                 std::string name=ninja->sound;
                 if(cast.grade)name+="_"+std::to_string(cast.grade+1);
                 if(const auto* cues=AnimationSoundCues(actor.race,name)){
                     auto& cursor=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
-                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,elapsed,[&](unsigned clip){
+                    if(cursor.loopPass!=frame.pass){
+                        cursor.loopPass=frame.pass;
+                        cursor.next=std::lower_bound(cues->begin(),cues->end(),m2::net::RepeatedShotLoopStart,
+                            [](const auto& cue,double start){return cue.first<start;})-cues->begin();
+                    }
+                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,frame.clipTime,[&](unsigned clip){
                         return play(clip,cast.x,cast.y);
                     });
                 }

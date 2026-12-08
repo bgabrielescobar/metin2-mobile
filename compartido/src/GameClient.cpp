@@ -984,7 +984,7 @@ struct GameClient::Impl {
                         }else if(job==1 && unsigned(motion)<SkillMotionGradeGap*SkillMotionGrades){
                             for(const auto& cast:NinjaCastMotions){
                                 if(cast.index!=unsigned(motion)%SkillMotionGradeGap)continue;
-                                actor->meleeSkill={cast.skill,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap};
+                                actor->meleeSkill={cast.skill,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap,unsigned(packet[5]&15)};
                                 break;
                             }
                         }
