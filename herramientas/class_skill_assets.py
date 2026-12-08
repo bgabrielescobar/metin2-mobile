@@ -3,6 +3,8 @@ import json
 import shutil
 import struct
 import subprocess
+import tempfile
+from pathlib import Path
 
 from weapon_assets import PROJECT, GAME, RACES, attachment_bones, block, prop, canonical, disk_path, sha
 from export_models import motion_properties
@@ -71,7 +73,19 @@ def package_sura_skills(archive):
 
 
 def package_ninja_shaman_skills(archive):
-    return package_catalog(archive, 'ninja-shaman-skills', OTHER_CATALOG)
+    folder = 'ninja-shaman-skills'
+    report = package_catalog(archive, folder, OTHER_CATALOG)
+    skills = {name: (name, '') for name in ('gungsin', 'charyun', 'sangong', 'gwangyeok', 'dokgigung')}
+    skills['yeonsa'] = ('gwangyeok', '')
+    catalog = {1: skills, 5: skills}
+    with tempfile.TemporaryDirectory(dir=PROJECT / 'build') as scratch:
+        root = Path(scratch) / 'tracks'
+        generate(folder, catalog, root=root, work=Path(scratch) / 'conversion')
+        for name in paths(catalog):
+            archive.write(root / name, f'assets/{folder}/{name}')
+        archive.write(root / 'manifest.json', f'assets/{folder}/ninja-offensive-manifest.json')
+        report['ninja_offensive_tracks'] = len(paths(catalog))
+    return report
 
 
 def pc_asset(virtual_path):
@@ -146,9 +160,9 @@ def write_track(source, target, duration, allow_short_source=False):
     target.write_bytes(data)
 
 
-def generate(folder, catalog):
-    root = PROJECT / 'dependencias' / folder
-    work = PROJECT / 'build' / (folder + '-conversion')
+def generate(folder, catalog, *, root=None, work=None):
+    root = root or PROJECT / 'dependencias' / folder
+    work = work or PROJECT / 'build' / (folder + '-conversion')
     work.mkdir(parents=True, exist_ok=True)
     skin = PROJECT / 'build/skin-export17/Release/m2_skin_export.exe'
     weapon = PROJECT / 'build/weapon-export15/Release/m2_weapon_export.exe'

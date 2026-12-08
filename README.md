@@ -1,3 +1,7 @@
+# Hito 219 · Animaciones y sonido de seis habilidades del Ninja
+
+Android 1.0.179 reproduce Ataque rápido, Daga rodante, Nube tóxica, Disparo repetido, Lluvia de flechas y Flecha venenosa cuando otro Ninja las usa. Los dos modelos toman del cliente de PC sus movimientos de cuerpo y manos. Cada habilidad conserva los sonidos disponibles para su modelo y grado. [Detalle del hito](HITO-219.md).
+
 # Hito 218 · Efectos de Corte de tres maneras y Rociada
 
 Android 1.0.178 reproduce los efectos de Corte de tres maneras y Rociada para los cuatro grados y ambos modelos del Guerrero. La conversión lee los tiempos, posiciones y emisores del cliente de PC. En los dos grados superiores, Corte de tres maneras incluye un cuarto evento visual. Rociada dibuja sus partículas y una malla animada de 24 piezas con el color de cada pieza definido por el grado. [Detalle del hito](HITO-218.md).

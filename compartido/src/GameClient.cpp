@@ -980,6 +980,12 @@ struct GameClient::Impl {
                                 actor->classProjectile.heading=actor->rotation;
                                 actor->classProjectile.grade=unsigned(motion)/SkillMotionGradeGap;
                             }else actor->meleeSkill={rule->id,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap};
+                        }else if(job==1 && unsigned(motion)<SkillMotionGradeGap*SkillMotionGrades){
+                            for(const auto& cast:NinjaCastMotions){
+                                if(cast.index!=unsigned(motion)%SkillMotionGradeGap)continue;
+                                actor->meleeSkill={cast.skill,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap};
+                                break;
+                            }
                         }
                     }
                 }else if(packet[4]!=0){

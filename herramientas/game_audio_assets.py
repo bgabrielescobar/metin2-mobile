@@ -220,6 +220,16 @@ def package_game_audio(archive):
                 name = clip + suffix
                 cues[f'{race}/{name}'] = [(pc_sound_time(t), add_sample(sample))
                                            for t, sample in sound_cues(base / (name+'.mss'))]
+    for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin/skill'
+        for name in ('gungsin', 'charyun', 'sangong', 'yeonsa', 'gwangyeok', 'dokgigung'):
+            for suffix in ('', '_2', '_3', '_4'):
+                script = base / (name + suffix + '.mss')
+                # These two base-grade scripts are absent from the PC pack.
+                if race == 1 and not suffix and name in ('sangong', 'dokgigung') and not script.exists():
+                    continue
+                cues[f'{race}/{name}{suffix}'] = [
+                    (pc_sound_time(t), add_sample(sample)) for t, sample in sound_cues(script)]
     manifest = {'animations': cues, 'files': {}, 'missing_samples': missing_samples}
     for key, catalog, base in (
         ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),

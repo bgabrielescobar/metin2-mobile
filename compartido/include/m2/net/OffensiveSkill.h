@@ -56,6 +56,22 @@ inline constexpr unsigned AmbushSkillId=31,FireArrowSkillId=48,FingerStrikeSkill
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
 inline constexpr unsigned DispelSkillId=66;
+// PC assassin skill registrations available for playback on observed actors.
+struct NinjaCastMotion {
+    unsigned skill, index;
+    const char* clip;
+    const char* sound;
+    double duration;
+};
+inline constexpr std::array<NinjaCastMotion,6> NinjaCastMotions{{
+    {32,2,"gungsin","gungsin",1.5}, {33,3,"charyun","charyun",1.4},
+    {35,5,"sangong","sangong",1.5}, {46,16,"gwangyeok","yeonsa",2.},
+    {47,17,"gwangyeok","gwangyeok",2.}, {50,20,"dokgigung","dokgigung",2.}
+}};
+inline const NinjaCastMotion* NinjaCastForSkill(unsigned skill){
+    for(const auto& cast:NinjaCastMotions)if(cast.skill==skill)return &cast;
+    return nullptr;
+}
 inline constexpr unsigned AmbushMaxVictims=6;
 inline constexpr double AmbushImpact=.428224,AmbushHitWindow=.200000,AmbushDuration=1.333333;
 inline double OffensiveApproachDistance(double targetRange){return std::clamp(targetRange-15.,1.,175.);}

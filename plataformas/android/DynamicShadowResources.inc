@@ -82,7 +82,10 @@
             auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,placement.pose,
                 {{placement.x,-placement.y,*item.ground},placement.pose.rotation},motion));
             auto weapon=SampleRemoteWeaponPose(actor,motion,body);
-            auto animation=visual.view->PrepareAnimation(visual.key,motion.clip,motion.elapsed,motion.loop,&motion.previous);
+            // gungsin's MSA hides the actor and its equipment between these events.
+            const bool hidden=motion.clip=="gungsin" && motion.elapsed>=.061538 && motion.elapsed<.457692;
+            auto animation=hidden?std::nullopt:
+                visual.view->PrepareAnimation(visual.key,motion.clip,motion.elapsed,motion.loop,&motion.previous);
             frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon),std::move(animation)});
             item.renderIndex=frameActorRenders.size()-1;
         }

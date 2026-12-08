@@ -20,6 +20,7 @@
         {m2::net::SwiftSkillId,"kwaesok"},{m2::net::AttackBuffSkillId,"jeungryeok"}
     }};
     static const char* OriginalClassSkillMotion(unsigned id){
+        if(const auto* cast=m2::net::NinjaCastForSkill(id))return cast->clip;
         for(const auto& [skill,clip]:NinjaSkillIcons)
             if(skill==id)return clip;
         switch(id){

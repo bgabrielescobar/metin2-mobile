@@ -105,6 +105,8 @@
         };
         const auto* classFolder=OriginalClassSkillFolder(job);
         if(m2::input::IsNinjaSwordRace(race)){
+            for(const auto& cast:m2::net::NinjaCastMotions)
+                load(cast.clip,classFolder,cast.duration,false);
             load("attack_bow","ninja-bow",m2::input::NinjaBowDuration,false);
             for(const auto* clip:m2::model::BowLocomotionClips)load(clip,"ninja-bow",0,false);
             const auto& daggers=m2::input::NinjaDaggerMotionsForRace(race);

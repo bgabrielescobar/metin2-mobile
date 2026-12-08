@@ -274,6 +274,18 @@
                         return play(clip,cast.x,cast.y);
                     });
                 }
+            }else if(const auto* ninja=m2::net::NinjaCastForSkill(actor.meleeSkill.skill)){
+                const auto& cast=actor.meleeSkill;
+                const double elapsed=std::uint32_t(now-cast.startedMs)/1000.;
+                if(actor.dead||actor.stunned||elapsed>=ninja->duration)continue;
+                std::string name=ninja->sound;
+                if(cast.grade)name+="_"+std::to_string(cast.grade+1);
+                if(const auto* cues=AnimationSoundCues(actor.race,name)){
+                    auto& cursor=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
+                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,elapsed,[&](unsigned clip){
+                        return play(clip,cast.x,cast.y);
+                    });
+                }
             }else if(const auto event=RemoteClassSound(actor,now)){
                 auto& sound=RemoteSoundCursor(vid,actor.generation,event->startedMs,event->skill);
                 if(event->released){
