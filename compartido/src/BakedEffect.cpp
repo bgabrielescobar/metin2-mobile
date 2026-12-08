@@ -60,7 +60,7 @@ bool DecodeBakedEffect(const void* bytes,std::size_t size,BakedEffect& out,std::
             q.texture=row[2];
             q.modulate2x=version==3&&(row[3]&128);
             q.facing=static_cast<ParticleFacing>(version==3?row[3]&127:row[3]);
-            const auto maxFacing=version==3?ParticleFacing::TwoFaceStretch:ParticleFacing::Stretch;
+            const auto maxFacing=version==3?ParticleFacing::ThreeFaceStretch:ParticleFacing::Stretch;
             if(!entry.id||entry.id>(version==3?MaxEnhancedParticleId:MaxParticleId)||
                (!frame.empty()&&entry.id<=frame.back().id)||q.texture>=textures||
                q.facing>maxFacing||(version==1&&q.facing==ParticleFacing::Ground))return fail();
@@ -108,7 +108,7 @@ std::vector<FlatParticle> SampleBakedEffect(const BakedEffect& effect,double sec
             q.z=blend(q.z,r.z);
             q.halfX=blend(q.halfX,r.halfX);
             q.halfY=blend(q.halfY,r.halfY);
-            if(q.facing==ParticleFacing::Camera||q.facing==ParticleFacing::Vertical||q.facing==ParticleFacing::TwoFaces)
+            if(q.facing==ParticleFacing::Camera||q.facing==ParticleFacing::Vertical||q.facing==ParticleFacing::TwoFaces||q.facing==ParticleFacing::ThreeFaces)
                 q.rotation+=alpha*std::remainder(r.rotation-q.rotation,360.f);
             for(unsigned j=0;j<3;++j)q.displacement[j]=blend(q.displacement[j],r.displacement[j]);
             for(unsigned j=0;j<4;++j)q.color[j]=blend(q.color[j],r.color[j]);

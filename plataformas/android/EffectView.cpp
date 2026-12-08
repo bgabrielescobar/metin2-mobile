@@ -119,6 +119,7 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
             along=(right*co+Cross(forward,right)*si)*q.halfY;
             across=(cameraUp*co+Cross(forward,cameraUp)*si)*(-q.halfX);
             break;}
+        case m2::effects::ParticleFacing::ThreeFaces:
         case m2::effects::ParticleFacing::TwoFaces:
         case m2::effects::ParticleFacing::Vertical:{
             constexpr Vec up{0,0,1};
@@ -133,6 +134,7 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
                 across=(cross*c+up*s)*(-q.halfX);
             }
             break;}
+        case m2::effects::ParticleFacing::ThreeFaceStretch:
         case m2::effects::ParticleFacing::TwoFaceStretch:
         case m2::effects::ParticleFacing::Stretch:{
             const auto& delta=q.displacement;
@@ -154,15 +156,18 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
             vertices.insert(vertices.end(),{points[0],points[1],points[2],points[2],points[1],points[3]});
             ++a.stats.quads;
         };
+        const auto turnedPlane=[&](float c,float s){
+            const auto turn=[&](Vec v){return Vec{v.x*c-v.y*s,v.y*c+v.x*s,v.z};};
+            emit(turn(along),turn(across));
+        };
         if(q.facing==m2::effects::ParticleFacing::TwoFaces||q.facing==m2::effects::ParticleFacing::TwoFaceStretch){
-            // The desktop renderer draws the two planes at -30 and +30 degrees around Z.
-            const auto turn=[](Vec v,float sin){
-                constexpr float cos=.866025404f;
-                return Vec{v.x*cos-v.y*sin,v.y*cos+v.x*sin,v.z};
-            };
-            emit(turn(along,-.5f),turn(across,-.5f));
-            emit(turn(along,.5f),turn(across,.5f));
-        }else emit(along,across);
+            turnedPlane(.866025404f,-.5f);turnedPlane(.866025404f,.5f);
+        }else{
+            emit(along,across);
+            if(q.facing==m2::effects::ParticleFacing::ThreeFaces||q.facing==m2::effects::ParticleFacing::ThreeFaceStretch){
+                turnedPlane(.5f,-.866025404f);turnedPlane(.5f,.866025404f);
+            }
+        }
         ++a.stats.live;
         a.stats.textureMask|=1u<<q.texture;
     }

@@ -19,7 +19,7 @@ struct FlatEmitter {
 struct FlatEffect {float event=0;std::vector<FlatEmitter> emitters;};
 inline constexpr unsigned MaxEffectParticles=160;
 inline constexpr unsigned MaxEffectTextures=16;
-enum class ParticleFacing : std::uint8_t { Ground, Camera, Stretch, Vertical, TwoFaces, TwoFaceStretch };
+enum class ParticleFacing : std::uint8_t { Ground, Camera, Stretch, Vertical, TwoFaces, TwoFaceStretch, ThreeFaces, ThreeFaceStretch };
 struct FlatParticle {
     unsigned texture=0;
     float x=0,y=0,z=0,halfX=0,halfY=0,rotation=0;

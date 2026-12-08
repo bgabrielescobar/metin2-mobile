@@ -97,6 +97,7 @@
             m2::net::GameClient::ActorTimeMs(),victim?victim->generation:0,GlobalX(),GlobalY(),localHeight,heading};
         quickAttackDefenders.clear();
         quickAttackPositionReady=false;
+        BeginQuickAttackEffects();
         StartAnimationSound("gungsin",m2::net::QuickAttackSkillId,quickAttackCast.grade);
     }
     void UpdateQuickAttack(){
@@ -136,6 +137,10 @@
             localHeight=z;
             quickAttackCast.x=x;quickAttackCast.y=y;quickAttackCast.z=z;quickAttackCast.heading=heading;
             quickAttackPositionReady=true;
+            if(quickAttackEffect){
+                quickAttackEffect->warpAt=elapsed;
+                quickAttackEffect->arrival=LocalRenderPose{ActorPosition(),heading};
+            }
         }
         UpdateSkillSphereContact(quickAttackCast,{0.,-190.,70.},quickAttackDefenders,100.);
     }

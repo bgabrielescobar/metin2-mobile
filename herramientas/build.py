@@ -42,6 +42,7 @@ from class_skill_assets import package_sura_skills, package_ninja_shaman_skills
 from offensive_assets import package_offensive
 from pulse_assets import package_pulse, package_body_warrior_motions
 from strike_assets import package_strike
+from quick_attack_effects import package_quick_attack_effects
 from body_warrior_effects import package_body_warrior_effects
 from stomp_assets import package_stomp
 from sword_shot_assets import package_sword_shot
@@ -236,6 +237,7 @@ def package_staged_apk(args, sdk, abis, output):
         offensive=package_offensive(archive)
         offensive["body_warrior"]=package_body_warrior_motions(archive)
         pulse=package_pulse(archive)
+        offensive['quick_attack_effects']=package_quick_attack_effects(archive)
         offensive['body_warrior_effects']=package_body_warrior_effects(archive)
         strike=package_strike(archive)
         stomp=package_stomp(archive)

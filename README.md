@@ -1,3 +1,7 @@
+# Hito 221 · Efectos de Ataque rápido del Ninja
+
+Android 1.0.181 incorpora los tres efectos originales al lanzar Ataque rápido y al observar el lanzamiento de otro Ninja. La conversión lee las referencias MSE, las texturas y los tiempos de cada MSA para los cuatro grados de ambos modelos del Ninja. [Detalle del hito](HITO-221.md).
+
 # Hito 220 · Ataque rápido del Ninja
 
 Android 1.0.180 permite lanzar Ataque rápido (habilidad 32) con ambos modelos de Ninja de la doctrina de dagas. Usa el movimiento gungsin y sus sonidos por grado del cliente de PC. El servidor calcula el daño. [Detalle del hito](HITO-220.md).
