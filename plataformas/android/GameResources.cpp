@@ -873,7 +873,7 @@ struct GameResources::Impl {
         questTravelNotice.clear();
         touchControls.Reset();manualDriving=manualBlocked=false;manualSteps=manualBlocks=0;manualDistance=0;
         lootOpen=lootButtonPressed=wasDeathModal=false;lootRows.clear();lootPage=actionFocus=0;actionPressed=0;pendingLoot=lootPressedVid=seenLootRewards=seenLootTimeouts=0;groundUiRevision=revivalUiRevision=~0u;lootMessage.clear();lootApproachStarted={};
-        enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
+        enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveEnemyGeneration=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
         skillsOpen=skillMenuPressed=skillAnimating=false;skillPressed=skillFocus=0;skillDraws=skillRenderMask=buffCueId=buffCueConfirmed=buffCueStarted=buffCueTarget=buffCueGeneration=0;skillAnimation.clear();skillMessage.clear();
         CancelLocalBodyLoad();requestedArmorShape.reset();localBodyMode=LocalBodyMode::Equipment;localArmorRestores=0;

@@ -1,4 +1,4 @@
-    std::uint32_t offensiveEnemy=0;
+    std::uint32_t offensiveEnemy=0,offensiveEnemyGeneration=0;
     unsigned pendingOffensiveSkill=0;
     unsigned offensiveApproaches=0,offensiveDraws=0,offensiveSyncedDraws=0;double offensiveAnimationStarted=0;
     std::chrono::steady_clock::time_point offensiveApproachStarted{},nextOffensiveRoute{};
@@ -580,7 +580,7 @@
         const auto* rule=m2::net::SelfSkill(id);
         return rule?m2::net::SkillMana(*rule,level):0;
     }
-    void CancelOffensiveApproach(){if(offensiveEnemy){offensiveEnemy=0;pendingOffensiveSkill=0;StopMovement();}}
+    void CancelOffensiveApproach(){if(offensiveEnemy){offensiveEnemy=offensiveEnemyGeneration=0;pendingOffensiveSkill=0;StopMovement();}}
     enum class EnemyRoute { Waiting, Started, Unreachable };
     EnemyRoute FollowEnemyRoute(const m2::net::GameActorPose& pose,std::chrono::steady_clock::time_point now,
                                 std::chrono::steady_clock::time_point& nextRoute,float stopDistance){
@@ -707,9 +707,12 @@
             id=actor->vid;
         }
         if(!id){const auto list=NearbyEnemies();if(list.empty()){movementMessage="No hay enemigos cerca";WorldReport();return false;}id=list.front();}
+        const auto chosen=game.Actors().find(id);
+        if(chosen==game.Actors().end())return false;
+        const auto generation=chosen->second.generation;
         PrepareOffensive();
         if(game.Target().requestedVid!=id&&!game.SendTarget(id))return false;
-        offensiveEnemy=id;pendingOffensiveSkill=rule.id;offensiveApproachStarted=nextOffensiveRoute=std::chrono::steady_clock::now();
+        offensiveEnemy=id;offensiveEnemyGeneration=generation;pendingOffensiveSkill=rule.id;offensiveApproachStarted=nextOffensiveRoute=std::chrono::steady_clock::now();
         movementMessage="Preparando "+std::string(rule.name);WorldReport();Report();return true;
     }
     void UpdateOffensive(){
@@ -722,9 +725,13 @@
             if(!rule||game.GetState()!=m2::net::GameState::World||!OffensivePresentationReady(*rule)||
                game.Target().requestedVid!=offensiveEnemy||now-offensiveApproachStarted>std::chrono::seconds(15)){
                 CancelOffensiveApproach();movementMessage="Acercamiento cancelado";return;}
+            const auto found=game.Actors().find(offensiveEnemy);
+            if(found==game.Actors().end()||found->second.generation!=offensiveEnemyGeneration){
+                CancelOffensiveApproach();return;
+            }
             if(game.Target().vid!=offensiveEnemy)return;
-            const auto* actor=SelectedActor();
-            if(!actor||!m2::net::IsAttackableOffensiveTarget(rule->id,*actor,game.Target())){CancelOffensiveApproach();return;}
+            const auto* actor=&found->second;
+            if(!m2::net::IsAttackableOffensiveTarget(rule->id,*actor,game.Target())){CancelOffensiveApproach();return;}
             const auto pose=game.SampleActor(*actor);const float distance=std::hypot(pose.x-GlobalX(),pose.y-GlobalY());
             const auto& cell=terrainScene.Center();
             const float x=pose.x-cell.baseX,y=pose.y-cell.baseY;

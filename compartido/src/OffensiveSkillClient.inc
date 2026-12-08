@@ -175,6 +175,7 @@
         for(const auto vid:visibleEnemies){
             const auto it=actors.find(vid);
             if(vid==world.vid||it==actors.end()||!IsBasicAttackEnemy(it->second)||offensiveVictims.count(vid))continue;
+            if(vid==offensiveTarget&&it->second.generation!=offensiveTargetGeneration)continue;
             const auto pose=GameClient::SampleActorAt(it->second,sampleTime);
             double nearest=std::numeric_limits<double>::infinity();
             for(std::size_t n=0;n<activeCount;++n){

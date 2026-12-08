@@ -1,3 +1,7 @@
+# Hito 215 · Identidad del objetivo durante el acercamiento
+
+Android 1.0.175 conserva la generación del actor elegido para una habilidad ofensiva. Si el actor desaparece o el servidor reutiliza su identificador durante el acercamiento, el cliente cancela la orden. Los impactos por área también descartan al sustituto del objetivo principal durante el lanzamiento. [Detalle del hito](HITO-215.md).
+
 # Hito 214 · Aprendizaje del Guerrero corporal
 
 El panel de Android 1.0.174 muestra los cinco niveles de habilidad de la doctrina corporal. Corte de tres maneras y Rociada admiten la solicitud de aprendizaje al servidor y muestran el nivel recibido. El panel indica que su uso en combate sigue pendiente. [Detalle del hito](HITO-214.md).
