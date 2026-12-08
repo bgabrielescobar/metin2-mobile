@@ -3624,12 +3624,18 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         a.PreparePlayerHud();
         // The original gauge begins with the empty metallic orb (54x47).
         auto& stick=a.sprites.at("stick_ring");stick.r=stick.l+(stick.r-stick.l)*54.f/158.f;
-        for(const auto& rule:m2::net::SelfSkillRules)if(rule.clip)sprite("skill_"+std::to_string(rule.id),std::string(Ui)+"skill/warrior/"+rule.clip+"_01.sub");
-        sprite("skill_2",std::string(Ui)+"skill/warrior/palbang_01.sub");
-        sprite("skill_16",std::string(Ui)+"skill/warrior/gigongcham_01.sub");
-        sprite("skill_17",std::string(Ui)+"skill/warrior/gyeoksan_01.sub");
-        sprite("skill_18",std::string(Ui)+"skill/warrior/daejin_01.sub");
-        sprite("skill_20",std::string(Ui)+"skill/warrior/geompung_01.sub");
+        const auto warriorIcon=[&](unsigned id,const char* name){
+            const auto key="skill_"+std::to_string(id);
+            const auto path=std::string(Ui)+"skill/warrior/"+name+"_0";
+            for(unsigned i=1;i<=3;++i)
+                sprite(i==1?key:key+"_g"+std::to_string(i),path+std::to_string(i)+".sub");
+        };
+        for(const auto& rule:m2::net::SelfSkillRules)
+            if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
+        for(const auto& rule:m2::net::OffensiveRules)
+            if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
+        warriorIcon(1,"samyeon");
+        warriorIcon(5,"tanhwan");
         const auto loadSkillIcons=[&](const char* job,const auto& skills){
             for(const auto& [id,icon]:skills)
                 sprite("skill_"+std::to_string(id),std::string(Ui)+"skill/"+job+"/"+icon+"_01.sub");

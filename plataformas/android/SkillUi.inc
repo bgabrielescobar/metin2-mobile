@@ -380,6 +380,12 @@
             }
         }
     }
+    std::string SkillIconKey(unsigned id)const{
+        auto key="skill_"+std::to_string(id);
+        const unsigned grade=game.Skills().levels[id].master;
+        if(grade&&game.World().race%4==0)key+="_g"+std::to_string(std::min(grade,2u)+1);
+        return key;
+    }
     void DrawSkillButtons(d3dlite::Device& dev){
         if(!SkillRows()||!ShowMobileControls())return;
         const auto layout=MobileLayout();
@@ -391,7 +397,7 @@
             const bool disabled=cooldown||game.Skills().pending;
             if(active&&!OriginalClassSkillMotion(id))ControlDisc(dev,sprites.at("stick_ring"),{r.x-3,r.y-3,r.w+6,r.h+6},0xb0000000|BuffColor(id));
             const auto tint=disabled?0xff7b7b7b:game.SkillActiveMs(id)?0xffb0e6a8:0xffffffff;
-            RoundControl(dev,"skill_"+std::to_string(id),r,tint,touchControls.SkillHeld(i));
+            RoundControl(dev,SkillIconKey(id),r,tint,touchControls.SkillHeld(i));
             if(cooldown)Text(dev,std::to_string((cooldown+999)/1000),r.x+r.w/2,r.y+r.h/2+7,.75f);
         }
     }
@@ -427,7 +433,7 @@
             const float icon=std::min(60.f,h-12);
             const Rect slot{r.x+36,y+(h-icon)/2,icon,icon};
             DrawSprite(dev,"slot",slot);
-            DrawSprite(dev,"skill_"+std::to_string(id),{slot.x+4,slot.y+4,slot.w-8,slot.h-8},l.level?(cooling?0xff8a8a8a:0xffffffff):0xff707070);
+            DrawSprite(dev,SkillIconKey(id),{slot.x+4,slot.y+4,slot.w-8,slot.h-8},l.level?(cooling?0xff8a8a8a:0xffffffff):0xff707070);
             const float tx=r.x+48+icon;
             const auto* description=ShamanSupportDescription(id);
             const bool playable=SkillPlayable(id),compact=h<50;

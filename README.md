@@ -1,3 +1,7 @@
+# Hito 216 · Iconos de doctrina del Guerrero por grado
+
+El panel de Android 1.0.176 carga los iconos de las diez habilidades del Guerrero desde los descriptores del cliente de PC. El panel y los atajos seleccionan la variante que corresponde al grado recibido del servidor. Corte de tres maneras y Rociada ya tienen icono en sus filas de aprendizaje. [Detalle del hito](HITO-216.md).
+
 # Hito 215 · Identidad del objetivo durante el acercamiento
 
 Android 1.0.175 conserva la generación del actor elegido para una habilidad ofensiva. Si el actor desaparece o el servidor reutiliza su identificador durante el acercamiento, el cliente cancela la orden. Los impactos por área también descartan al sustituto del objetivo principal durante el lanzamiento. [Detalle del hito](HITO-215.md).
