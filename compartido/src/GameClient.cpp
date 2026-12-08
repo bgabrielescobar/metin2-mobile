@@ -1426,6 +1426,7 @@ unsigned GameClient::SkillActiveMs(unsigned id)const{return impl_->SkillActiveMs
 const GameSkillEffect* GameClient::SkillEffect(unsigned id)const{return impl_->SkillEffect(id);}
 unsigned GameClient::SkillCastMs()const{return impl_->SkillCastMs();}
 bool GameClient::UpgradeSkill(unsigned id){return impl_->UpgradeSkill(id);}
+bool GameClient::PrepareWarriorCharge(std::uint32_t victim){return impl_->PrepareWarriorCharge(victim);}
 bool GameClient::BeginOffensiveSkill(unsigned id,std::uint32_t vid,float heading){return impl_->BeginOffensive(id,vid,heading);}
 bool GameClient::PulseOffensiveSkill(const std::vector<std::uint32_t>& visible){return impl_->PulseOffensive(visible);}
 void GameClient::CancelOffensiveSkill(){impl_->CancelOffensive();}

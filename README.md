@@ -1,3 +1,7 @@
+# Hito 217 · Lanzamiento de Corte de tres maneras y Rociada
+
+Android 1.0.177 incorpora al combate las dos habilidades corporales restantes del Guerrero. Corte de tres maneras procesa los tres intervalos de impacto de PC y permite volver a alcanzar a un objetivo en el siguiente intervalo. Rociada solicita la carga si el objetivo está lejos y envía el lanzamiento dirigido cuando entra en alcance. El servidor resuelve el daño. [Detalle del hito](HITO-217.md).
+
 # Hito 216 · Iconos de doctrina del Guerrero por grado
 
 El panel de Android 1.0.176 carga los iconos de las diez habilidades del Guerrero desde los descriptores del cliente de PC. El panel y los atajos seleccionan la variante que corresponde al grado recibido del servidor. Corte de tres maneras y Rociada ya tienen icono en sus filas de aprendizaje. [Detalle del hito](HITO-216.md).

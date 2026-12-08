@@ -23,7 +23,7 @@ struct OffensiveHitArea {
     constexpr bool Active(double seconds)const{return window>0&&seconds>=impact&&seconds<=End();}
     constexpr double End()const{return impact+window;}
 };
-enum class OffensiveDelivery { TypedHit,SelfArea,Projectile,SelectedHit };
+enum class OffensiveDelivery { TypedHit,SelfArea,Projectile,SelectedHit,Charge };
 struct OffensiveRule {
     unsigned id,motionIndex,group,maxVictims,manaBase,manaScale,recoveryMs;
     const char* name;
@@ -98,7 +98,11 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     const double radius=FingerStrikeRadius+defenseRadius;
     return distanceSquared<=radius*radius;
 }
-inline constexpr std::array<OffensiveRule,16> OffensiveRules{{
+inline constexpr unsigned ThreeWayCut=1,WarriorCharge=5;
+inline constexpr std::array<OffensiveRule,18> OffensiveRules{{
+    {WarriorCharge,5,1,4,60,120,800,"Rociada","tanhwan",.8,0,170,{},12000,OffensiveDelivery::Charge},
+    {ThreeWayCut,1,1,6,40,100,1334,"Corte de tres maneras","samyeon",1.333333,0,200,
+     {{{.162206,.2,120,200},{.434712,.2,120,200},{.849959,.2,170,200}}},12000},
     {SpinSkillId,2,SpinGroup,SpinMaxVictims,50,130,2000,SpinName,SpinClip,SpinDuration,0,SpinRadius,
      {{{SpinImpact,SpinWindow,SpinRadius,0}}}},
     {PulseSkillId,16,2,4,60,120,1667,"Pulso espiritual","gigongcham",1.666667,125,350,
@@ -140,6 +144,7 @@ inline constexpr bool OffensiveRequiresWeapon(const OffensiveRule& rule){
     return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId;
 }
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade){
+    if(rule.id==ThreeWayCut&&grade)return .139497;
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
     if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];
     if(rule.id==LightningShotSkillId)return LightningShotRelease[grade];

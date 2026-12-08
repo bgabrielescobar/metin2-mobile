@@ -406,6 +406,7 @@ public:
     bool UpgradeSkill(unsigned id);
     // Original circular palbang event: one typed hit per announced enemy,
     // only in its 200 ms source window, within 200 units and at most 12.
+    bool PrepareWarriorCharge(std::uint32_t victim);
     bool BeginOffensiveSkill(unsigned id,std::uint32_t victim,float headingDegrees);
     bool PulseOffensiveSkill(const std::vector<std::uint32_t>& visibleEnemies);
     void CancelOffensiveSkill(); // retain cooldown/recovery

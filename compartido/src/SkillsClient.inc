@@ -10,6 +10,7 @@
     static unsigned Remaining(Clock::time_point end){const auto now=Clock::now();return end>now?unsigned(std::chrono::duration_cast<std::chrono::milliseconds>(end-now).count()+1):0;}
     unsigned SkillCooldownMs(unsigned id)const{if(const auto* rule=OffensiveSkillRule(id))return Remaining(OffensiveCooldown(*rule));const auto i=SkillIndex(id);return i<skillCooldown.size()?Remaining(skillCooldown[i]):0;}
     unsigned SkillActiveMs(unsigned id)const{
+        if(id==WarriorCharge)return Remaining(chargeExpiry);
         if(id==DispelSkillId)return Remaining(dispelExpires);
         const auto i=SkillIndex(id);return i<skillExpiry.size()?Remaining(skillExpiry[i]):0;
     }
@@ -105,9 +106,7 @@
     bool UpgradeSelfSkill(unsigned id){return SelfSkill(id)&&UpgradeSkill(id);}
     bool UpgradeSkill(unsigned id){
         const auto* rule=OffensiveSkillRule(id);
-        const auto* training=TrainingOnlySkill(id);
-        const bool ready=training?SkillContextReady(training->job,training->group):
-                         rule?SkillContextReady(rule->job,rule->group):SkillReady(id);
+        const bool ready=rule?SkillContextReady(rule->job,rule->group):SkillReady(id);
         if(!ready||world.points[28]<=0||skills.levels[id].master||skills.levels[id].level>=20)return false;
         const auto text="/skillup "+std::to_string(id);std::vector<unsigned char> p(6+text.size(),0);
         Write16(p.data(),0x0601);Write16(p.data()+2,std::uint16_t(p.size()));std::memcpy(p.data()+5,text.data(),text.size());
@@ -142,6 +141,12 @@
             const auto i=SkillIndex(id);if(const auto* rule=OffensiveSkillRule(id)){OffensiveCooldown(*rule)={};++offensive.revision;}else if(i<skillCooldown.size()){skillCooldown[i]={};++skills.revision;}
         }else if(h==0x0a20||h==0x0a21){
             const unsigned id=Read32(p+4);
+            if(id==WarriorCharge&&p[8]==19){
+                const auto seconds=h==0x0a20?Signed32(p+17):0;
+                chargeExpiry=seconds>0&&seconds<=31536000?Clock::now()+std::chrono::seconds(seconds):Clock::time_point{};
+                ++skills.revision;
+                return true;
+            }
             if(id==DispelSkillId&&p[8]==0){
                 if(h==0x0a21){
                     dispelExpires={};

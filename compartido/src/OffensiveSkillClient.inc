@@ -7,8 +7,11 @@
     std::uint32_t offensiveTarget=0,offensiveTargetGeneration=0;
     double offensiveHeading=0;
     std::set<std::uint32_t> offensiveVictims;
+    Clock::time_point chargeExpiry{};
+    unsigned lastContactEvent=0;
+    std::set<std::uint32_t> eventVictims;
     struct OffensiveFrame {std::size_t end;unsigned kind;};std::vector<OffensiveFrame> offensiveFrames;
-    void ResetOffensive(){offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=offensivePlayerTarget=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
+    void ResetOffensive(){chargeExpiry={};offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=offensivePlayerTarget=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
     void CancelOffensive(){if(offensive.active){offensive.active=false;offensive.windowClosed=true;++offensive.cancellations;++offensive.revision;}}
     Clock::time_point& OffensiveCooldown(const OffensiveRule& rule){return offensiveCooldowns[&rule-OffensiveRules.data()];}
     const Clock::time_point& OffensiveCooldown(const OffensiveRule& rule)const{return offensiveCooldowns[&rule-OffensiveRules.data()];}
@@ -34,7 +37,7 @@
         Write32(use+4,rule.id);Write32(use+8,victim);
         if(!Queue(frames.data(),aimBytes+12))return false;
         offensiveFrames.push_back({output.size(),1});
-        OffensiveCooldown(rule)=Clock::now()+std::chrono::milliseconds(cooldown+250);
+        if(cooldown)OffensiveCooldown(rule)=Clock::now()+std::chrono::milliseconds(cooldown+250);
         ++offensive.castsQueued;
         return true;
     }
@@ -73,10 +76,20 @@
         ++offensive.hitsQueued;offensive.latestVictims=unsigned(offensiveVictims.size());++offensive.revision;
         return true;
     }
+    bool PrepareWarriorCharge(std::uint32_t vid){
+        const auto& rule=*OffensiveSkillRule(WarriorCharge);
+        const auto actor=actors.find(vid);
+        if(Remaining(chargeExpiry)||Remaining(OffensiveCooldown(rule))||actor==actors.end()||
+           !SkillContextReady(rule.job,rule.group)||!IsAttackableOffensiveTarget(rule.id,actor->second,target)||
+           !skills.levels[rule.id].level||world.points[7]<int(OffensiveMana(rule,skills.levels[rule.id].level)))return false;
+        const auto cooldown=OffensiveCooldownDuration(world.points[21],rule.cooldownMs);
+        return cooldown&&QueueOffensiveUse(rule,0,cooldown);
+    }
     bool BeginOffensive(unsigned id,std::uint32_t victim,float heading){
         const auto* rule=OffensiveSkillRule(id);
+        const bool charged=id==WarriorCharge&&Remaining(chargeExpiry);
         if(!rule||!SkillContextReady(rule->job,rule->group)||!std::isfinite(heading)||!skills.levels[id].level||
-           Remaining(OffensiveCooldown(*rule)))return false;
+           (!charged&&Remaining(OffensiveCooldown(*rule))))return false;
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
         const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
         const auto found=actors.find(victim);
@@ -86,7 +99,7 @@
         const auto cost=OffensiveMana(*rule,skills.levels[id].level),cooldown=OffensiveCooldownDuration(world.points[21],rule->cooldownMs);
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x,y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         const unsigned castBytes=id==DispelSkillId?47:31;
-        if(!cooldown||world.points[7]<int(cost)||output.size()+castBytes>MaxBuffer)return false;
+        if(!cooldown||(!charged&&world.points[7]<int(cost))||output.size()+castBytes>MaxBuffer)return false;
         if(!selfArea){
             if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
             const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
@@ -99,14 +112,15 @@
         motion[6]=static_cast<unsigned char>(Rotation(heading)/5.f);
         Write32(motion.data()+7,unsigned(x));Write32(motion.data()+11,unsigned(y));Write32(motion.data()+15,ServerTimeMs());
         if(!Queue(motion.data(),motion.size()))return false;offensiveFrames.push_back({output.size(),0});
-        if(!deferredArea&&!QueueOffensiveUse(*rule,victim,cooldown))return false;
-        CancelMeleeCombo();offensiveVictims.clear();offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
+        if(!deferredArea&&!QueueOffensiveUse(*rule,victim,charged?0:cooldown))return false;
+        if(charged)chargeExpiry={};
+        CancelMeleeCombo();offensiveVictims.clear();eventVictims.clear();lastContactEvent=0;offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
         offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs);
         offensive.id=id;offensiveGrade=grade;offensiveHeading=motion[6]*5.*3.141592653589793/180.;
         offensive.shotAimX=offensive.shotAimY=0;
         offensive.shotTarget=offensive.shotTargetGeneration=0;
         offensiveAreaReleased=selfArea&&!deferredArea;offensiveAreaCooldown=deferredArea?cooldown:0;
-        if(offensiveAreaReleased)offensive.windowClosed=true;
+        if(offensiveAreaReleased||rule->delivery==OffensiveDelivery::Charge)offensive.windowClosed=true;
         offensiveWeapon=weapon?weapon->vnum:0;offensiveTarget=victim;offensiveTargetGeneration=selfArea?0:actors.at(victim).generation;offensiveMana=world.points[7];
         offensivePlayerTarget=!selfArea&&actors.at(victim).type==6;
         ++offensive.revision;return true;
@@ -157,7 +171,7 @@
             if(offensiveVictims.size()==rule->maxVictims)offensive.windowClosed=true;
             return queued;
         }
-        if(rule->delivery!=OffensiveDelivery::TypedHit||seconds<rule->FirstImpact()||seconds>rule->LastImpactEnd())return false;
+        if(rule->delivery!=OffensiveDelivery::TypedHit||seconds<OffensiveFirstImpact(*rule,offensiveGrade)||seconds>rule->LastImpactEnd())return false;
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         const double headingX=std::sin(offensiveHeading),headingY=std::cos(offensiveHeading);
@@ -165,16 +179,24 @@
         struct ActiveArea {double x,y,radiusSquared;};
         std::array<ActiveArea,OffensiveRule{}.areas.size()> activeAreas{};
         std::size_t activeCount=0;
-        for(const auto& area:rule->areas){
+        const bool repeatedContact=rule->id==ThreeWayCut;
+        for(std::size_t i=0;i<rule->areas.size();++i){
+            auto area=rule->areas[i];
+            if(repeatedContact&&i==0)area.impact=OffensiveFirstImpact(*rule,offensiveGrade);
+            if(repeatedContact&&area.Active(seconds)&&lastContactEvent!=i){
+                eventVictims.clear();
+                lastContactEvent=unsigned(i);
+            }
             if(area.Active(seconds))
                 activeAreas[activeCount++]={x+area.forward*headingX,y+area.forward*headingY,double(area.radius)*area.radius};
         }
         if(!activeCount)return false;
+        const auto& hitTargets=repeatedContact?eventVictims:offensiveVictims;
         std::vector<std::pair<double,std::uint32_t>> candidates;
         const auto sampleTime=MonotonicMs();
         for(const auto vid:visibleEnemies){
             const auto it=actors.find(vid);
-            if(vid==world.vid||it==actors.end()||!IsBasicAttackEnemy(it->second)||offensiveVictims.count(vid))continue;
+            if(vid==world.vid||it==actors.end()||!IsBasicAttackEnemy(it->second)||hitTargets.count(vid))continue;
             if(vid==offensiveTarget&&it->second.generation!=offensiveTargetGeneration)continue;
             const auto pose=GameClient::SampleActorAt(it->second,sampleTime);
             double nearest=std::numeric_limits<double>::infinity();
@@ -194,8 +216,12 @@
         });
         if(primary!=candidates.end())std::rotate(candidates.begin(),primary,primary+1);
         bool queued=false;
-        for(const auto& entry:candidates){const auto vid=entry.second;if(offensiveVictims.size()>=rule->maxVictims)break;if(offensiveVictims.count(vid))continue;
+        for(const auto& entry:candidates){
+            const auto vid=entry.second;
+            if(hitTargets.size()>=rule->maxVictims)break;
+            if(hitTargets.count(vid))continue;
             if(!QueueOffensiveHit(vid))return queued;
+            if(repeatedContact)eventVictims.insert(vid);
             queued=true;}
         return queued;
     }

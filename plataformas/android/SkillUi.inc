@@ -69,9 +69,6 @@
                     for(const auto& rule:m2::net::SelfSkillRules)
                         if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
                             slots.ids[slots.count++]=rule.id;
-                    for(const auto& rule:m2::net::TrainingOnlySkills)
-                        if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
-                            slots.ids[slots.count++]=rule.id;
                     for(const auto& rule:m2::net::OffensiveRules)
                         if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
                             slots.ids[slots.count++]=rule.id;
@@ -192,7 +189,7 @@
         if(id==4){CloseSkills();OpenJournal(true);return;}
         if(id>=10&&id<10+int(SkillRows())){UseSkillSlot(id-10);return;}
         if(id>=20&&id<20+int(SkillRows())){const auto skill=SkillId(id-20);
-            if(!SkillPlayable(skill)&&!m2::net::TrainingOnlySkill(skill))return;
+            if(!SkillPlayable(skill))return;
             skillMessage=game.UpgradeSkill(skill)?"Esperando el aprendizaje del servidor":
                 game.Skills().levels[skill].master?"Los libros se usan en el cliente de PC":game.World().points[28]<=0?"No tienes puntos de habilidad":"Espera antes de entrenar";
             WorldReport();Report();}

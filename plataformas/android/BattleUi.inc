@@ -123,7 +123,7 @@
             }
         }
         for(const auto* clip:{"geomgyeong","jeongwi","cheongeun"})if(!loadClip(clip,"skills"))return false;
-        return loadClip("dead","battle")&&loadClip("palbang","offensive")&&loadClip("gigongcham","offensive")&&loadClip("gyeoksan","offensive")&&loadClip("daejin","offensive")&&loadClip("geompung","offensive",1.4);
+        return loadClip("dead","battle")&&loadClip("samyeon","offensive",1.333333)&&loadClip("tanhwan","offensive",.8)&&loadClip("palbang","offensive")&&loadClip("gigongcham","offensive")&&loadClip("gyeoksan","offensive")&&loadClip("daejin","offensive")&&loadClip("geompung","offensive",1.4);
     }
     m2::input::SwordStyle BattleStyle()const {
         if(NinjaDaggersEquipped())return m2::input::SwordStyle::DualHand;

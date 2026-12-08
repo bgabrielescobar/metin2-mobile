@@ -1,5 +1,6 @@
     std::uint32_t offensiveEnemy=0,offensiveEnemyGeneration=0;
     unsigned pendingOffensiveSkill=0;
+    std::chrono::steady_clock::time_point chargeRequestedAt{};
     unsigned offensiveApproaches=0,offensiveDraws=0,offensiveSyncedDraws=0;double offensiveAnimationStarted=0;
     std::chrono::steady_clock::time_point offensiveApproachStarted{},nextOffensiveRoute{};
     struct ClassProjectileTarget {
@@ -571,9 +572,7 @@
         if(id==m2::net::DarkAuraSkillId)return "Aura oscura";
         if(const auto* rule=m2::net::OffensiveSkillRule(id))return rule->name;
         const auto* rule=m2::net::SelfSkill(id);
-        if(rule)return rule->name;
-        const auto* training=m2::net::TrainingOnlySkill(id);
-        return training?training->name:"Habilidad";
+        return rule?rule->name:"Habilidad";
     }
     unsigned SkillManaCost(unsigned id,unsigned level)const{
         if(const auto* rule=m2::net::OffensiveSkillRule(id))return m2::net::OffensiveMana(*rule,level);
@@ -659,9 +658,10 @@
         if(!rule.clip)return;
         classSkillMotionEnds=0;
         offensiveAnimationStarted=modelSeconds;skillAnimating=true;skillAnimation=rule.clip;
-        if(rule.delivery!=m2::net::OffensiveDelivery::TypedHit)characterView.SetAnimation(skillAnimation,modelSeconds,.05,false);
+        if(rule.id==m2::net::ThreeWayCut||rule.delivery==m2::net::OffensiveDelivery::Charge)classSkillMotionEnds=modelSeconds+rule.duration;
+        if(rule.id==m2::net::ThreeWayCut||rule.delivery!=m2::net::OffensiveDelivery::TypedHit)characterView.SetAnimation(skillAnimation,modelSeconds,.05,false);
         else characterView.SetAnimation(skillAnimation,modelSeconds);
-        StartAnimationSound(skillAnimation);
+        StartAnimationSound(skillAnimation,rule.id,game.Skills().levels[rule.id].master);
         if(rule.id==m2::net::SpinSkillId)BeginSpinEffects();
         else if(rule.id==m2::net::PulseSkillId)BeginPulseEffects();
         else if(rule.id==m2::net::StompSkillId)nextStompSound=0;
@@ -712,7 +712,7 @@
         const auto generation=chosen->second.generation;
         PrepareOffensive();
         if(game.Target().requestedVid!=id&&!game.SendTarget(id))return false;
-        offensiveEnemy=id;offensiveEnemyGeneration=generation;pendingOffensiveSkill=rule.id;offensiveApproachStarted=nextOffensiveRoute=std::chrono::steady_clock::now();
+        offensiveEnemy=id;offensiveEnemyGeneration=generation;chargeRequestedAt={};pendingOffensiveSkill=rule.id;offensiveApproachStarted=nextOffensiveRoute=std::chrono::steady_clock::now();
         movementMessage="Preparando "+std::string(rule.name);WorldReport();Report();return true;
     }
     void UpdateOffensive(){
@@ -739,6 +739,13 @@
             const bool clear=!rule->job||(WorldHeight(x,y,ground)&&!CombatTargetLineBlocked(x,y,ground));
             if(clear&&distance>=rule->minimumRange+(rule->minimumRange>0?10.f:0.f)&&
                distance<m2::net::OffensiveTargetRange(game.World(),*rule,actor->race)){
+                if(chargeRequestedAt.time_since_epoch().count()&&!game.SkillActiveMs(m2::net::WarriorCharge)){
+                    if(moving)StopMovement();
+                    if(now-chargeRequestedAt>std::chrono::seconds(2)){
+                        CancelOffensiveApproach();movementMessage="La carga ha terminado";
+                    }
+                    return;
+                }
                 const auto target=offensiveEnemy;CancelOffensiveApproach();
                 heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;if(heading<0)heading+=360;
                 if(game.BeginOffensiveSkill(rule->id,target,heading)){
@@ -748,6 +755,8 @@
                 }else movementMessage="El enemigo se ha movido o no puedes lanzar todavía";
                 WorldReport();Report();
             }else{
+                if(!chargeRequestedAt.time_since_epoch().count()&&rule->delivery==m2::net::OffensiveDelivery::Charge&&distance>=m2::net::OffensiveTargetRange(game.World(),*rule,actor->race)&&game.PrepareWarriorCharge(offensiveEnemy))
+                    chargeRequestedAt=now;
                 const auto route=FollowEnemyRoute(pose,now,nextOffensiveRoute,float(m2::net::OffensiveApproachDistance(
                     m2::net::OffensiveTargetRange(game.World(),*rule,actor->race))));
                 if(route==EnemyRoute::Unreachable){
@@ -769,7 +778,7 @@
             for(const auto& [vid,actor]:game.Actors())
                 if(m2::net::IsBasicAttackEnemy(actor)&&(actorRaces.count(actor.race)||m2::net::IsPlayerActor(actor)))
                     visible.push_back(vid);
-            if(modelSeconds-offensiveAnimationStarted>=rule->FirstImpact()&&modelSeconds-offensiveAnimationStarted<=rule->LastImpactEnd()&&game.PulseOffensiveSkill(visible))WorldReport();
+            if(game.PulseOffensiveSkill(visible))WorldReport();
         }
     }
     void OffensiveDiagnostics(std::ostringstream& out)const{

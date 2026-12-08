@@ -61,19 +61,6 @@ inline unsigned SkillCooldown(const SelfSkillRule& s,unsigned level,int castingS
     const unsigned seconds=(s.coolBase*100+s.coolScale*static_cast<int>(SkillPower[level]))/100;
     return castingSpeed<100?seconds*1000u*unsigned(200-castingSpeed)/100u:seconds*1000u*100u/unsigned(castingSpeed);
 }
-struct TrainingSkill {
-    unsigned id,job,group,motionIndex;
-    const char* name;
-};
-// Doctrine entries that can be trained before their Android cast is available.
-inline constexpr std::array<TrainingSkill,2> TrainingOnlySkills{{
-    {1,0,1,1,"Corte de tres maneras"},
-    {5,0,1,5,"Rociada"}
-}};
-inline const TrainingSkill* TrainingOnlySkill(unsigned id){
-    for(const auto& skill:TrainingOnlySkills)if(skill.id==id)return &skill;
-    return nullptr;
-}
 struct GameSkillLevel {std::uint8_t master=0,level=0;};
 struct GameSkillEffect {unsigned id=0,point=0;std::int32_t value=0,manaPerSecond=0;};
 struct GameSkills {

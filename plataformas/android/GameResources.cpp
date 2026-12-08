@@ -3634,8 +3634,6 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
             if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
         for(const auto& rule:m2::net::OffensiveRules)
             if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
-        warriorIcon(1,"samyeon");
-        warriorIcon(5,"tanhwan");
         const auto loadSkillIcons=[&](const char* job,const auto& skills){
             for(const auto& [id,icon]:skills)
                 sprite("skill_"+std::to_string(id),std::string(Ui)+"skill/"+job+"/"+icon+"_01.sub");

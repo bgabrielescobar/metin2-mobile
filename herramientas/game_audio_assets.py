@@ -213,6 +213,13 @@ def package_game_audio(archive):
     # Only the ungraded impact MSE has a corresponding PC sound script.
     dispel_impact = CLIENT / 'assets/sound_m/sound/pc/sura/effect/pabeopsul_blow.mss'
     cues['2/pabeopsul_blow'] = [(time, add_sample(name)) for time, name in sound_cues(dispel_impact)]
+    for race, pack, pc in ((0, 'sound_m', 'pc'), (4, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'warrior/skill'
+        for clip in ('samyeon', 'tanhwan'):
+            for suffix in ('', '_2', '_3', '_4'):
+                name = clip + suffix
+                cues[f'{race}/{name}'] = [(pc_sound_time(t), add_sample(sample))
+                                           for t, sample in sound_cues(base / (name+'.mss'))]
     manifest = {'animations': cues, 'files': {}, 'missing_samples': missing_samples}
     for key, catalog, base in (
         ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),

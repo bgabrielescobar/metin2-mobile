@@ -4,6 +4,8 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
+from pathlib import Path
 
 from weapon_assets import PROJECT, GAME, RACES, block, prop, canonical, disk_path, sha
 
@@ -78,6 +80,20 @@ def generate_motion(root, work, clip, duration, events):
     paths = motion_paths(clip)
     print(f'Exported {len(paths)} original pose and hand files for {clip}')
     return dict(sources=source, files={name: sha(root/name) for name in paths})
+
+
+def package_body_warrior_motions(archive):
+    """Convert the installed PC tracks and stream them into the Android archive."""
+    records = {}
+    with tempfile.TemporaryDirectory(dir=PROJECT/'build') as scratch:
+        for clip, duration in (('samyeon', 1.333333), ('tanhwan', .8)):
+            base = Path(scratch)/clip
+            work = Path(scratch)/(clip+'-work')
+            motion = generate_motion(base, work, clip, duration, {})
+            for name in motion['files']:
+                archive.write(base/name, 'assets/offensive/'+name)
+            records[clip] = motion
+    return records
 
 
 def generate():
