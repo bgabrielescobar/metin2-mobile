@@ -177,7 +177,11 @@ def bake(emitters, sample_bone, *, frames=FRAMES, fps=FPS, texture_count=len(TEX
                 elif part['spin']:
                     part['rotation'] = math.remainder(part['rotation']+part['spin']/fps,360.)
                 if (delay:=e.get('texture_delay')) and age>=part['next_texture']:
-                    part['texture']=rng.choice(e['texture_options'])
+                    options=e['texture_options']
+                    if e.get('sequential_textures'):
+                        part['texture']=options[(options.index(part['texture'])+1)%len(options)]
+                    else:
+                        part['texture']=rng.choice(options)
                     part['next_texture']+=delay
                 flags=e['facing'] | (128 if e.get('modulate2x') else 0)
                 records.append((part['id'],part['texture'],flags,*pos,part['half_x']*sx,part['half_y']*sy,

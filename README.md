@@ -1,3 +1,7 @@
+# Hito 225 · Vuelo e impacto de Nube tóxica
+
+Android 1.0.185 reproduce el proyectil de Nube tóxica desde el lanzamiento hasta el impacto, tanto para el Ninja local como para otros jugadores visibles. El origen combina la posición de la cabeza con el desplazamiento del evento de vuelo del modelo y el grado correspondientes. [Detalle del hito](HITO-225.md).
+
 # Hito 224 · Lanzamiento de Nube tóxica
 
 Android 1.0.184 incorpora Nube tóxica a la barra del Ninja de la doctrina de dagas. Usa un objetivo y admite el lanzamiento sin arma. El alcance base es de 800 unidades. El servidor resuelve el impacto, el daño de área y la posibilidad de envenenamiento. [Detalle del hito](HITO-224.md).

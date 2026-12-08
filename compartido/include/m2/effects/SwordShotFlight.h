@@ -18,6 +18,10 @@ struct HomingEffectProfile {
 inline constexpr HomingEffectProfile DarkStrikeFlightProfile{3000.f,100.f,3.141592654f,4.,10000.f};
 inline constexpr HomingEffectProfile SpiritStrikeFlightProfile{3000.f,100.f,3.141592654f,3.34,10000.f,true,.001f,true};
 inline constexpr HomingEffectProfile DarkOrbFlightProfile{3000.f,100.f,3.141592654f,3.34,10000.f,true,.001f,true,50.f};
+inline constexpr HomingEffectProfile PoisonCloudFlightProfile(unsigned grade){
+    // PC clamps the homing quaternion to cos(3 degrees), a 6-degree vector turn.
+    return {grade<2?2000.f:3000.f,9000.f,.104719755f,4.6,100000.f,true,.001f,true,10.f,.15};
+}
 inline constexpr HomingEffectProfile DispelFlightProfile(unsigned grade){
     return {grade==3?1500.f:1000.f,100.f,3.141592654f,3.,10000.f,true,.001f,true,10.f};
 }

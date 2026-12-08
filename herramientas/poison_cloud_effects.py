@@ -1,4 +1,5 @@
 """Bake the Ninja's head-attached sangong cast effect from the PC motion events."""
+import json
 import math
 import re
 import tempfile
@@ -15,12 +16,23 @@ PREFIX = 'assets/effects/poison-cloud/'
 
 def package_poison_cloud_cast(archive):
     textures = []
+    launch = []
     with tempfile.TemporaryDirectory(dir=PROJECT/'build') as scratch:
         for model, (race, pack) in enumerate(((1, 'pc'), (5, 'pc2'))):
             track, _ = export_effect_bone(race, 'sangong', None, Path(scratch), lambda _: None, 'Bip01 Head')
             head = bone_sampler(track)
+            launch.append([])
             for grade, suffix in enumerate(('', '_2', '_3', '_4')):
                 msa = pc_asset(f'ymir work/{pack}/assassin/skill/sangong{suffix}.msa').read_text(encoding='utf-8-sig')
+                fly = block(msa, 'Event01')
+                expect(fly, dict(MotionEventType=6, AttachingEnable=1))
+                if prop(fly, 'AttachingBoneName') != 'Bip01 Head':
+                    raise ValueError('Changed Poison Cloud launch bone')
+                msf = canonical(prop(fly, 'FlyFileName'))
+                if msf != f'ymir work/pc/assassin/effect/beam{suffix}.msf':
+                    raise ValueError('Changed Poison Cloud projectile')
+                matrix = head(scalar(fly, 'StartingTime'))
+                launch[-1].append([a+b for a,b in zip(matrix[12:15],vector(fly,'FlyPosition'))])
                 cue = block(msa, 'Event00')
                 expect(cue, dict(MotionEventType=1, FollowingEnable=1, AttachingEnable=1, IndependentFlag=0))
                 if prop(cue, 'AttachingBoneName') != 'Bip01 Head':
@@ -53,4 +65,61 @@ def package_poison_cloud_cast(archive):
         raise ValueError('Changed Poison Cloud cast textures')
     for i, path in enumerate(textures):
         archive.write(pc_asset(path), PREFIX+f'{i}.dds')
-    return dict(textures=len(textures), tracks=8)
+    flight = package_poison_cloud_flight(archive)
+    archive.writestr(PREFIX+'launch.json', json.dumps(launch))
+    return dict(textures=len(textures), tracks=8, flight=flight)
+
+
+def package_poison_cloud_flight(archive):
+    from pulse_effect_assets import IDENTITY
+    root = 'ymir work/pc/assassin/effect/'
+    textures = []
+    colors = []
+    for grade, suffix in enumerate(('', '_2', '_3', '_4')):
+        msf = pc_asset(root+f'beam{suffix}.msf').read_text(encoding='utf-8-sig')
+        expect(msf, dict(InitialVelocity=2000 if grade<2 else 3000, HomingFlag=1,
+                         HomingMaxAngle=3, HomingStartTime=0, BombRange=10, Range=100000,
+                         Gravity=0, HitOnBackground=0, HitOnAnotherMonster=0, PierceCount=0))
+        if vector(msf, 'Acceleration') != (0.,-9000.,0.):
+            raise ValueError('Changed Poison Cloud acceleration')
+        attach = block(msf, 'AttachData')
+        expect(attach, dict(Type=1, FlyType=1, TailFlag=1, TailLength=.15, TailSize=7, TailShapeRect=0))
+        color, = re.findall(r'^\s*TailColor\s+(\d+)d\s*$', attach, re.M)
+        colors.append(int(color))
+        for impact, name in enumerate((prop(attach,'AttachFile'),prop(msf,'BombEffect'))):
+            text = pc_asset(canonical(name,root.rstrip('/'))).read_text(encoding='utf-8-sig')
+            if groups(text,'Mesh') or groups(text,'Light'):
+                raise ValueError('Unsupported Poison Cloud projectile geometry')
+            channels = [[] for _ in range(1 if impact else 2)]
+            for layer in groups(text,'Particle'):
+                material = block(layer,'ParticleProperty')
+                emitter = block(layer,'EmitterProperty')
+                names = re.findall(r'"([^"]+)"',list_body(material,'TextureFiles'))
+                indices = []
+                for name in names:
+                    key = canonical(name,root.rstrip('/'))
+                    if key not in textures:
+                        textures.append(key)
+                    indices.append(textures.index(key))
+                attached = int(scalar(material,'AttachEnable'))
+                looping = bool(scalar(emitter,'CycleLoopEnable'))
+                if looping and impact:
+                    raise ValueError('Expected a finite Poison Cloud impact')
+                cycles = math.ceil(4.6/scalar(emitter,'CycleLength')) if looping else 1
+                data = read_emitter(layer,0,5,textures=names,projectile=True,allow_gravity=True,
+                                    attach=attached,loop_enabled=looping,cycles=cycles)
+                data['texture'] = indices[data['texture']]
+                data['texture_options'] = tuple(indices[i] for i in data['texture_options'])
+                data['stop'] = float('inf') if impact else 4.6
+                channels[0 if impact else attached].append(data)
+            for channel, layers in enumerate(channels):
+                end = max(min(e['stop'],e['start']+e['cycle']*e['cycles'])+max(v for _,v in e['emission']['LifeTime']) for e in layers)
+                frames = math.ceil(end*60)+3
+                payload, _ = bake(layers,lambda _: IDENTITY,frames=frames,fps=60,
+                                  texture_count=len(textures),enhanced=True)
+                archive.writestr(PREFIX+f'beam-{grade}-{2 if impact else channel}.m2effect',payload)
+    for i,path in enumerate(textures):
+        archive.write(pc_asset(path),PREFIX+f'beam-{i}.dds')
+    manifest = dict(textures=len(textures), colors=colors)
+    archive.writestr(PREFIX+'beam.json',json.dumps(manifest))
+    return manifest

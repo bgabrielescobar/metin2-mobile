@@ -26,11 +26,12 @@
                track.textureCount!=textures.size()||track.framesPerSecond!=60)return false;
             poisonCloudLifetime=std::max(poisonCloudLifetime,track.frames.size()/60.);
         }
-        return poisonCloudView.Load(textures,error);
+        return poisonCloudView.Load(textures,error)&&LoadPoisonFlight(error);
     }
     void BeginPoisonCloud(const char* clip){
         const auto grade=game.Skills().levels[m2::net::PoisonCloudSkillId].master;
         localPoisonCloud=PoisonCloudCast{modelRace/4u,grade,m2::net::GameClient::ActorTimeMs(),0,{ActorPosition(),heading}};
+        BeginClassSkillFlight(m2::net::PoisonCloudSkillId);
         StartAnimationSound(clip,m2::net::PoisonCloudSkillId,grade);
     }
     void DrawPoisonCloudCast(PoisonCloudCast& cast,double age,bool casting){
@@ -81,4 +82,48 @@
             if(it!=remotePoisonClouds.end())
                 DrawPoisonCloudCast(it->second,std::uint32_t(frameActorTime-it->second.started)/1000.,casting);
         }
+    }
+
+    EffectView poisonBeamView;
+    std::array<std::array<std::array<float,3>,4>,2> poisonLaunch;
+    std::array<std::array<m2::effects::BakedEffect,3>,4> poisonBeamTracks;
+    std::array<std::array<float,4>,4> poisonTailColors;
+    bool LoadPoisonFlight(std::string& error){
+        const std::string root="effects/poison-cloud/";
+        std::vector<std::uint8_t> bytes;
+        if(!AssetBytes(root+"launch.json",bytes,error,4096))return false;
+        rapidjson::Document launch;launch.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(!launch.IsArray()||launch.Size()!=2)return false;
+        for(unsigned model=0;model<2;++model){
+            if(!launch[model].IsArray()||launch[model].Size()!=4)return false;
+            for(unsigned grade=0;grade<4;++grade){
+                const auto& point=launch[model][grade];
+                if(!point.IsArray()||point.Size()!=3)return false;
+                for(unsigned i=0;i<3;++i){
+                    if(!point[i].IsNumber()||!std::isfinite(point[i].GetFloat()))return false;
+                    poisonLaunch[model][grade][i]=point[i].GetFloat();
+                }
+            }
+        }
+        if(!AssetBytes(root+"beam.json",bytes,error,4096))return false;
+        rapidjson::Document beam;beam.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+        if(!beam.IsObject()||!beam.HasMember("colors")||!beam["colors"].IsArray()||beam["colors"].Size()!=4||
+           !beam.HasMember("textures")||!beam["textures"].IsUint()||beam["textures"].GetUint()!=9)return false;
+        std::vector<m2::assets::DecodedTexture> textures(9);
+        for(unsigned i=0;i<textures.size();++i){
+            if(!AssetBytes(root+"beam-"+std::to_string(i)+".dds",bytes,error,2*1024*1024)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),textures[i],error,2*1024*1024))return false;
+        }
+        for(unsigned grade=0;grade<4;++grade){
+            if(!beam["colors"][grade].IsUint())return false;
+            const auto rgb=beam["colors"][grade].GetUint();
+            poisonTailColors[grade]={((rgb>>16)&255)/255.f,((rgb>>8)&255)/255.f,(rgb&255)/255.f,(rgb>>24)/255.f};
+            for(unsigned channel=0;channel<3;++channel){
+                auto& track=poisonBeamTracks[grade][channel];
+                if(!AssetBytes(root+"beam-"+std::to_string(grade)+"-"+std::to_string(channel)+".m2effect",bytes,error,2*1024*1024)||
+                   !m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),track,error)||
+                   track.textureCount>textures.size()||track.framesPerSecond!=60)return false;
+            }
+        }
+        return poisonBeamView.Load(textures,error);
     }

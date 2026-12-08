@@ -92,13 +92,13 @@
         bool arrivalSoundPlayed=false;
         m2::model::Matrix4 SampleEmitter(){
             if(skill==m2::net::SpiritStrikeSkillId||skill==m2::net::DarkOrbSkillId||
-               skill==m2::net::DispelSkillId)return straightAttachment.Update(motion);
+               (skill==m2::net::DispelSkillId||skill==m2::net::PoisonCloudSkillId))return straightAttachment.Update(motion);
             return skill==m2::net::DarkStrikeSkillId?motion.Transform():shamanAttachment.Update(motion);
         }
     };
-    static constexpr std::array<unsigned,6> OriginalClassFlightSkills{
+    static constexpr std::array<unsigned,7> OriginalClassFlightSkills{
         m2::net::DarkStrikeSkillId,m2::net::SpiritStrikeSkillId,m2::net::DarkOrbSkillId,
-        m2::net::FlyingTalismanSkillId,m2::net::LightningShotSkillId,m2::net::DispelSkillId};
+        m2::net::FlyingTalismanSkillId,m2::net::LightningShotSkillId,m2::net::DispelSkillId,m2::net::PoisonCloudSkillId};
     std::array<ClassSkillFlight,OriginalClassFlightSkills.size()> localClassSkillFlights;
     unsigned expectedClassSkillShot=0,expectedClassSkill=0;
     std::map<std::tuple<std::uint32_t,std::uint32_t,std::uint32_t>,ClassSkillFlight> remoteClassSkillFlights;
@@ -188,7 +188,13 @@
         if(grade>=m2::net::SkillMotionGrades||!target)return false;
         m2::model::Matrix4 hand;
         const bool shaman=skill==m2::net::FlyingTalismanSkillId||skill==m2::net::LightningShotSkillId;
-        if(shaman){
+        const bool poison=skill==m2::net::PoisonCloudSkillId;
+        auto start=origin;
+        if(poison){
+            if(race!=1&&race!=5)return false;
+            const auto& delta=poisonLaunch[race/4][grade];
+            for(unsigned i=0;i<3;++i)start[i]+=delta[i];
+        }else if(shaman){
             if(!SampleShamanProjectileLaunch(skill,race,grade,hand))return false;
         }else if(skill==m2::net::DarkOrbSkillId){
             if((race!=2&&race!=6)||!SampleSwordShotHand(darkOrbRightHand[race/4],m2::net::DarkOrbRelease,hand))return false;
@@ -204,11 +210,13 @@
         shot.launched=launched;shot.target=target;shot.generation=generation;shot.skill=skill;shot.grade=grade;
         shot.goal={float(aimX),-float(aimY),ground+80.f};
         FollowClassSkillTarget(shot,now);
-        const auto profile=skill==m2::net::DispelSkillId?m2::effects::DispelFlightProfile(grade):
+        const auto profile=poison?m2::effects::PoisonCloudFlightProfile(grade):
+            skill==m2::net::DispelSkillId?m2::effects::DispelFlightProfile(grade):
             skill==m2::net::DarkOrbSkillId?m2::effects::DarkOrbFlightProfile:
             skill==m2::net::SpiritStrikeSkillId?m2::effects::SpiritStrikeFlightProfile:
             shaman?m2::effects::ShamanProjectileFlightProfile:m2::effects::DarkStrikeFlightProfile;
-        shot.motion.Start(WorldHandPosition(hand,origin,heading),shot.goal,profile);
+        if(!poison)start=WorldHandPosition(hand,origin,heading);
+        shot.motion.Start(start,shot.goal,profile);
         shot.emitterFrames={shot.SampleEmitter()};
         return true;
     }
@@ -315,12 +323,16 @@
             darkStrikeParticleView.Draw(particles,camera,{},0.f,attached?local:identity,width,height,layer==0);
         }
     }
-    void DrawOriginalClassFlights(){
+    void DrawOriginalClassFlights(const m2::world::CollisionVec& eye){
         if(!terrainScene.Ready())return;
         constexpr std::array<std::array<float,2>,4> offsets{{
             {{68.293282f,0.f}},{{68.292999f,112.274002f}},{{68.292999f,108.736f}},{{68.292999f,108.736f}}}};
         const auto& cell=terrainScene.Center();
         const auto draw=[&](const ClassSkillFlight& shot){
+            if(shot.skill==m2::net::PoisonCloudSkillId){
+                DrawPoisonFlight(shot,float(cell.baseX),float(cell.baseY),eye);
+                return;
+            }
             if(shot.skill==m2::net::DispelSkillId){
                 DrawDispelFlight(shot,float(cell.baseX),float(cell.baseY));
                 return;
@@ -361,4 +373,26 @@
         };
         for(const auto& shot:localClassSkillFlights)draw(shot);
         for(const auto& entry:remoteClassSkillFlights)draw(entry.second);
+    }
+
+    void DrawPoisonFlight(const ClassSkillFlight& shot,float baseX,float baseY,const m2::world::CollisionVec& eye){
+        if(shot.grade>=4||!poisonBeamView.Ready())return;
+        constexpr m2::model::Matrix4 identity{1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+        const auto& tracks=poisonBeamTracks[shot.grade];
+        const auto& camera=terrainView.WorldToClip();
+        if(shot.motion.Impacted()){
+            const auto age=std::uint32_t(frameActorTime-shot.impactedAt)/1000.;
+            const auto particles=m2::effects::SampleBakedEffect(tracks[2],age);
+            const auto& p=shot.motion.Location();
+            if(!particles.empty())poisonBeamView.Draw(particles,camera,{p[0]-baseX,p[1]+baseY,p[2]},0,identity,width,height);
+            return;
+        }
+        if(!shot.motion.Flying()||shot.emitterFrames.empty())return;
+        DrawProjectileTail(shot.motion,eye,.15,7.f,poisonTailColors[shot.grade]);
+        auto matrix=shot.emitterFrames.back();matrix[12]-=baseX;matrix[13]+=baseY;
+        for(unsigned channel=0;channel<2;++channel){
+            auto particles=m2::effects::SampleBakedEffect(tracks[channel],shot.motion.Age());
+            if(!channel)PlaceFlightParticles(particles,shot,baseX,baseY);
+            if(!particles.empty())poisonBeamView.Draw(particles,camera,{},0,channel?matrix:identity,width,height);
+        }
     }

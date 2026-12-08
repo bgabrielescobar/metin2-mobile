@@ -81,13 +81,13 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
     shape,direction=(int(scalar(e,key)) for key in ('EmitterShape','EmitterAdvancedType'))
     rotation=int(scalar(p,'RotationType'))
     if (shape not in (0,1,2,3) or direction not in (0,1,2) or
-        rotation not in (0,1,2,3,4) or animation not in (0,3,4) or billboard not in (0,1,2,3,4,5) or
+        rotation not in (0,1,2,3,4) or animation not in (0,1,3,4) or billboard not in (0,1,2,3,4,5) or
         (not projectile and (billboard!=1 or stretch or animation or rotation==2 or any(rotation_limits)))):
         raise ValueError('Unsupported Flying Talisman emitter')
     indices=tuple(textures.index(name) for name in re.findall(r'"([^"]+)"',list_body(p,'TextureFiles')))
     if animation==0:
         indices=indices[:1]
-    if len(indices)!=1 and animation!=3:
+    if len(indices)!=1 and animation not in (1,3):
         raise ValueError('Unsupported particle texture animation')
     return dict(event=event,start=scalar(group,'StartTime'),cycle=scalar(e,'CycleLength'),cycles=cycles,
                 maximum=int(scalar(e,'MaxEmissionCount')),shape=shape,bone=False,inner=direction==2,outward=direction==1,
@@ -97,7 +97,7 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
                 facing=(7 if stretch else 6) if billboard==5 else (5 if stretch else 4) if billboard==4 else (2 if stretch else {2:3,3:0}.get(billboard,1)),
                 modulate2x=modulate2x,
                 texture=indices[0],texture_options=indices if len(indices)>1 else (),
-                random_texture_start=bool(scalar(p,'TexAniRandomStartFrameEnable')),
+                sequential_textures=animation==1,random_texture_start=bool(scalar(p,'TexAniRandomStartFrameEnable')),
                 texture_delay=scalar(p,'TexAniDelay') if len(indices)>1 else 0.,
                 angular=curve(e,'TimeEventEmittingAngularVelocity'),
                 gravity=gravity if any(v for _,v in gravity) else (),

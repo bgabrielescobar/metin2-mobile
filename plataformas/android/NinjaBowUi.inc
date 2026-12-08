@@ -226,7 +226,7 @@
         const auto index=std::size_t(arrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
         ninjaArrowView.DrawMeshes({{&ninjaArrowMesh.frames[index],{0,0,0}}},0,terrainView.WorldToClip(),world,width,height,
                                  false,ParticleSourceBlend::Color,true);
-        DrawBasicArrowTail(arrow,eye);
+        DrawProjectileTail(arrow.motion,eye,.18,1.f,{225.f/255,225.f/255,225.f/255,102.f/255});
     }
     bool LoadArrowImpact(){
         std::vector<m2::assets::DecodedTexture> textures;std::vector<std::uint8_t> bytes;
@@ -261,22 +261,22 @@
             ++it;
         }
     }
-    void DrawBasicArrowTail(const BasicArrow& arrow,const m2::world::CollisionVec& eye){
+    void DrawProjectileTail(const m2::effects::SwordShotFlight& motion,const m2::world::CollisionVec& eye,
+                            double length,float size,const std::array<float,4>& color){
         using V=std::array<float,3>;
         const auto cross=[](V a,V b)->V{return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};};
         const auto unit=[](V a)->V{const auto length=std::hypot(a[0],a[1],a[2]);if(length>1e-6f)for(auto& v:a)v/=length;return a;};
         const auto& matrix=terrainView.WorldToClip();const auto forward=unit(V{matrix[3],matrix[7],matrix[11]});
-        const auto& points=arrow.motion.Trail();const auto& map=terrainScene.Center();
+        const auto& points=motion.Trail();const auto& map=terrainScene.Center();
         std::vector<EffectOverlayVertex> triangles;
         constexpr std::array<unsigned,12> order{{0,1,2,2,1,3,2,3,4,4,3,5}};
-        constexpr std::array<float,4> color{{225.f/255,225.f/255,225.f/255,102.f/255}};
         for(std::size_t i=points.size();i>1;--i){
             const auto& a=points[i-1];const auto& b=points[i-2];
             const V delta{b[0]-a[0],b[1]-a[1],b[2]-a[2]};
             const V toEye{eye[0]+map.baseX-a[0],eye[1]-map.baseY-a[1],eye[2]-a[2]};
             const auto up=unit(cross(forward,cross(delta,toEye)));const auto right=cross(forward,up);
-            const float s1=std::max(0.f,1.f-float((points.size()-i)*m2::effects::SwordShotFlight::Step/.18));
-            const float s2=std::max(0.f,1.f-float((points.size()-i+1)*m2::effects::SwordShotFlight::Step/.18));
+            const float s1=size*std::max(0.f,1.f-float((points.size()-i)*m2::effects::SwordShotFlight::Step/length));
+            const float s2=size*std::max(0.f,1.f-float((points.size()-i+1)*m2::effects::SwordShotFlight::Step/length));
             std::array<V,6> corners{};
             for(unsigned k=0;k<3;++k){
                 corners[0][k]=a[k]+up[k]*s1;corners[1][k]=a[k]-right[k]*s1;corners[2][k]=a[k]+right[k]*s1;
