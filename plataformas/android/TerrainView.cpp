@@ -347,7 +347,9 @@ void main(){
         }
         try{
             std::size_t usedBytes=stats.geometryBytes+stats.textureBytes+NeighborBytes();
+            std::optional<State> state;
             if(partialNeighbor){
+                state.emplace();
                 auto& pending=*partialNeighbor;
                 const auto cell=window.find(pending.key);
                 if(prepared&&cell!=window.end()){
@@ -379,6 +381,7 @@ void main(){
                     const auto image=prepared->find(key);
                     if(image!=prepared->end())shadow=&image->second;
                 }
+                if(!state)state.emplace();
                 if(!AddCell(key,*cell,neighbors,usedBytes,error,shadow))return false;
             }
             return true;
@@ -542,7 +545,6 @@ bool TerrainView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,
         error="No hay contexto gráfico para el terreno.";
         return false;
     }
-    State state;
     return impl_->PrepareWindow(window,error,prepared,reusedBytes);
 }
 void TerrainView::PublishWindow(const m2::world::TerrainScene& scene){impl_->PublishWindow(scene);}

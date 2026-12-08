@@ -260,9 +260,10 @@ bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,co
         error="Escena de agua incompatible";
         return false;
     }
-    State state;
+    std::optional<State> state;
     try{
         if(a.partialNeighbor){
+            state.emplace();
             auto& pending=*a.partialNeighbor;
             const auto cell=window.find(pending.key);
             if(fromPrefetch&&cell!=window.end()){
@@ -291,6 +292,7 @@ bool WaterView::PrepareWindow(const m2::world::TerrainScene::CellRefs& window,co
             m2::world::WaterCell data;if(!read||!read(*cell,data,error))return false;
             const auto bytes=data.vertices.size()*sizeof(m2::world::WaterVertex);wanted+=bytes;staging+=bytes;
             Need(wanted+a.stats.textureBytes<=GpuBudget&&a.stats.geometryBytes+staging+a.stats.textureBytes<=StagingBudget,"Agua fuera del presupuesto GPU");
+            if(!state)state.emplace();
             a.AddMesh(std::move(data),a.neighbors[key]);
         }
         Need(wanted+a.stats.textureBytes<=GpuBudget,"Ventana de agua fuera del presupuesto GPU");

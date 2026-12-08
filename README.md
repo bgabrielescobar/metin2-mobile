@@ -1,3 +1,7 @@
+# Hito 211 · Cruce con terreno y agua ya cargados
+
+Android **1.0.171** evita guardar y restaurar el estado de OpenGL ES al preparar una ventana de terreno o agua cuyos recursos ya están en la GPU. [Detalle del hito](HITO-211.md).
+
 # Hito 210 · Activación de celdas ya validadas
 
 Android **1.0.170** reutiliza la validación de terreno realizada por la precarga al cruzar entre celdas. [Detalle del hito](HITO-210.md).
