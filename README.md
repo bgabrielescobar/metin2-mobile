@@ -1,3 +1,7 @@
+# Hito 220 · Ataque rápido del Ninja
+
+Android 1.0.180 permite lanzar Ataque rápido (habilidad 32) con ambos modelos de Ninja de la doctrina de dagas. Usa el movimiento gungsin y sus sonidos por grado del cliente de PC. El servidor calcula el daño. [Detalle del hito](HITO-220.md).
+
 # Hito 219 · Animaciones y sonido de seis habilidades del Ninja
 
 Android 1.0.179 reproduce Ataque rápido, Daga rodante, Nube tóxica, Disparo repetido, Lluvia de flechas y Flecha venenosa cuando otro Ninja las usa. Los dos modelos toman del cliente de PC sus movimientos de cuerpo y manos. Cada habilidad conserva los sonidos disponibles para su modelo y grado. [Detalle del hito](HITO-219.md).

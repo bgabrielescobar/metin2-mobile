@@ -88,13 +88,13 @@
         localBuffSound={BuffSoundCues(modelRace,rule),m2::net::GameClient::ActorTimeMs(),0};
     }
 
-    static std::string WarriorCueName(const std::string& clip,unsigned id,unsigned grade){
-        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge))
+    static std::string GradedCueName(const std::string& clip,unsigned id,unsigned grade){
+        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId))
             return clip+"_"+std::to_string(grade+1);
         return clip;
     }
     void StartAnimationSound(const std::string& clip,unsigned id=0,unsigned grade=0){
-        playingAnimationSounds=AnimationSoundCues(modelRace,WarriorCueName(clip,id,grade));
+        playingAnimationSounds=AnimationSoundCues(modelRace,GradedCueName(clip,id,grade));
         soundAnimation=clip;nextAnimationSound=0;soundAnimationStarted=modelSeconds;
     }
 
@@ -155,7 +155,7 @@
         }else if(rule.id==m2::net::StompSkillId){
             const auto stomp=stompPresentations.find(actor.race);
             if(stomp!=stompPresentations.end())cues=&stomp->second.cues;
-        }else cues=AnimationSoundCues(actor.race,WarriorCueName(rule.clip,rule.id,actor.meleeSkill.grade));
+        }else cues=AnimationSoundCues(actor.race,GradedCueName(rule.clip,rule.id,actor.meleeSkill.grade));
         if(cues)remoteWarriorSoundRequests+=ConsumeSoundCues(*cues,sound.next,cast.elapsed,[&](unsigned clip){
             return play(bank+clip,cast.x,cast.y);
         });

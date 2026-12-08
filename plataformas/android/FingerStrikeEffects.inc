@@ -50,7 +50,7 @@
     std::optional<FingerStrikeVisual> localAmbushContact;
     std::map<std::uint32_t,FingerStrikeDefender> ambushDefenders;
     void UpdateSkillSphereContact(const FingerStrikeVisual& cast,const m2::net::SkillContactPoint& offset,
-                                  std::map<std::uint32_t,FingerStrikeDefender>& previousDefenders){
+                                  std::map<std::uint32_t,FingerStrikeDefender>& previousDefenders,double radius=m2::net::FingerStrikeRadius){
         using namespace m2::net;
         if(game.OffensiveSkill().windowClosed)return;
         const auto impact=SkillSphereCenter({double(cast.x),double(cast.y),cast.z},cast.heading,offset);
@@ -79,13 +79,66 @@
             if(!WorldHeight(sampled.x-cell.baseX,sampled.y-cell.baseY,ground))continue;
             const auto center=SkillSphereCenter({sampled.x,sampled.y,ground},sampled.rotation,sphere->offset);
             const auto& from=hasPrevious?previous->second.center:center;
-            if(FingerStrikeTouches(impact,from,center,sphere->radius))contacts.push_back(vid);
+            if(FingerStrikeTouches(impact,from,center,sphere->radius,radius))contacts.push_back(vid);
             defenders.emplace(vid,FingerStrikeDefender{actor.generation,center});
         }
         previousDefenders.swap(defenders);
         if(!contacts.empty()&&game.PulseOffensiveSkill(contacts))WorldReport();
     }
 
+    FingerStrikeVisual quickAttackCast;
+    std::uint32_t quickAttackTarget=0;
+    bool quickAttackPositionReady=false;
+    std::map<std::uint32_t,FingerStrikeDefender> quickAttackDefenders;
+    void BeginQuickAttack(){
+        const auto* victim=SelectedActor();
+        quickAttackTarget=victim?victim->vid:0;
+        quickAttackCast={game.Skills().levels[m2::net::QuickAttackSkillId].master,
+            m2::net::GameClient::ActorTimeMs(),victim?victim->generation:0,GlobalX(),GlobalY(),localHeight,heading};
+        quickAttackDefenders.clear();
+        quickAttackPositionReady=false;
+        StartAnimationSound("gungsin",m2::net::QuickAttackSkillId,quickAttackCast.grade);
+    }
+    void UpdateQuickAttack(){
+        using namespace m2::net;
+        const auto now=GameClient::ActorTimeMs();
+        if(!quickAttackPositionReady){
+            const double elapsed=std::uint32_t(now-quickAttackCast.started)/1000.;
+            if(elapsed<(quickAttackCast.grade==3?.240876:.25))return;
+            const auto victim=game.Actors().find(quickAttackTarget);
+            if(victim==game.Actors().end()||victim->second.generation!=quickAttackCast.generation||
+               victim->second.dead){game.CancelOffensiveSkill();return;}
+            const auto pose=GameClient::SampleActorAt(victim->second,now);
+            const auto visual=FindActorVisual(victim->second);
+            const auto& cell=terrainScene.Center();
+            float ground=0;
+            if(!visual.asset||!WorldHeight(pose.x-cell.baseX,pose.y-cell.baseY,ground)){
+                game.CancelOffensiveSkill();return;
+            }
+            SkillContactPoint offset{};
+            for(unsigned i=0;i<3;++i)offset[i]=(visual.asset->minimum[i]+visual.asset->maximum[i])*.5;
+            const auto aim=SkillSphereCenter({pose.x,pose.y,ground},pose.rotation,offset);
+            const double dx=aim[0]-GlobalX(),dy=aim[1]-GlobalY();
+            const double distance=std::hypot(dx,dy,aim[2]-localHeight);
+            const double back=distance>0?270./distance:0.;
+            auto x=std::int32_t(std::lround(aim[0]-dx*back));
+            auto y=std::int32_t(std::lround(aim[1]-dy*back));
+            const m2::world::TerrainPoint to{float(x-cell.baseX),float(y-cell.baseY)};
+            float z=0;
+            if(!terrainScene.Walkable(to.x,to.y)||!WorldHeight(to.x,to.y,z)||!CollisionStepFree(to,to)||
+               !EnsureScene(x,y)){x=GlobalX();y=GlobalY();z=localHeight;}
+            const float facing=float(std::atan2(aim[0]-x,aim[1]-y)*180./3.141592653589793);
+            if(!game.SyncQuickAttackWarp(quickAttackTarget,quickAttackCast.generation,x,y,facing)){
+                game.CancelOffensiveSkill();return;
+            }
+            heading=facing<0?facing+360.f:facing;
+            localPosition={float(x-terrainScene.Center().baseX),float(y-terrainScene.Center().baseY)};
+            localHeight=z;
+            quickAttackCast.x=x;quickAttackCast.y=y;quickAttackCast.z=z;quickAttackCast.heading=heading;
+            quickAttackPositionReady=true;
+        }
+        UpdateSkillSphereContact(quickAttackCast,{0.,-190.,70.},quickAttackDefenders,100.);
+    }
     void UpdateFingerStrikeContact(){
         if(localFingerStrike)UpdateSkillSphereContact(*localFingerStrike,m2::net::FingerStrikeCenter,fingerStrikeDefenders);
     }

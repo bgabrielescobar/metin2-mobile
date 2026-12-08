@@ -9,8 +9,8 @@
         {m2::net::DarkProtectionSkillId,"heuksin"},{m2::net::SpiritStrikeSkillId,"tusok"},
         {m2::net::DarkOrbSkillId,"geomhwan"}
     }};
-    static constexpr std::array<std::pair<unsigned,const char*>,4> NinjaSkillIcons{{
-        {m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
+    static constexpr std::array<std::pair<unsigned,const char*>,5> NinjaSkillIcons{{
+        {m2::net::QuickAttackSkillId,"gungsin"},{m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
         {m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"}
     }};
     static constexpr std::array<std::pair<unsigned,const char*>,8> ShamanSkillIcons{{
@@ -381,7 +381,7 @@
     std::string SkillIconKey(unsigned id)const{
         auto key="skill_"+std::to_string(id);
         const unsigned grade=game.Skills().levels[id].master;
-        if(grade&&game.World().race%4==0)key+="_g"+std::to_string(std::min(grade,2u)+1);
+        if(grade&&game.World().race%4<=1)key+="_g"+std::to_string(std::min(grade,2u)+1);
         return key;
     }
     void DrawSkillButtons(d3dlite::Device& dev){

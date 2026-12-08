@@ -3138,7 +3138,10 @@ struct GameResources::Impl {
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
         const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
-        const auto localAnimation=characterView.PreparePose(modelSeconds);
+        const double quickAttackElapsed=modelSeconds-(classSkillMotionEnds-1.5);
+        const bool hidden=skillAnimating&&characterView.CurrentAnimation()=="gungsin"&&
+            quickAttackElapsed>=.061538&&quickAttackElapsed<.457692;
+        const auto localAnimation=hidden?std::nullopt:characterView.PreparePose(modelSeconds);
         const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){
@@ -3627,21 +3630,21 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         a.PreparePlayerHud();
         // The original gauge begins with the empty metallic orb (54x47).
         auto& stick=a.sprites.at("stick_ring");stick.r=stick.l+(stick.r-stick.l)*54.f/158.f;
-        const auto warriorIcon=[&](unsigned id,const char* name){
+        const auto gradedIcon=[&](const char* job,unsigned id,const char* name){
             const auto key="skill_"+std::to_string(id);
-            const auto path=std::string(Ui)+"skill/warrior/"+name+"_0";
+            const auto path=std::string(Ui)+"skill/"+job+"/"+name+"_0";
             for(unsigned i=1;i<=3;++i)
                 sprite(i==1?key:key+"_g"+std::to_string(i),path+std::to_string(i)+".sub");
         };
         for(const auto& rule:m2::net::SelfSkillRules)
-            if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
+            if(!rule.job&&rule.clip)gradedIcon("warrior",rule.id,rule.clip);
         for(const auto& rule:m2::net::OffensiveRules)
-            if(!rule.job&&rule.clip)warriorIcon(rule.id,rule.clip);
+            if(!rule.job&&rule.clip)gradedIcon("warrior",rule.id,rule.clip);
         const auto loadSkillIcons=[&](const char* job,const auto& skills){
             for(const auto& [id,icon]:skills)
                 sprite("skill_"+std::to_string(id),std::string(Ui)+"skill/"+job+"/"+icon+"_01.sub");
         };
-        loadSkillIcons("assassin",Impl::NinjaSkillIcons);
+        for(const auto& [id,name]:Impl::NinjaSkillIcons)gradedIcon("assassin",id,name);
         loadSkillIcons("sura",Impl::SuraSkillIcons);
         for(const auto& [id,name]:std::array<std::pair<unsigned,const char*>,2>{{
             {m2::net::DarkSummonSkillId,"invocar_01.tga"},{m2::net::DarkAuraSkillId,"aura_01.tga"}}}){

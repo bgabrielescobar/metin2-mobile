@@ -615,7 +615,7 @@
             const auto* clip=OriginalClassSkillMotion(rule.id);
             if(!clip||!characterView.HasAnimation(clip))return false;
             if(rule.job!=1)return true;
-            return rule.arrows?NinjaBowSelected():(weaponHands==3||(rule.id==31&&NinjaSwordEquipped()));
+            return rule.arrows?NinjaBowSelected():(weaponHands==3||((rule.id==m2::net::AmbushSkillId||rule.id==m2::net::QuickAttackSkillId)&&NinjaSwordEquipped()));
         }
         if(rule.delivery==m2::net::OffensiveDelivery::SelfArea)return characterView.HasAnimation(rule.clip)&&battleError.empty();
         return SwordSkillReady(rule.clip);
@@ -629,6 +629,7 @@
         }
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
+            if(rule.id==m2::net::QuickAttackSkillId)BeginQuickAttack();
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
             if(rule.id==m2::net::AmbushSkillId){BeginAmbushContact();BeginAmbushEffects();}
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
@@ -680,7 +681,7 @@
         const auto level=game.Skills().levels[rule.id].level;
         if(!level){OpenSkills();skillMessage="Aprende "+std::string(rule.name)+" con un punto";Report();return false;}
         if(!OffensivePresentationReady(rule)){
-            skillMessage=movementMessage=rule.job?(rule.arrows?"Equipa un arco":rule.job==1?"Equipa dagas":
+            skillMessage=movementMessage=rule.job?(rule.arrows?"Equipa un arco":rule.job==1?"Equipa dagas o una espada":
                 rule.job==2&&(!m2::net::OffensiveRequiresWeapon(rule)||TargetedBasicWeaponEquipped())?
                 "La animación todavía no está preparada":"Equipa un arma de tu clase"):
                 rule.delivery==m2::net::OffensiveDelivery::SelfArea?"La animación todavía no está preparada":"Equipa una espada o un arma de dos manos del guerrero";
@@ -755,7 +756,7 @@
                 heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;if(heading<0)heading+=360;
                 if(game.BeginOffensiveSkill(rule->id,target,heading)){
                     StartOffensiveAnimation(*rule);
-                    if(rule->job)BeginClassOffensiveEffect(*rule,x,y,ground);
+                    if(rule->job&&rule->id!=m2::net::QuickAttackSkillId)BeginClassOffensiveEffect(*rule,x,y,ground);
                     else if(rule->delivery==m2::net::OffensiveDelivery::Projectile)BeginSwordShotEffects(target);
                 }else movementMessage="El enemigo se ha movido o no puedes lanzar todavía";
                 WorldReport();Report();
@@ -775,6 +776,7 @@
         if(game.OffensiveSkill().active){
             const auto* rule=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
             if(!rule||!OffensivePresentationReady(*rule)){game.CancelOffensiveSkill();return;}
+            if(rule->id==m2::net::QuickAttackSkillId){UpdateQuickAttack();return;}
             if(rule->id==m2::net::FingerStrikeSkillId){UpdateFingerStrikeContact();return;}
             if(rule->id==m2::net::AmbushSkillId){UpdateAmbushContact();return;}
             if(rule->delivery==m2::net::OffensiveDelivery::SelfArea){UpdateStompSounds();return;}

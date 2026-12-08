@@ -8,6 +8,7 @@
     double offensiveHeading=0;
     std::set<std::uint32_t> offensiveVictims;
     Clock::time_point chargeExpiry{};
+    bool quickAttackWarped=false;
     unsigned lastContactEvent=0;
     std::set<std::uint32_t> eventVictims;
     struct OffensiveFrame {std::size_t end;unsigned kind;};std::vector<OffensiveFrame> offensiveFrames;
@@ -115,6 +116,7 @@
         if(!deferredArea&&!QueueOffensiveUse(*rule,victim,charged?0:cooldown))return false;
         if(charged)chargeExpiry={};
         CancelMeleeCombo();offensiveVictims.clear();eventVictims.clear();lastContactEvent=0;offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
+        quickAttackWarped=false;
         offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs);
         offensive.id=id;offensiveGrade=grade;offensiveHeading=motion[6]*5.*3.141592653589793/180.;
         offensive.shotAimX=offensive.shotAimY=0;
@@ -149,11 +151,22 @@
         if(seconds>impactEnd&&!offensive.windowClosed){offensive.windowClosed=true;++offensive.revision;}
         if(seconds>=rule->duration){offensive.active=false;++offensive.revision;}
     }
+    bool SyncQuickAttackWarp(std::uint32_t vid,std::uint32_t generation,std::int32_t x,std::int32_t y,float heading){
+        CheckOffensive();
+        if(!offensive.active||offensive.id!=QuickAttackSkillId||quickAttackWarped||
+           vid!=offensiveTarget||generation!=offensiveTargetGeneration)return false;
+        const auto& rule=*OffensiveSkillRule(QuickAttackSkillId);
+        const auto* victim=OffensiveVictimInRange(rule);
+        if(!victim||!SendMovement(x,y,heading,true,true,OffensiveTargetRange(world,rule,victim->race)))return false;
+        quickAttackWarped=true;
+        return true;
+    }
     bool PulseOffensive(const std::vector<std::uint32_t>& visibleEnemies){
         CheckOffensive();if(!offensive.active||offensive.windowClosed||!offensive.manaObserved||visibleEnemies.size()>GameClient::MaxActors)return false;
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
         const auto* rule=OffensiveSkillRule(offensive.id);
-        if(rule->id==FingerStrikeSkillId||rule->id==AmbushSkillId){
+        if(rule->id==FingerStrikeSkillId||rule->id==AmbushSkillId||rule->id==QuickAttackSkillId){
+            if(rule->id==QuickAttackSkillId&&!quickAttackWarped)return false;
             if(seconds<OffensiveFirstImpact(*rule,offensiveGrade))return false;
             bool queued=false;
             for(const auto vid:visibleEnemies){
@@ -164,7 +177,7 @@
                    (vid==offensiveTarget&&found->second.generation!=offensiveTargetGeneration))continue;
                 // Original amseup AttackType=SNIPE restricts a player-targeted
                 // cast to its captured fly target, including nearby monsters.
-                if(rule->id==AmbushSkillId&&offensivePlayerTarget&&vid!=offensiveTarget)continue;
+                if((rule->id==AmbushSkillId||rule->id==QuickAttackSkillId)&&offensivePlayerTarget&&vid!=offensiveTarget)continue;
                 if(!QueueOffensiveHit(vid))break;
                 queued=true;
             }

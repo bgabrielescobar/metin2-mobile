@@ -408,6 +408,7 @@ public:
     // only in its 200 ms source window, within 200 units and at most 12.
     bool PrepareWarriorCharge(std::uint32_t victim);
     bool BeginOffensiveSkill(unsigned id,std::uint32_t victim,float headingDegrees);
+    bool SyncQuickAttackWarp(std::uint32_t victim,std::uint32_t generation,std::int32_t x,std::int32_t y,float heading);
     bool PulseOffensiveSkill(const std::vector<std::uint32_t>& visibleEnemies);
     void CancelOffensiveSkill(); // retain cooldown/recovery
     const GameOffensiveSkill& OffensiveSkill()const;

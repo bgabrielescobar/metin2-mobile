@@ -381,7 +381,7 @@ struct GameClient::Impl {
         // not an acknowledgement of previously queued movement.
         movement.hasRequestedPosition=false;movement.moving=false;
     }
-    bool SendMovement(std::int32_t x,std::int32_t y,float heading,bool stop,bool meleeSync=false){
+    bool SendMovement(std::int32_t x,std::int32_t y,float heading,bool stop,bool meleeSync=false,double warpRange=0){
         if(!stop&&(skills.pending||SkillCastMs()))return false;
         if(state!=GameState::World || !cipher.active || !movement.clockReady || !world.mainCharacterReady || !world.pointsReady ||
            combat.dead || combat.stunned || world.points[5]<=0 ||
@@ -389,8 +389,9 @@ struct GameClient::Impl {
         const auto originX=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto originY=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         const double dx=double(x)-originX,dy=double(y)-originY;
-        if(meleeSync&&dx==0&&dy==0)return true;
-        if(dx*dx+dy*dy>500.0*500.0 || (!stop && dx==0 && dy==0))return false;
+        if(meleeSync&&!warpRange&&dx==0&&dy==0)return true;
+        const double stepLimit=warpRange?warpRange:500.;
+        if(dx*dx+dy*dy>stepLimit*stepLimit || (!stop && dx==0 && dy==0))return false;
         const auto now=Clock::now();
         if(!stop && movement.movePacketsQueued && now-lastMoveQueued<std::chrono::milliseconds(100))return false;
         heading=std::fmod(heading,360.0f);if(heading<0)heading+=360.0f;
@@ -1434,6 +1435,9 @@ unsigned GameClient::SkillCastMs()const{return impl_->SkillCastMs();}
 bool GameClient::UpgradeSkill(unsigned id){return impl_->UpgradeSkill(id);}
 bool GameClient::PrepareWarriorCharge(std::uint32_t victim){return impl_->PrepareWarriorCharge(victim);}
 bool GameClient::BeginOffensiveSkill(unsigned id,std::uint32_t vid,float heading){return impl_->BeginOffensive(id,vid,heading);}
+bool GameClient::SyncQuickAttackWarp(std::uint32_t vid,std::uint32_t generation,std::int32_t x,std::int32_t y,float heading){
+    return impl_->SyncQuickAttackWarp(vid,generation,x,y,heading);
+}
 bool GameClient::PulseOffensiveSkill(const std::vector<std::uint32_t>& visible){return impl_->PulseOffensive(visible);}
 void GameClient::CancelOffensiveSkill(){impl_->CancelOffensive();}
 const GameOffensiveSkill& GameClient::OffensiveSkill()const{return impl_->offensive;}
