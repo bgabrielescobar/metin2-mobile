@@ -622,6 +622,11 @@
     }
     void StartOffensiveAnimation(const m2::net::OffensiveRule& rule){
         movementMessage=rule.name;
+        if(rule.id==m2::net::ThreeWayCut||rule.id==m2::net::WarriorCharge){
+            bodySkillOrigin=ActorPosition();bodySkillHeading=heading;
+            bodySkillGrade=(rule.id==m2::net::WarriorCharge?4u:0u)+game.Skills().levels[rule.id].master;
+            bodySkillStarted=m2::net::GameClient::ActorTimeMs();
+        }
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();

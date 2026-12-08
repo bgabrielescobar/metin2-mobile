@@ -1,3 +1,7 @@
+# Hito 218 · Efectos de Corte de tres maneras y Rociada
+
+Android 1.0.178 reproduce los efectos de Corte de tres maneras y Rociada para los cuatro grados y ambos modelos del Guerrero. La conversión lee los tiempos, posiciones y emisores del cliente de PC. En los dos grados superiores, Corte de tres maneras incluye un cuarto evento visual. Rociada dibuja sus partículas y una malla animada de 24 piezas con el color de cada pieza definido por el grado. [Detalle del hito](HITO-218.md).
+
 # Hito 217 · Lanzamiento de Corte de tres maneras y Rociada
 
 Android 1.0.177 incorpora al combate las dos habilidades corporales restantes del Guerrero. Corte de tres maneras procesa los tres intervalos de impacto de PC y permite volver a alcanzar a un objetivo en el siguiente intervalo. Rociada solicita la carga si el objetivo está lejos y envía el lanzamiento dirigido cuando entra en alcance. El servidor resuelve el daño. [Detalle del hito](HITO-217.md).

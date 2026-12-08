@@ -73,7 +73,7 @@ bool DecodeEffectMesh(const void* bytes,std::size_t size,EffectMesh& out,std::st
     return true;
 }
 bool DecodeEffectMeshParts(const void* bytes,std::size_t size,std::vector<EffectMesh>& out,std::string& error){
-    return DecodeParts(bytes,size,4,MaxEffectMeshIndices,out,error);
+    return DecodeParts(bytes,size,24,MaxEffectMeshIndices,out,error);
 }
 std::vector<EffectMeshInstance> SampleStrikeMeshes(const EffectMesh& mesh,double seconds){
     std::vector<EffectMeshInstance> instances;

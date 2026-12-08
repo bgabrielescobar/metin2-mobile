@@ -313,12 +313,16 @@
             const auto* rule=m2::net::OffensiveSkillRule(cast.skill);
             if(!rule||rule->job||!m2::net::IsPlayerActor(actor)||actor.dead||actor.stunned)continue;
             const auto elapsed=std::uint32_t(frameActorTime-cast.startedMs)/1000.;
-            if(elapsed>=rule->duration)continue;
+            if(elapsed>=((rule->id==m2::net::ThreeWayCut||rule->id==m2::net::WarriorCharge)?bodySkillLifetime:rule->duration))continue;
             const float x=cast.x-cell.baseX,y=cast.y-cell.baseY;
             float z=0;
             if(std::hypot(x-localPosition.x,y-localPosition.y)>2500.f||!WorldHeight(x,y,z))continue;
             const std::array<float,3> origin{x,-y,z};
             switch(rule->id){
+            case m2::net::ThreeWayCut:
+            case m2::net::WarriorCharge:
+                DrawBodyWarriorEffect((rule->id==m2::net::WarriorCharge?4u:0u)+cast.grade,elapsed,origin,cast.heading);
+                break;
             case m2::net::SpinSkillId:{
                 m2::model::FrameSample sample;
                 m2::model::Matrix4 bone;

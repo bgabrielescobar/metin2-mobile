@@ -236,7 +236,7 @@ bool EffectView::DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>& 
                             bool alphaBlend,ParticleSourceBlend source,bool inverseDestinationAlpha){
     auto& a=*impl_;
     a.stats.liveMeshes=0;
-    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||meshes.empty()||meshes.size()>4||
+    if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||meshes.empty()||meshes.size()>24||
        texture>=a.textures.size()||width<=0||height<=0)return false;
     for(auto value:camera)if(!std::isfinite(value))return false;
     for(auto value:world)if(!std::isfinite(value))return false;

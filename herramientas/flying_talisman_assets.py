@@ -35,8 +35,8 @@ FLIGHT_FILES |= {f'{phase}{grade}-{layer}.m2effect' for phase,grades in PHASE_LA
 
 def emitter_position(group):
     rows=[line.split() for line in list_body(group,'TimeEventPosition').splitlines() if line.strip()]
-    if not rows or rows[0][0]!='0.000000':
-        raise ValueError('Particle position must start at zero')
+    if not rows or float(rows[0][0])<0:
+        raise ValueError('Missing particle position or negative start')
     keys=[]
     for row in rows:
         if len(row)<2:
