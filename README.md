@@ -1,3 +1,7 @@
+# Hito 213 · Panel de habilidades por doctrina
+
+El panel y los atajos de Android 1.0.173 toman las habilidades de las reglas de combate y las ordenan por el índice de movimiento de la doctrina. El Guerrero deja de depender de dos listas manuales. El Ninja y el Chamán pueden mostrar varias reglas ofensivas dentro de una misma doctrina. [Detalle del hito](HITO-213.md).
+
 # Hito 212 · Dibujo de agua visible en Android
 
 Android **1.0.172** omite la preparación de OpenGL ES en los fotogramas sin parches de agua visibles. Cuando hay agua en pantalla, el renderizador reutiliza la lista de dibujo y evita volver a enlazar la misma malla entre parches consecutivos. [Detalle del hito](HITO-212.md).

@@ -56,61 +56,43 @@
     Rect SkillUseRect(unsigned i)const{const auto r=MenuWindowRect();return {r.x+r.w-318,SkillRowY(i)+(SkillRowHeight()-SkillActionHeight())/2,128,SkillActionHeight()};}
     Rect SkillTrainRect(unsigned i)const{const auto r=MenuWindowRect();return {r.x+r.w-180,SkillRowY(i)+(SkillRowHeight()-SkillActionHeight())/2,156,SkillActionHeight()};}
     Rect SkillsCloseRect()const{return MenuCloseRect();}
-    unsigned SkillRows()const{
-        if(!WarriorSkills()){
-            const auto skills=ClassSkillSlots();
-            return unsigned(std::count_if(skills.begin(),skills.end(),[](unsigned id){return id!=0;}));
-        }
-        switch(game.World().skillGroup){case 1:return 3;case 2:return 5;default:return 0;}
-    }
-    unsigned SkillId(unsigned slot)const{
-        constexpr std::array<unsigned,3> body{4,3,m2::net::SpinSkillId};
-        constexpr std::array<unsigned,5> mental{
-            19,m2::net::PulseSkillId,m2::net::StrikeSkillId,m2::net::StompSkillId,m2::net::SwordShotSkillId
-        };
-        if(!WarriorSkills()){
-            const auto slots=ClassSkillSlots();
-            return slot<slots.size()?slots[slot]:0;
-        }
-        if(slot>=SkillRows())return 0;
-        return game.World().skillGroup==1?body[slot]:mental[slot];
-    }
-    bool WarriorSkills()const{return game.World().race==0||game.World().race==4;}
-    std::array<unsigned,m2::net::BlackMagicSkills.size()> ClassSkillSlots()const{
-        std::array<unsigned,m2::net::BlackMagicSkills.size()> slots{};
-        const auto& world=game.World();
-        if(world.race>=8||WarriorSkills())return slots;
-        unsigned next=0;
-        if(world.race%4==2){
-            if(world.skillGroup==2)return m2::net::BlackMagicSkills;
-            for(const auto& [id,icon]:SuraSkillIcons){
-                const auto* buff=m2::net::SelfSkill(id);
-                const auto* attack=m2::net::OffensiveSkillRule(id);
-                const auto group=buff?buff->group:attack?attack->group:0;
-                if(group==world.skillGroup)slots[next++]=id;
+    struct DoctrineSlots {
+        std::array<unsigned,8> ids;
+        unsigned count;
+    };
+    static constexpr auto doctrineSlots=[]{
+        std::array<std::array<DoctrineSlots,2>,4> table{};
+        for(unsigned job=0;job<table.size();++job){
+            for(unsigned group=1;group<=2;++group){
+                auto& slots=table[job][group-1];
+                for(unsigned motion=0;motion<m2::net::SkillMotionGradeGap;++motion){
+                    for(const auto& rule:m2::net::SelfSkillRules)
+                        if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
+                            slots.ids[slots.count++]=rule.id;
+                    for(const auto& rule:m2::net::OffensiveRules)
+                        if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
+                            slots.ids[slots.count++]=rule.id;
+                }
             }
-            return slots;
         }
-        for(const auto& rule:m2::net::SelfSkillRules)
-            if(rule.job==world.race%4&&rule.group==world.skillGroup&&next<4)slots[next++]=rule.id;
-        if(const auto* rule=ClassOffensive()){
-            // Preserve the first shortcut of each kind when another buff is added.
-            const auto position=slots.begin()+std::min(next,1u);
-            std::move_backward(position,slots.begin()+next,slots.begin()+next+1);
-            *position=rule->id;
-        }
-        return slots;
+        return table;
+    }();
+    static_assert(doctrineSlots[2][0].count==6);
+    static_assert([]{for(unsigned i=0;i<m2::net::BlackMagicSkills.size();++i)if(doctrineSlots[2][1].ids[i]!=m2::net::BlackMagicSkills[i])return false;return true;}());
+    const DoctrineSlots& CurrentDoctrineSlots()const{
+        static constexpr DoctrineSlots empty{};
+        const auto& world=game.World();
+        if(world.race>=8||world.skillGroup<1||world.skillGroup>2)return empty;
+        return doctrineSlots[world.race%4][world.skillGroup-1];
+    }
+    unsigned SkillRows()const{return CurrentDoctrineSlots().count;}
+    unsigned SkillId(unsigned slot)const{
+        const auto& slots=CurrentDoctrineSlots();
+        return slot<slots.count?slots.ids[slot]:0;
     }
     bool ToggleSkillActive(unsigned id)const{
         const auto* rule=m2::net::SelfSkill(id);
         return rule&&rule->toggle&&game.SkillEffect(id);
-    }
-    const m2::net::OffensiveRule* ClassOffensive()const{
-        const auto& world=game.World();
-        if(world.race>=8||WarriorSkills())return nullptr;
-        for(const auto& rule:m2::net::OffensiveRules)
-            if(rule.job==world.race%4&&rule.group==world.skillGroup)return &rule;
-        return nullptr;
     }
     static bool SkillPlayable(unsigned id){return m2::net::SelfSkill(id)||m2::net::OffensiveSkillRule(id);}
     unsigned SkillActionRows()const{
