@@ -1,3 +1,7 @@
+# Hito 214 · Aprendizaje del Guerrero corporal
+
+El panel de Android 1.0.174 muestra los cinco niveles de habilidad de la doctrina corporal. Corte de tres maneras y Rociada admiten la solicitud de aprendizaje al servidor y muestran el nivel recibido. El panel indica que su uso en combate sigue pendiente. [Detalle del hito](HITO-214.md).
+
 # Hito 213 · Panel de habilidades por doctrina
 
 El panel y los atajos de Android 1.0.173 toman las habilidades de las reglas de combate y las ordenan por el índice de movimiento de la doctrina. El Guerrero deja de depender de dos listas manuales. El Ninja y el Chamán pueden mostrar varias reglas ofensivas dentro de una misma doctrina. [Detalle del hito](HITO-213.md).

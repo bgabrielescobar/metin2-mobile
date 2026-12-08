@@ -4132,9 +4132,9 @@ bool GameResources::Key(int key) {
         if((key==AKEYCODE_F10||key==AKEYCODE_BUTTON_SELECT)&&a.PinnedQuestShortcutAvailable()){a.OpenPinnedQuestObjectives();return true;}
         if(a.characterOpen){a.CharacterKey(key);return true;}
         if(a.skillsOpen){
-            const int actions=int(a.SkillActionRows()*2);
-            if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_DOWN)a.skillFocus=(a.skillFocus+1)%(actions+1);
-            else if(key==AKEYCODE_DPAD_UP)a.skillFocus=(a.skillFocus+actions)%(actions+1);
+            const int actions=int(a.SkillRows()*2);
+            if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_DOWN)a.MoveSkillFocus(1);
+            else if(key==AKEYCODE_DPAD_UP)a.MoveSkillFocus(-1);
             else if(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER)
                 a.ActivateSkillControl(a.skillFocus==actions?1:a.skillFocus%2?20+a.skillFocus/2:10+a.skillFocus/2);
             return true;

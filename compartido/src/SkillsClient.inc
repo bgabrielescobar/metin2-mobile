@@ -105,7 +105,10 @@
     bool UpgradeSelfSkill(unsigned id){return SelfSkill(id)&&UpgradeSkill(id);}
     bool UpgradeSkill(unsigned id){
         const auto* rule=OffensiveSkillRule(id);
-        if(!(rule?SkillContextReady(rule->job,rule->group):SkillReady(id))||world.points[28]<=0||skills.levels[id].master||skills.levels[id].level>=20)return false;
+        const auto* training=TrainingOnlySkill(id);
+        const bool ready=training?SkillContextReady(training->job,training->group):
+                         rule?SkillContextReady(rule->job,rule->group):SkillReady(id);
+        if(!ready||world.points[28]<=0||skills.levels[id].master||skills.levels[id].level>=20)return false;
         const auto text="/skillup "+std::to_string(id);std::vector<unsigned char> p(6+text.size(),0);
         Write16(p.data(),0x0601);Write16(p.data()+2,std::uint16_t(p.size()));std::memcpy(p.data()+5,text.data(),text.size());
         if(!Queue(p.data(),p.size()))return false;skillFrames.push_back({output.size(),2});

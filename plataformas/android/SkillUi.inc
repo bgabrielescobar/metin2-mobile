@@ -69,6 +69,9 @@
                     for(const auto& rule:m2::net::SelfSkillRules)
                         if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
                             slots.ids[slots.count++]=rule.id;
+                    for(const auto& rule:m2::net::TrainingOnlySkills)
+                        if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
+                            slots.ids[slots.count++]=rule.id;
                     for(const auto& rule:m2::net::OffensiveRules)
                         if(rule.job==job&&rule.group==group&&rule.motionIndex==motion)
                             slots.ids[slots.count++]=rule.id;
@@ -95,10 +98,11 @@
         return rule&&rule->toggle&&game.SkillEffect(id);
     }
     static bool SkillPlayable(unsigned id){return m2::net::SelfSkill(id)||m2::net::OffensiveSkillRule(id);}
-    unsigned SkillActionRows()const{
-        unsigned count=0;
-        while(count<SkillRows()&&SkillPlayable(SkillId(count)))++count;
-        return count;
+    void MoveSkillFocus(int direction){
+        const int close=int(SkillRows())*2;
+        do {
+            skillFocus=(skillFocus+direction+close+1)%(close+1);
+        }while(skillFocus!=close&&skillFocus%2==0&&!SkillPlayable(SkillId(skillFocus/2)));
     }
     bool SkillShortcutVisible(unsigned slot)const{
         const auto id=SkillId(slot);
@@ -108,7 +112,7 @@
     void OpenSkills(){
         CancelDarkAuraAim();
         game.CancelOffensiveSkill();CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();
-        characterOpen=false;skillsOpen=true;skillPressed=skillFocus=0;skillMessage.clear();Report();WorldReport();
+        characterOpen=false;skillsOpen=true;skillPressed=0;skillFocus=-1;MoveSkillFocus(1);skillMessage.clear();Report();WorldReport();
     }
     void CloseSkills(){skillsOpen=false;skillPressed=0;CancelMobileControls();Report();WorldReport();}
     bool UseSkillSlot(unsigned slot){
@@ -175,8 +179,8 @@
         if(Inside(MenuTabRect(0),x,y))return 2;
         if(Inside(MenuTabRect(1),x,y))return 3;
         if(Inside(MenuTabRect(2),x,y))return 4;
-        for(unsigned i=0;i<SkillRows();++i)if(SkillPlayable(SkillId(i))){
-            if(Inside(SkillUseRect(i),x,y))return 10+i;
+        for(unsigned i=0;i<SkillRows();++i){
+            if(SkillPlayable(SkillId(i))&&Inside(SkillUseRect(i),x,y))return 10+i;
             if(Inside(SkillTrainRect(i),x,y))return 20+i;
         }
         return 0;
@@ -188,7 +192,7 @@
         if(id==4){CloseSkills();OpenJournal(true);return;}
         if(id>=10&&id<10+int(SkillRows())){UseSkillSlot(id-10);return;}
         if(id>=20&&id<20+int(SkillRows())){const auto skill=SkillId(id-20);
-            if(!SkillPlayable(skill))return;
+            if(!SkillPlayable(skill)&&!m2::net::TrainingOnlySkill(skill))return;
             skillMessage=game.UpgradeSkill(skill)?"Esperando el aprendizaje del servidor":
                 game.Skills().levels[skill].master?"Los libros se usan en el cliente de PC":game.World().points[28]<=0?"No tienes puntos de habilidad":"Espera antes de entrenar";
             WorldReport();Report();}
@@ -432,14 +436,13 @@
             const std::string cost=toggle&&effect?"Maná/s "+std::to_string(effect->manaPerSecond):
                 "Maná "+std::to_string(SkillManaCost(id,l.level));
             const std::string detail="Nivel "+std::to_string(l.level)+" · "+
-                (playable?cost+" · "+SkillState(id):"Pendiente en Android");
+                (playable?cost+" · "+SkillState(id):"Uso en combate pendiente");
             const float available=r.w-tx+r.x-340;
             left(detail,tx,y+h/2+(description?3:compact?13:20),std::min(compact?.46f:.5f,available/std::max(1.f,TextWidth(detail))),active?0xffa8dfa0:0xffd8cba8);
             if(description)left(description,tx,y+h/2+20,std::min(.49f,available/std::max(1.f,TextWidth(description))),0xffd8cba8);
-            if(playable){
+            if(playable)
                 PillButton(dev,SkillUseRect(i),toggle?"Desactivar":"Usar",skillPressed==10+int(i),skillFocus==int(i)*2,l.level>0&&!game.Skills().pending);
-                PillButton(dev,SkillTrainRect(i),l.master?"Libros (PC)":"Mejorar +1",skillPressed==20+int(i),skillFocus==int(i)*2+1,!l.master&&spare);
-            }
+            PillButton(dev,SkillTrainRect(i),l.master?"Libros (PC)":"Mejorar +1",skillPressed==20+int(i),skillFocus==int(i)*2+1,!l.master&&spare);
         }
         Text(dev,game.Skills().pending?"Esperando al servidor...":skillMessage,r.x+r.w/2,r.y+r.h-22,.56f,0xffffcf9a);
     }

@@ -571,7 +571,9 @@
         if(id==m2::net::DarkAuraSkillId)return "Aura oscura";
         if(const auto* rule=m2::net::OffensiveSkillRule(id))return rule->name;
         const auto* rule=m2::net::SelfSkill(id);
-        return rule?rule->name:"Habilidad";
+        if(rule)return rule->name;
+        const auto* training=m2::net::TrainingOnlySkill(id);
+        return training?training->name:"Habilidad";
     }
     unsigned SkillManaCost(unsigned id,unsigned level)const{
         if(const auto* rule=m2::net::OffensiveSkillRule(id))return m2::net::OffensiveMana(*rule,level);
