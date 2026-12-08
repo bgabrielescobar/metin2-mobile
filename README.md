@@ -1,3 +1,7 @@
+# Hito 223 · Efectos de Daga rodante
+
+Android 1.0.183 incorpora los cinco eventos visuales de charyun al lanzamiento local y al observar a otro Ninja. Cuatro eventos nacen en los pies y uno en el cuerpo. La conversión usa los tiempos y las nueve texturas del cliente de PC para los cuatro grados. [Detalle del hito](HITO-223.md).
+
 # Hito 222 · Lanzamiento de Daga rodante
 
 Android 1.0.182 incorpora Daga rodante a la doctrina de dagas del Ninja. Ambos modelos usan el movimiento charyun, el sonido de su grado y el icono original. Puede lanzarse con dagas o espada, con un objetivo seleccionado o en la dirección del personaje. [Detalle del hito](HITO-222.md).

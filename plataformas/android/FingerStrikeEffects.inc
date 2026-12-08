@@ -96,6 +96,8 @@
     void BeginRollingDagger(){
         auto& roll=rollingDagger.emplace();
         roll.facing=heading;
+        localRollTrail=RollTrail{modelRace/4u,game.Skills().levels[m2::net::RollingDaggerSkillId].master,
+            m2::net::GameClient::ActorTimeMs(),0,heading,{{0.,ActorPosition()}}};
         roll.cancellations=game.OffensiveSkill().cancellations;
         roll.corrections=game.World().positionUpdates;
         StartAnimationSound("charyun",m2::net::RollingDaggerSkillId,game.Skills().levels[m2::net::RollingDaggerSkillId].master);
@@ -125,6 +127,7 @@
                EnsureScene(cell.baseX+std::lround(to.x),cell.baseY+std::lround(to.y))){
                 localPosition=to;localHeight=ground;
             }
+            if(localRollTrail)localRollTrail->origins.emplace_back(double(roll.frame)/fps,ActorPosition());
             if(roll.frame%3==0&&!game.SyncRollingDaggerPosition(GlobalX(),GlobalY(),roll.facing)){
                 game.CancelOffensiveSkill();rollingDagger.reset();return;
             }

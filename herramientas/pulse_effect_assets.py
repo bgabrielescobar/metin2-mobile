@@ -226,7 +226,7 @@ def bake(emitters, sample_bone, *, frames=FRAMES, fps=FPS, texture_count=len(TEX
                     base_velocity = plus(base_velocity,outward)
                 jitter = tuple(rng.uniform(-a/2,a/2)*1000 if a>0 else 0. for a in e['jitter'])
                 velocity = times(plus(base_velocity,jitter),v['EmittingVelocity'])
-                texture=rng.choice(e['texture_options']) if e.get('texture_options') else e['texture']
+                texture=rng.choice(e['texture_options']) if e.get('texture_options') and e.get('random_texture_start',True) else e['texture']
                 spin=e.get('spin',0.)
                 if spin and not e.get('fixed_spin') and rng.randrange(2):
                     spin=-spin
