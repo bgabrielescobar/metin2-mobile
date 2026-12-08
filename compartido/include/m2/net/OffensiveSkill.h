@@ -51,7 +51,7 @@ inline constexpr std::array<double,SkillMotionGrades> FlyingTalismanRelease{1.09
 inline constexpr double LightningShotDuration=1.5;
 inline constexpr std::array<double,SkillMotionGrades> LightningShotRelease{1.076642,1.076642,1.076642,1.069343};
 inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
-inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,FireArrowSkillId=48,FingerStrikeSkillId=61,
+inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,RollingDaggerSkillId=33,FireArrowSkillId=48,FingerStrikeSkillId=61,
     DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
@@ -64,7 +64,7 @@ struct NinjaCastMotion {
     double duration;
 };
 inline constexpr std::array<NinjaCastMotion,6> NinjaCastMotions{{
-    {QuickAttackSkillId,2,"gungsin","gungsin",1.5}, {33,3,"charyun","charyun",1.4},
+    {QuickAttackSkillId,2,"gungsin","gungsin",1.5}, {RollingDaggerSkillId,3,"charyun","charyun",1.4},
     {35,5,"sangong","sangong",1.5}, {46,16,"gwangyeok","yeonsa",2.},
     {47,17,"gwangyeok","gwangyeok",2.}, {50,20,"dokgigung","dokgigung",2.}
 }};
@@ -115,7 +115,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     return distanceSquared<=radius*radius;
 }
 inline constexpr unsigned ThreeWayCut=1,WarriorCharge=5;
-inline constexpr std::array<OffensiveRule,19> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,20> OffensiveRules{{
     {WarriorCharge,5,1,4,60,120,800,"Rociada","tanhwan",.8,0,170,{},12000,OffensiveDelivery::Charge},
     {ThreeWayCut,1,1,6,40,100,1334,"Corte de tres maneras","samyeon",1.333333,0,200,
      {{{.162206,.2,120,200},{.434712,.2,120,200},{.849959,.2,170,200}}},12000},
@@ -131,6 +131,8 @@ inline constexpr std::array<OffensiveRule,19> OffensiveRules{{
      {{{SwordShotRelease,.25,0,0}}},20000,OffensiveDelivery::Projectile},
     {AmbushSkillId,1,1,AmbushMaxVictims,40,160,1334,"Emboscada",nullptr,AmbushDuration,0,170,
      {{{AmbushImpact,AmbushHitWindow,0,0}}},15000,OffensiveDelivery::SelectedHit,1},
+    {RollingDaggerSkillId,3,1,12,50,140,1400,"Daga rodante",nullptr,1.4,0,0,
+     {{{.3,.2,70,50},{.6,.2,70,150},{.9,.2,70,250}}},25000,OffensiveDelivery::SelectedHit,1},
     {QuickAttackSkillId,2,1,6,40,160,1500,"Ataque rápido",nullptr,1.5,0,800,
      {{{.542308,.2,100,190}}},20000,OffensiveDelivery::SelectedHit,1},
     {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,

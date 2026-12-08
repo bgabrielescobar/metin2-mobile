@@ -50,7 +50,7 @@
     std::optional<FingerStrikeVisual> localAmbushContact;
     std::map<std::uint32_t,FingerStrikeDefender> ambushDefenders;
     void UpdateSkillSphereContact(const FingerStrikeVisual& cast,const m2::net::SkillContactPoint& offset,
-                                  std::map<std::uint32_t,FingerStrikeDefender>& previousDefenders,double radius=m2::net::FingerStrikeRadius){
+                                  std::map<std::uint32_t,FingerStrikeDefender>& previousDefenders,double radius=m2::net::FingerStrikeRadius,unsigned event=3){
         using namespace m2::net;
         if(game.OffensiveSkill().windowClosed)return;
         const auto impact=SkillSphereCenter({double(cast.x),double(cast.y),cast.z},cast.heading,offset);
@@ -83,7 +83,63 @@
             defenders.emplace(vid,FingerStrikeDefender{actor.generation,center});
         }
         previousDefenders.swap(defenders);
-        if(!contacts.empty()&&game.PulseOffensiveSkill(contacts))WorldReport();
+        if(!contacts.empty()&&game.PulseOffensiveSkill(contacts,event))WorldReport();
+    }
+
+    struct RollingDaggerState {
+        unsigned frame=0,cancellations=0,corrections=0;
+        float facing=0;
+        FingerStrikeVisual sphere;
+        std::map<std::uint32_t,FingerStrikeDefender> defenders;
+    };
+    std::optional<RollingDaggerState> rollingDagger;
+    void BeginRollingDagger(){
+        auto& roll=rollingDagger.emplace();
+        roll.facing=heading;
+        roll.cancellations=game.OffensiveSkill().cancellations;
+        roll.corrections=game.World().positionUpdates;
+        StartAnimationSound("charyun",m2::net::RollingDaggerSkillId,game.Skills().levels[m2::net::RollingDaggerSkillId].master);
+    }
+    void UpdateRollingDagger(){
+        const auto& cast=game.OffensiveSkill();
+        const auto& rule=*m2::net::OffensiveSkillRule(m2::net::RollingDaggerSkillId);
+        auto& roll=*rollingDagger;
+        if(cast.id!=rule.id||cast.cancellations!=roll.cancellations||game.World().positionUpdates!=roll.corrections||
+           !OffensivePresentationReady(rule)||(!cast.active&&game.OffensiveElapsed()<rule.duration)){
+            if(cast.id==rule.id)game.CancelOffensiveSkill();
+            rollingDagger.reset();return;
+        }
+        const double age=game.OffensiveElapsed();
+        if(!cast.active&&age>rule.duration+.25){rollingDagger.reset();return;}
+        // Both original GR2 tracks extract (0,-455.183,0) per second for 1.4 s.
+        constexpr unsigned fps=30,finalFrame=42;
+        constexpr float stride=455.183f/fps;
+        const float angle=roll.facing*.01745329252f;
+        const unsigned frame=std::min(finalFrame,unsigned(std::min(age,rule.duration)*fps+.00001));
+        while(roll.frame<frame){
+            ++roll.frame;
+            const m2::world::TerrainPoint to{localPosition.x+stride*std::sin(angle),localPosition.y+stride*std::cos(angle)};
+            const auto& cell=terrainScene.Center();
+            float ground=0;
+            if(terrainScene.Walkable(to.x,to.y)&&CollisionStepFree(localPosition,to)&&WorldHeight(to.x,to.y,ground)&&
+               EnsureScene(cell.baseX+std::lround(to.x),cell.baseY+std::lround(to.y))){
+                localPosition=to;localHeight=ground;
+            }
+            if(roll.frame%3==0&&!game.SyncRollingDaggerPosition(GlobalX(),GlobalY(),roll.facing)){
+                game.CancelOffensiveSkill();rollingDagger.reset();return;
+            }
+            // PC creates a stationary sphere at each event's world position.
+            if(roll.frame==9||roll.frame==18||roll.frame==27){
+                roll.sphere.x=GlobalX();roll.sphere.y=GlobalY();
+                roll.sphere.z=localHeight;roll.sphere.heading=roll.facing;
+                roll.defenders.clear();
+            }
+        }
+        for(unsigned i=0;i<rule.areas.size();++i){
+            const auto& area=rule.areas[i];
+            if(area.Active(age))UpdateSkillSphereContact(roll.sphere,{0.,-double(area.forward),50.},roll.defenders,area.radius,i);
+        }
+        if(frame==finalFrame)rollingDagger.reset();
     }
 
     FingerStrikeVisual quickAttackCast;
@@ -178,6 +234,7 @@
         return fingerStrikeEffects.Load(images,fingerStrikeError);
     }
     void ResetFingerStrikeEffects(){
+        rollingDagger.reset();
         localAmbushContact.reset();ambushDefenders.clear();
         localFingerStrike.reset();
         fingerStrikeDefenders.clear();

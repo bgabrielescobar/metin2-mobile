@@ -8,12 +8,12 @@
     double offensiveHeading=0;
     std::set<std::uint32_t> offensiveVictims;
     Clock::time_point chargeExpiry{};
-    bool quickAttackWarped=false;
-    unsigned lastContactEvent=0;
+    bool quickAttackWarped=false,rollingMovementOpen=false;
+    unsigned lastContactEvent=0,rollingHits=0;
     std::set<std::uint32_t> eventVictims;
     struct OffensiveFrame {std::size_t end;unsigned kind;};std::vector<OffensiveFrame> offensiveFrames;
-    void ResetOffensive(){chargeExpiry={};offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=offensivePlayerTarget=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
-    void CancelOffensive(){if(offensive.active){offensive.active=false;offensive.windowClosed=true;++offensive.cancellations;++offensive.revision;}}
+    void ResetOffensive(){rollingMovementOpen=false;chargeExpiry={};offensive={};offensiveStarted=offensiveRecovery={};offensiveCooldowns={};offensiveGrade=0;offensiveMana=0;offensiveWeapon=offensiveAreaCooldown=0;offensiveAreaReleased=offensivePlayerTarget=false;offensiveTarget=offensiveTargetGeneration=0;offensiveHeading=0;offensiveVictims.clear();offensiveFrames.clear();}
+    void CancelOffensive(){rollingMovementOpen=false;if(offensive.active){offensive.active=false;offensive.windowClosed=true;++offensive.cancellations;++offensive.revision;}}
     Clock::time_point& OffensiveCooldown(const OffensiveRule& rule){return offensiveCooldowns[&rule-OffensiveRules.data()];}
     const Clock::time_point& OffensiveCooldown(const OffensiveRule& rule)const{return offensiveCooldowns[&rule-OffensiveRules.data()];}
     bool OffensiveArrowsReady(const OffensiveRule& rule)const{
@@ -94,15 +94,18 @@
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
         const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
         const auto found=actors.find(victim);
-        if(selfArea?victim!=0:(!MeleeContextReady()||found==actors.end()||
+        const bool freeRoll=id==RollingDaggerSkillId;
+        if(selfArea&&victim)return false;
+        if(!selfArea&&!MeleeContextReady())return false;
+        if(!selfArea&&(victim||!freeRoll)&&(found==actors.end()||
            !IsAttackableOffensiveTarget(id,found->second,target)))return false;
         const auto* weapon=FindInventoryItem(inventory,{1,274});
         const auto cost=OffensiveMana(*rule,skills.levels[id].level),cooldown=OffensiveCooldownDuration(world.points[21],rule->cooldownMs);
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x,y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         const unsigned castBytes=id==DispelSkillId?47:31;
         if(!cooldown||(!charged&&world.points[7]<int(cost))||output.size()+castBytes>MaxBuffer)return false;
-        if(!selfArea){
-            if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
+        if((OffensiveRequiresWeapon(*rule)&&(!weapon||!weapon->vnum))||!OffensiveArrowsReady(*rule))return false;
+        if(!selfArea&&!freeRoll){
             const auto pose=GameClient::SampleActorAt(found->second,MonotonicMs());
             const auto distance=std::hypot(double(pose.x)-x,double(pose.y)-y);
             if(distance<rule->minimumRange||distance>=OffensiveTargetRange(world,*rule,found->second.race))return false;
@@ -116,15 +119,15 @@
         if(!deferredArea&&!QueueOffensiveUse(*rule,victim,charged?0:cooldown))return false;
         if(charged)chargeExpiry={};
         CancelMeleeCombo();offensiveVictims.clear();eventVictims.clear();lastContactEvent=0;offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
-        quickAttackWarped=false;
+        rollingHits=0;rollingMovementOpen=freeRoll;quickAttackWarped=false;
         offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs);
         offensive.id=id;offensiveGrade=grade;offensiveHeading=motion[6]*5.*3.141592653589793/180.;
         offensive.shotAimX=offensive.shotAimY=0;
         offensive.shotTarget=offensive.shotTargetGeneration=0;
         offensiveAreaReleased=selfArea&&!deferredArea;offensiveAreaCooldown=deferredArea?cooldown:0;
         if(offensiveAreaReleased||rule->delivery==OffensiveDelivery::Charge)offensive.windowClosed=true;
-        offensiveWeapon=weapon?weapon->vnum:0;offensiveTarget=victim;offensiveTargetGeneration=selfArea?0:actors.at(victim).generation;offensiveMana=world.points[7];
-        offensivePlayerTarget=!selfArea&&actors.at(victim).type==6;
+        offensiveWeapon=weapon?weapon->vnum:0;offensiveTarget=victim;offensiveTargetGeneration=victim?actors.at(victim).generation:0;offensiveMana=world.points[7];
+        offensivePlayerTarget=victim&&actors.at(victim).type==6;
         ++offensive.revision;return true;
     }
     void CheckOffensive(){
@@ -161,10 +164,25 @@
         quickAttackWarped=true;
         return true;
     }
-    bool PulseOffensive(const std::vector<std::uint32_t>& visibleEnemies){
+    bool PulseOffensive(const std::vector<std::uint32_t>& visibleEnemies,unsigned event=3){
         CheckOffensive();if(!offensive.active||offensive.windowClosed||!offensive.manaObserved||visibleEnemies.size()>GameClient::MaxActors)return false;
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
         const auto* rule=OffensiveSkillRule(offensive.id);
+        if(rule->id==RollingDaggerSkillId){
+            if(event>=rule->areas.size()||!rule->areas[event].Active(seconds))return false;
+            if(lastContactEvent!=event){lastContactEvent=event;eventVictims.clear();}
+            bool queued=false;
+            for(const auto vid:visibleEnemies){
+                if(rollingHits>=rule->maxVictims)break;
+                const auto found=actors.find(vid);
+                if(found==actors.end()||vid==world.vid||!IsBasicAttackEnemy(found->second)||
+                   eventVictims.count(vid)||(vid==offensiveTarget&&found->second.generation!=offensiveTargetGeneration))continue;
+                if(!QueueOffensiveHit(vid))break;
+                ++rollingHits;eventVictims.insert(vid);queued=true;
+            }
+            if(rollingHits==rule->maxVictims)offensive.windowClosed=true;
+            return queued;
+        }
         if(rule->id==FingerStrikeSkillId||rule->id==AmbushSkillId||rule->id==QuickAttackSkillId){
             if(rule->id==QuickAttackSkillId&&!quickAttackWarped)return false;
             if(seconds<OffensiveFirstImpact(*rule,offensiveGrade))return false;

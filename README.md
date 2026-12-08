@@ -1,3 +1,7 @@
+# Hito 222 · Lanzamiento de Daga rodante
+
+Android 1.0.182 incorpora Daga rodante a la doctrina de dagas del Ninja. Ambos modelos usan el movimiento charyun, el sonido de su grado y el icono original. Puede lanzarse con dagas o espada, con un objetivo seleccionado o en la dirección del personaje. [Detalle del hito](HITO-222.md).
+
 # Hito 221 · Efectos de Ataque rápido del Ninja
 
 Android 1.0.181 incorpora los tres efectos originales al lanzar Ataque rápido y al observar el lanzamiento de otro Ninja. La conversión lee las referencias MSE, las texturas y los tiempos de cada MSA para los cuatro grados de ambos modelos del Ninja. [Detalle del hito](HITO-221.md).

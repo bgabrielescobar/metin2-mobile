@@ -1435,10 +1435,20 @@ unsigned GameClient::SkillCastMs()const{return impl_->SkillCastMs();}
 bool GameClient::UpgradeSkill(unsigned id){return impl_->UpgradeSkill(id);}
 bool GameClient::PrepareWarriorCharge(std::uint32_t victim){return impl_->PrepareWarriorCharge(victim);}
 bool GameClient::BeginOffensiveSkill(unsigned id,std::uint32_t vid,float heading){return impl_->BeginOffensive(id,vid,heading);}
+double GameClient::OffensiveElapsed()const{
+    return std::chrono::duration<double>(Clock::now()-impl_->offensiveStarted).count();
+}
+bool GameClient::SyncRollingDaggerPosition(std::int32_t x,std::int32_t y,float heading){
+    auto& a=*impl_;
+    const auto& rule=*OffensiveSkillRule(RollingDaggerSkillId);
+    if(!a.rollingMovementOpen||a.offensive.id!=rule.id||!a.OffensiveValid(rule))return false;
+    if(!a.offensive.active&&OffensiveElapsed()>rule.duration+.25)return false;
+    return a.SendMovement(x,y,heading,true,true);
+}
 bool GameClient::SyncQuickAttackWarp(std::uint32_t vid,std::uint32_t generation,std::int32_t x,std::int32_t y,float heading){
     return impl_->SyncQuickAttackWarp(vid,generation,x,y,heading);
 }
-bool GameClient::PulseOffensiveSkill(const std::vector<std::uint32_t>& visible){return impl_->PulseOffensive(visible);}
+bool GameClient::PulseOffensiveSkill(const std::vector<std::uint32_t>& visible,unsigned event){return impl_->PulseOffensive(visible,event);}
 void GameClient::CancelOffensiveSkill(){impl_->CancelOffensive();}
 const GameOffensiveSkill& GameClient::OffensiveSkill()const{return impl_->offensive;}
 bool GameClient::ClickNpc(std::uint32_t vid){return impl_->ClickNpc(vid);}

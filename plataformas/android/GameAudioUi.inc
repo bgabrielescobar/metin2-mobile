@@ -89,7 +89,7 @@
     }
 
     static std::string GradedCueName(const std::string& clip,unsigned id,unsigned grade){
-        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId))
+        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId||id==m2::net::RollingDaggerSkillId))
             return clip+"_"+std::to_string(grade+1);
         return clip;
     }

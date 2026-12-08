@@ -615,7 +615,7 @@
             const auto* clip=OriginalClassSkillMotion(rule.id);
             if(!clip||!characterView.HasAnimation(clip))return false;
             if(rule.job!=1)return true;
-            return rule.arrows?NinjaBowSelected():(weaponHands==3||((rule.id==m2::net::AmbushSkillId||rule.id==m2::net::QuickAttackSkillId)&&NinjaSwordEquipped()));
+            return rule.arrows?NinjaBowSelected():(weaponHands==3||((rule.id==m2::net::AmbushSkillId||rule.id==m2::net::QuickAttackSkillId||rule.id==m2::net::RollingDaggerSkillId)&&NinjaSwordEquipped()));
         }
         if(rule.delivery==m2::net::OffensiveDelivery::SelfArea)return characterView.HasAnimation(rule.clip)&&battleError.empty();
         return SwordSkillReady(rule.clip);
@@ -630,6 +630,7 @@
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::QuickAttackSkillId)BeginQuickAttack();
+            if(rule.id==m2::net::RollingDaggerSkillId)BeginRollingDagger();
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
             if(rule.id==m2::net::AmbushSkillId){BeginAmbushContact();BeginAmbushEffects();}
             if(rule.id==m2::net::FlameStrikeSkillId)BeginFlameStrikeEffects();
@@ -697,9 +698,20 @@
                 game.World().points[7]<int(m2::net::OffensiveMana(rule,level))?"No tienes suficiente maná":"Espera antes de lanzar";
             movementMessage=skillMessage;WorldReport();Report();return false;
         }
-        if(rule.delivery==m2::net::OffensiveDelivery::SelfArea){
+        if(rule.delivery==m2::net::OffensiveDelivery::SelfArea||rule.id==m2::net::RollingDaggerSkillId){
+            std::uint32_t target=0;
+            if(rule.id==m2::net::RollingDaggerSkillId){
+                if(const auto* actor=SelectedActor();actor&&m2::net::IsAttackableOffensiveTarget(rule.id,*actor,game.Target())){
+                    target=actor->vid;
+                    const auto pose=game.SampleActor(*actor);
+                    heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;
+                }else if(touchControls.StickHeld()){
+                    const auto axis=m2::input::CameraRelativeAxis(touchControls.Axis(),camera.ViewPose().yaw);
+                    if(std::hypot(axis[0],axis[1])>.001f)heading=std::atan2(axis[0],axis[1])*180.f/3.141592654f;
+                }
+            }
             CancelOffensiveApproach();PrepareOffensive();
-            const bool started=game.BeginOffensiveSkill(rule.id,0,heading);
+            const bool started=game.BeginOffensiveSkill(rule.id,target,heading);
             if(started)StartOffensiveAnimation(rule);
             else skillMessage=movementMessage="Espera antes de lanzar";
             WorldReport();Report();return started;
@@ -772,6 +784,10 @@
                     ++offensiveApproaches;movementMessage="Ajustando la distancia para "+std::string(rule->name);WorldReport();
                 }
             }
+        }
+        if(rollingDagger){
+            UpdateRollingDagger();
+            if(game.OffensiveSkill().id==m2::net::RollingDaggerSkillId)return;
         }
         if(game.OffensiveSkill().active){
             const auto* rule=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
