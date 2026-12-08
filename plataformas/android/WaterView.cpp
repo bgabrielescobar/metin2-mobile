@@ -20,6 +20,14 @@ struct WaterView::Impl {
     struct Mesh {GLuint vao=0,buffer=0;unsigned vertices=0;std::vector<m2::world::WaterPatch> patches;};
     GLuint program=0,texture=0;GLint camera=-1,surface=-1,frame=-1,height=-1,textured=-1;m2foggl::Uniforms fog;
     std::map<Key,Mesh> meshes;std::string map;WaterViewStats stats;
+    struct VisiblePatch {
+        GLuint vao;
+        GLint first;
+        GLsizei count;
+        float distance;
+        std::size_t order;
+    };
+    std::vector<VisiblePatch> draws;
     std::map<Key,Mesh> neighbors;
     struct NeighborUpload {
         Key key;
@@ -317,18 +325,30 @@ void WaterView::PublishWindow(const m2::world::TerrainScene& scene){
 bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment& fog,float split,m2::world::WaterPose pose){
     auto& a=*impl_;a.stats.visible=a.stats.culled=0;if(!Ready()||width<=0||height<=0||!m2::world::ValidFog(fog)||!std::isfinite(split)||split<=0||pose.frame>=FrameCount||!std::isfinite(pose.height)||pose.height< -15||pose.height>0)return false;
     for(float f:matrix)if(!std::isfinite(f))return false;for(float f:eye)if(!std::isfinite(f))return false;
-    struct Draw {const Impl::Mesh* mesh;const m2::world::WaterPatch* patch;float distance;};std::vector<Draw> draws;
+    auto& draws=a.draws;
+    draws.clear();
     for(const auto& [key,m]:a.meshes)for(const auto& p:m.patches){m2::world::ActorPickCandidate b;b.id=1;b.minimum=p.minimum;b.maximum=p.maximum;
         if(!m2::world::ActorIntersectsFrustum(matrix,b)){++a.stats.culled;continue;}
         // Native quadtree uses the full 16x16 patch center and Chebyshev distance.
-        const float x=float(key.first*25600+p.x*3200+1600),y=-float(key.second*25600+p.y*3200+1600);draws.push_back({&m,&p,std::max(std::abs(x-eye[0]),std::abs(y-eye[1]))});++a.stats.visible;
+        const float x=float(key.first*25600+p.x*3200+1600),y=-float(key.second*25600+p.y*3200+1600);draws.push_back({m.vao,GLint(p.first),GLsizei(p.count),std::max(std::abs(x-eye[0]),std::abs(y-eye[1])),draws.size()});++a.stats.visible;
     }
-    std::stable_sort(draws.begin(),draws.end(),[](const auto& x,const auto& y){return x.distance<y.distance;});State state;
+    if(draws.empty()){
+        a.stats.frame=pose.frame;
+        ++a.stats.frames;
+        return true;
+    }
+    std::sort(draws.begin(),draws.end(),[](const auto& x,const auto& y){
+        if(x.distance==y.distance)return x.order<y.order;
+        return x.distance<y.distance;
+    });
+    State state;
     glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glDepthRangef(0,1);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
     glUseProgram(a.program);glUniformMatrix4fv(a.camera,1,GL_FALSE,matrix.data());a.fog.Bind(fog);glUniform1i(a.surface,0);glUniform1f(a.frame,float(pose.frame));glUniform1f(a.height,pose.height);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
     glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     bool near=true;glEnable(GL_BLEND);glUniform1i(a.textured,1);
-    for(const auto& d:draws){if(near&&d.distance>=split){near=false;glDisable(GL_BLEND);glUniform1i(a.textured,0);}glBindVertexArray(d.mesh->vao);glDrawArrays(GL_TRIANGLES,GLint(d.patch->first),GLsizei(d.patch->count));++a.stats.draws;++a.stats.fogDraws;if(near)++a.stats.nearDraws;else ++a.stats.farDraws;}
-    if(!draws.empty()){if(a.stats.frameMask&&a.stats.frame!=pose.frame)++a.stats.frameChanges;a.stats.frameMask|=1u<<pose.frame;}
+    GLuint boundVao=0;
+    for(const auto& d:draws){if(near&&d.distance>=split){near=false;glDisable(GL_BLEND);glUniform1i(a.textured,0);}if(boundVao!=d.vao){glBindVertexArray(d.vao);boundVao=d.vao;}glDrawArrays(GL_TRIANGLES,d.first,d.count);++a.stats.draws;++a.stats.fogDraws;if(near)++a.stats.nearDraws;else ++a.stats.farDraws;}
+    if(a.stats.frameMask&&a.stats.frame!=pose.frame)++a.stats.frameChanges;
+    a.stats.frameMask|=1u<<pose.frame;
     a.stats.frame=pose.frame;++a.stats.frames;return glGetError()==GL_NO_ERROR;
 }

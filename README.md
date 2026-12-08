@@ -1,3 +1,7 @@
+# Hito 212 · Dibujo de agua visible en Android
+
+Android **1.0.172** omite la preparación de OpenGL ES en los fotogramas sin parches de agua visibles. Cuando hay agua en pantalla, el renderizador reutiliza la lista de dibujo y evita volver a enlazar la misma malla entre parches consecutivos. [Detalle del hito](HITO-212.md).
+
 # Hito 211 · Cruce con terreno y agua ya cargados
 
 Android **1.0.171** evita guardar y restaurar el estado de OpenGL ES al preparar una ventana de terreno o agua cuyos recursos ya están en la GPU. [Detalle del hito](HITO-211.md).
