@@ -1122,6 +1122,9 @@ struct GameClient::Impl {
             const auto recipient=actors.find(targetVid);
             aim={targetVid,recipient==actors.end()?0:recipient->second.generation,aimX,aimY,true};
         }
+        auto& motion=shooter->second.meleeSkill;
+        if(motion.skill==RepeatedShotSkillId&&!motion.aim.valid&&aim.valid&&
+           std::uint32_t(MonotonicMs()-motion.startedMs)<=2000u)motion.aim=aim;
         ReceiveRemoteClassProjectile(shooter->second,packet);
         auto& cast=shooter->second.swordCast;
         if(!cast.active||std::uint32_t(MonotonicMs()-cast.startedMs)>1400)return;

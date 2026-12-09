@@ -1,3 +1,7 @@
+# Hito 228 · Vuelo e impacto de Disparo repetido
+
+Android 1.0.188 muestra la malla y la estela originales de cada flecha de Disparo repetido, tanto al lanzar la habilidad como al observar a otro Ninja. El proyectil sale de la mano derecha y sigue al objetivo del lanzamiento. [Detalle del hito](HITO-228.md).
+
 # Hito 227 · Disparo repetido del Ninja local
 
 La versión 1.0.187 incorpora Disparo repetido a las habilidades de la doctrina de arco. La cantidad de disparos depende del nivel aprendido, desde dos hasta nueve. El Ninja mantiene el objetivo inicial y reproduce la animación y el sonido del arco durante la secuencia. [Detalle del hito](HITO-227.md).

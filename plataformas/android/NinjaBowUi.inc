@@ -11,12 +11,17 @@
         m2::effects::SwordShotFlight motion;
         std::uint32_t target=0,generation=0,launched=0;
         std::array<float,3> goal{};
+        bool repeated=false;
+        unsigned impactVariant=0;
     };
-    std::deque<BasicArrow> localBasicArrows;
+    std::deque<BasicArrow> localBasicArrows,repeatedArrows;
+    unsigned repeatedShotSeen=0,repeatedFlightGrade=0;
+    struct RepeatedReleaseCursor {std::uint32_t generation=0,started=0;unsigned emitted=0;};
+    std::map<std::uint32_t,RepeatedReleaseCursor> remoteRepeatedShots;
     EffectView arrowImpactView;
-    std::array<m2::effects::BakedEffect,4> arrowImpactLayers;
-    double arrowImpactDuration=0;
-    struct ArrowImpact {std::array<float,3> position;std::uint32_t started;};
+    std::array<std::vector<m2::effects::BakedEffect>,4> arrowImpactLayers;
+    std::array<double,4> arrowImpactDuration{};
+    struct ArrowImpact {std::array<float,3> position;std::uint32_t started;unsigned variant;};
     std::deque<ArrowImpact> arrowImpacts;
     m2::model::BowLocomotion localBowLocomotion;
     double localBowLocomotionRate=-1;
@@ -68,7 +73,7 @@
         game.CancelBowAttack();bowAttack.Cancel();
         if(characterView.CurrentAnimation()=="attack_bow")ApplyLocalLocomotion(.1);
     }
-    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();localBowLocomotionRate=-1;remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();bowRootMixer.Reset();bowRootMixerRace=8;}
+    void ResetNinjaBow(){CancelBowWindup();localBasicArrows.clear();repeatedArrows.clear();remoteRepeatedShots.clear();repeatedShotSeen=game.OffensiveSkill().shotsQueued;remoteBowCursors.clear();remoteBasicArrows.clear();remoteBowSounds.clear();arrowImpacts.clear();localBowLocomotion.Reset();localBowLocomotionRate=-1;remoteBowLocomotion.clear();remoteBowPoseTransitions.clear();localBowSteps.Reset();remoteBowSteps.clear();bowRootMixer.Reset();bowRootMixerRace=8;}
     float LocalMovementSpeed()const{
         return NinjaBowSelected()&&!game.World().mountVnum?-bowRootMotion[modelRace/4][runMode?1:0].velocity[1]:(runMode?runSpeed:walkSpeed);
     }
@@ -196,10 +201,78 @@
             remoteBasicArrows.push_back(std::move(arrow));
         }
     }
+    void LaunchRepeatedArrow(unsigned race,unsigned grade,const m2::model::AttachmentPose& hands,
+                             const LocalRenderPose& pose,const m2::net::RemoteFlyTarget& aim,std::uint32_t started){
+        m2::model::FrameSample frame;
+        m2::model::Matrix4 hand;
+        if(!SampleRemoteHandFrame(hands,m2::net::RepeatedShotRelease,false,frame)||
+           !m2::model::SampleAttachment(hands,frame,0,hand))return;
+        auto from=WorldHandPosition(hand,pose.position,pose.heading);
+        from[1]-=100.f;
+        const auto& map=terrainScene.Center();
+        float ground=pose.position[2];
+        WorldHeight(float(aim.x-map.baseX),float(aim.y-map.baseY),ground);
+        BasicArrow arrow;
+        arrow.repeated=true;
+        arrow.target=aim.target;arrow.generation=aim.targetGeneration;arrow.launched=started;
+        arrow.goal={float(aim.x),-float(aim.y),ground+60.f};
+        FollowClassSkillTarget(arrow,started);
+        // pc2 references gwangyeok.msf for every mastery grade.
+        const unsigned variant=race==5?0:grade;
+        arrow.impactVariant=variant;
+        const float speed=variant==0?4000.f:variant==1?5000.f:6000.f;
+        const float range=variant==1?10000.f:5000.f;
+        arrow.motion.Start(from,arrow.goal,{speed,0.f,3.141592654f,range/speed+1./60.,range,true,0.f,true,10.f,.18});
+        if(repeatedArrows.size()>=128)repeatedArrows.pop_front();
+        repeatedArrows.push_back(std::move(arrow));
+    }
+    void UpdateRepeatedArrows(std::uint32_t now){
+        const auto& local=game.OffensiveSkill();
+        if(local.id==m2::net::RepeatedShotSkillId&&local.shotsQueued!=repeatedShotSeen){
+            repeatedShotSeen=local.shotsQueued;
+            const auto track=weaponTracks.find("gwangyeok");
+            if(track!=weaponTracks.end()&&local.shotTarget)
+                LaunchRepeatedArrow(modelRace,repeatedFlightGrade,track->second,{{float(GlobalX()),-float(GlobalY()),localHeight},heading},
+                    {local.shotTarget,local.shotTargetGeneration,local.shotAimX,local.shotAimY,true},now);
+        }
+        for(auto it=remoteRepeatedShots.begin();it!=remoteRepeatedShots.end();){
+            const auto actor=game.Actors().find(it->first);
+            if(actor==game.Actors().end()||actor->second.meleeSkill.skill!=m2::net::RepeatedShotSkillId)
+                it=remoteRepeatedShots.erase(it);
+            else ++it;
+        }
+        const auto& map=terrainScene.Center();
+        for(const auto vid:actorVisibleLast){
+            const auto found=game.Actors().find(vid);
+            if(found==game.Actors().end())continue;
+            const auto& actor=found->second;
+            const auto& cast=actor.meleeSkill;
+            if(cast.skill!=m2::net::RepeatedShotSkillId||!cast.aim.valid||actor.dead||actor.stunned)continue;
+            const double age=std::uint32_t(now-cast.startedMs)/1000.;
+            if(age<m2::net::RepeatedShotRelease||age>4.6)continue;
+            const unsigned pass=unsigned((age-m2::net::RepeatedShotRelease)/m2::net::RepeatedShotSpan);
+            if(pass>=(cast.motionCount?cast.motionCount:7u))continue;
+            auto& cursor=remoteRepeatedShots[vid];
+            if(cursor.generation!=actor.generation||cursor.started!=cast.startedMs)cursor={actor.generation,cast.startedMs,0};
+            if(cursor.emitted>pass)continue;
+            const auto& skills=RemoteSkills(actor.race);
+            const auto clip=skills.find("gwangyeok");
+            float z=0;
+            if(clip==skills.end()||!WorldHeight(float(cast.x-map.baseX),float(cast.y-map.baseY),z))continue;
+            cursor.emitted=pass+1;
+            const auto released=cast.startedMs+std::uint32_t(std::lround((m2::net::RepeatedShotRelease+pass*m2::net::RepeatedShotSpan)*1000.));
+            LaunchRepeatedArrow(actor.race,cast.grade,clip->second.hands,{{float(cast.x),-float(cast.y),z},cast.heading},cast.aim,released);
+        }
+    }
     void DrawBasicBowFlight(d3dlite::Device&,const m2::world::CollisionVec& eye){
         if(!ninjaArrowView.Ready()||!terrainScene.Ready())return;
         const auto now=m2::net::GameClient::ActorTimeMs();
         UpdateRemoteBowArrows(now);
+        UpdateRepeatedArrows(now);
+        for(auto it=repeatedArrows.begin();it!=repeatedArrows.end();){
+            DrawBasicArrow(*it,now,eye);
+            if(!it->launched)it=repeatedArrows.erase(it);else ++it;
+        }
         for(auto it=localBasicArrows.begin();it!=localBasicArrows.end();){
             DrawBasicArrow(*it,now,eye);
             if(!it->launched)it=localBasicArrows.erase(it);else ++it;
@@ -217,7 +290,7 @@
         if(!arrow.motion.Flying()){
             if(arrow.motion.Impacted()){
                 if(arrowImpacts.size()>=64)arrowImpacts.pop_front();
-                arrowImpacts.push_back({arrow.motion.Location(),now});
+                arrowImpacts.push_back({arrow.motion.Location(),now,arrow.impactVariant});
             }
             arrow={};return;
         }
@@ -225,23 +298,31 @@
         world[12]-=map.baseX;world[13]+=map.baseY;
         const auto index=std::size_t(arrow.motion.Age()/.02)%ninjaArrowMesh.frames.size();
         ninjaArrowView.DrawMeshes({{&ninjaArrowMesh.frames[index],{0,0,0}}},0,terrainView.WorldToClip(),world,width,height,
-                                 false,ParticleSourceBlend::Color,true);
-        DrawProjectileTail(arrow.motion,eye,.18,1.f,{225.f/255,225.f/255,225.f/255,102.f/255});
+                                 arrow.repeated,arrow.repeated?ParticleSourceBlend::Alpha:ParticleSourceBlend::Color,!arrow.repeated);
+        if(arrow.repeated)DrawProjectileTail(arrow.motion,eye,.18,1.f,{.8f,.8f,.8f,.8f});
+        else DrawProjectileTail(arrow.motion,eye,.18,1.f,{225.f/255,225.f/255,225.f/255,102.f/255});
     }
     bool LoadArrowImpact(){
         std::vector<m2::assets::DecodedTexture> textures;std::vector<std::uint8_t> bytes;
-        arrowImpactDuration=0;
-        for(unsigned layer=0;layer<arrowImpactLayers.size();++layer){
-            const auto stem=std::string("effects/arrow-impact/");
+        const auto stem=std::string("effects/arrow-impact/");
+        for(unsigned i=0;i<4;++i){
             m2::assets::DecodedTexture texture;
-            if(!AssetBytes(stem+"texture"+std::to_string(layer)+".dds",bytes,ninjaBowError,4*1024*1024)||
-               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,ninjaBowError)||
-               !AssetBytes(stem+"layer"+std::to_string(layer)+".m2effect",bytes,ninjaBowError,2*1024*1024)||
-               !m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),arrowImpactLayers[layer],ninjaBowError))return false;
-            const auto& track=arrowImpactLayers[layer];
-            if(track.textureCount!=4||track.framesPerSecond!=60)return false;
-            arrowImpactDuration=std::max(arrowImpactDuration,double(track.frames.size()-1)/track.framesPerSecond);
+            if(!AssetBytes(stem+"texture"+std::to_string(i)+".dds",bytes,ninjaBowError,4*1024*1024)||
+               !m2::assets::DecodeTexture(bytes.data(),bytes.size(),texture,ninjaBowError))return false;
             textures.push_back(std::move(texture));
+        }
+        arrowImpactDuration={};
+        for(unsigned variant=0;variant<arrowImpactLayers.size();++variant){
+            auto& layers=arrowImpactLayers[variant];
+            layers.resize(variant<2?4:5);
+            const auto name=variant?"yeonsa-"+std::to_string(variant+1)+"-":std::string("layer");
+            for(unsigned i=0;i<layers.size();++i){
+                auto& track=layers[i];
+                if(!AssetBytes(stem+name+std::to_string(i)+".m2effect",bytes,ninjaBowError,2*1024*1024)||
+                   !m2::effects::DecodeBakedEffect(bytes.data(),bytes.size(),track,ninjaBowError)||
+                   track.textureCount!=4||track.framesPerSecond!=60||track.frames.empty())return false;
+                arrowImpactDuration[variant]=std::max(arrowImpactDuration[variant],double(track.frames.size())/track.framesPerSecond);
+            }
         }
         return arrowImpactView.Load(textures,ninjaBowError);
     }
@@ -252,9 +333,9 @@
         const auto& map=terrainScene.Center();
         for(auto it=arrowImpacts.begin();it!=arrowImpacts.end();){
             const auto elapsed=std::uint32_t(now-it->started)/1000.;
-            if(elapsed>=arrowImpactDuration){it=arrowImpacts.erase(it);continue;}
+            if(elapsed>=arrowImpactDuration[it->variant]){it=arrowImpacts.erase(it);continue;}
             const std::array<float,3> origin{it->position[0]-map.baseX,it->position[1]+map.baseY,it->position[2]};
-            for(const auto& layer:arrowImpactLayers){
+            for(const auto& layer:arrowImpactLayers[it->variant]){
                 const auto particles=m2::effects::SampleBakedEffect(layer,elapsed);
                 arrowImpactView.Draw(particles,terrainView.WorldToClip(),origin,0.f,identity,width,height);
             }

@@ -1,6 +1,7 @@
 """Bake the original four-layer impact selected by the Ninja arrow MSF."""
 import json
 import math
+import re
 import shutil
 
 from class_skill_assets import pc_asset
@@ -46,6 +47,25 @@ def generate():
     (ROOT/'manifest.json').write_text(json.dumps(data,indent=2)+'\n',encoding='utf-8')
 
 
+def package_repeated_impacts(archive):
+    folder = 'ymir work/pc/assassin/effect/'
+    texture_paths = tuple('ymir work/effect/hit/blow_1/'+name for name in TEXTURES)
+    for grade in (2, 3, 4):
+        msf = pc_asset(folder+f'gwangyeoksul_{grade}.msf').read_text(encoding='utf-8-sig')
+        path = canonical(prop(msf, 'BombEffect'), folder.rstrip('/'))
+        effect = pc_asset(path).read_text(encoding='utf-8-sig')
+        layers = groups(effect, 'Particle')
+        if len(layers)!=(4 if grade==2 else 5) or groups(effect,'Mesh') or groups(effect,'Light'):
+            raise ValueError('Unsupported repeated shot impact: '+path)
+        for i,layer in enumerate(layers):
+            # The graded variants reference the same four textures by absolute PC paths.
+            for name in re.findall(r'"([^"]+\.dds)"',layer,re.I):
+                layer=layer.replace('"'+name+'"','"'+TEXTURES[texture_paths.index(canonical(name))]+'"')
+            emitter=read_emitter(layer,0.,5,textures=TEXTURES,projectile=True,allow_gravity=True)
+            payload,_=layer_payload(emitter)
+            archive.writestr(PREFIX+f'yeonsa-{grade}-{i}.m2effect',payload)
+
+
 def package_arrow_impact(archive):
     manifest=ROOT/'manifest.json';data=json.loads(manifest.read_bytes())
     if data['format']!=FORMAT or set(data['files'])!=FILES:
@@ -56,7 +76,8 @@ def package_arrow_impact(archive):
             raise ValueError('Modified original arrow impact: '+name)
         archive.write(source,PREFIX+name)
     archive.write(manifest,PREFIX+'manifest.json')
-    return dict(files=len(FILES),manifest_sha256=sha(manifest))
+    package_repeated_impacts(archive)
+    return dict(files=len(FILES)+14,manifest_sha256=sha(manifest))
 
 
 if __name__=='__main__':generate()

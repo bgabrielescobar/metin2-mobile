@@ -134,6 +134,7 @@ struct RemoteSkillMotion {
     float heading=0;
     unsigned grade=0;
     unsigned motionCount=0;
+    RemoteFlyTarget aim{};
 };
 struct RemoteSkillAura {unsigned skill,flag,alternate=0;};
 inline constexpr unsigned FearAffectFlag=21,DarkProtectionAffectFlag=26,FlameSpiritAffectFlag=27;

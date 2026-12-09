@@ -630,6 +630,8 @@
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
             if(rule.id==m2::net::RepeatedShotSkillId){
+                repeatedShotSeen=game.OffensiveSkill().shotsQueued;
+                repeatedFlightGrade=game.Skills().levels[rule.id].master;
                 repeatedShotStarted=modelSeconds;
                 repeatedShotCount=game.OffensiveSkill().motionCount;
                 classSkillMotionEnds+=m2::net::RepeatedShotExtension(repeatedShotCount);
