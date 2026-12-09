@@ -9,9 +9,9 @@
         {m2::net::DarkProtectionSkillId,"heuksin"},{m2::net::SpiritStrikeSkillId,"tusok"},
         {m2::net::DarkOrbSkillId,"geomhwan"}
     }};
-    static constexpr std::array<std::pair<unsigned,const char*>,7> NinjaSkillIcons{{
+    static constexpr std::array<std::pair<unsigned,const char*>,8> NinjaSkillIcons{{
         {m2::net::PoisonCloudSkillId,"sangong"},{m2::net::RollingDaggerSkillId,"charyun"},{m2::net::QuickAttackSkillId,"gungsin"},{m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
-        {m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"}
+        {m2::net::RepeatedShotSkillId,"yeonsa"},{m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"}
     }};
     static constexpr std::array<std::pair<unsigned,const char*>,8> ShamanSkillIcons{{
         {m2::net::FlyingTalismanSkillId,"bipabu"},{m2::net::LightningShotSkillId,"noejeon"},
@@ -38,8 +38,14 @@
         return nullptr;
     }
     bool skillsOpen=false,skillMenuPressed=false,skillAnimating=false;
-    double classSkillMotionEnds=0;
+    double classSkillMotionEnds=0,repeatedShotStarted=0;
+    unsigned repeatedShotCount=0;
+    double LocalPoseTime()const{
+        if(!skillAnimating||!classSkillMotionEnds||!repeatedShotCount||skillAnimation!="gwangyeok"||characterView.CurrentAnimation()!=skillAnimation)return modelSeconds;
+        return repeatedShotStarted+m2::net::SampleRepeatedShot(modelSeconds-repeatedShotStarted,repeatedShotCount).clipTime;
+    }
     void StartOriginalClassSkillMotion(const char* clip){
+        repeatedShotCount=0;
         if(characterView.CurrentAnimation()==clip)characterView.SetAnimation("idle",modelSeconds);
         skillAnimation=clip;
         skillAnimating=characterView.SetAnimation(skillAnimation,modelSeconds,0,false);

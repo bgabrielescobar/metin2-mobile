@@ -1,7 +1,7 @@
     GameOffensiveSkill offensive;
     Clock::time_point offensiveStarted{},offensiveRecovery{};
     std::array<Clock::time_point,OffensiveRules.size()> offensiveCooldowns{};
-    unsigned offensiveGrade=0;
+    unsigned offensiveGrade=0,nextRepeatedShot=0;
     int offensiveMana=0;unsigned offensiveWeapon=0,offensiveAreaCooldown=0;
     bool offensiveAreaReleased=false,offensivePlayerTarget=false;
     std::uint32_t offensiveTarget=0,offensiveTargetGeneration=0;
@@ -27,7 +27,7 @@
             world.appearanceRace==world.race&&!world.mountVnum&&world.skillGroup==rule.group&&skills.levels[rule.id].level&&world.points[5]>0&&!combat.dead&&!combat.stunned&&!movement.moving&&
             !skills.pending&&!inventory.action.pending&&!ground.pending&&!revival.pending&&!npc.awaitingReply&&!npc.answerPending&&!npc.shop.open&&!npc.shopClosing&&!npc.dialogue.visible&&
             (!OffensiveRequiresWeapon(rule)||(weapon&&weapon->vnum==offensiveWeapon))&&
-            (offensive.windowClosed||OffensiveArrowsReady(rule));
+            (offensive.windowClosed||(rule.id==RepeatedShotSkillId&&offensive.latestVictims)||OffensiveArrowsReady(rule));
     }
     bool QueueOffensiveUse(const OffensiveRule& rule,std::uint32_t victim,unsigned cooldown){
         std::array<unsigned char,28> frames{};
@@ -90,7 +90,7 @@
         const auto* rule=OffensiveSkillRule(id);
         const bool charged=id==WarriorCharge&&Remaining(chargeExpiry);
         if(!rule||!SkillContextReady(rule->job,rule->group)||!std::isfinite(heading)||!skills.levels[id].level||
-           (!charged&&Remaining(OffensiveCooldown(*rule))))return false;
+           skills.levels[id].level>=SkillPower.size()||(!charged&&Remaining(OffensiveCooldown(*rule))))return false;
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
         const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
         const auto found=actors.find(victim);
@@ -113,6 +113,8 @@
         std::array<unsigned char,19> motion{};Write16(motion.data(),0x0301);Write16(motion.data()+2,motion.size());
         const auto grade=skills.levels[id].master;
         motion[4]=static_cast<unsigned char>(0x80|OffensiveMotionIndex(*rule,grade));
+        const unsigned count=id==RepeatedShotSkillId?2+6*SkillPower.at(skills.levels[id].level)/100:0;
+        motion[5]=static_cast<unsigned char>(count);
         motion[6]=static_cast<unsigned char>(Rotation(heading)/5.f);
         Write32(motion.data()+7,unsigned(x));Write32(motion.data()+11,unsigned(y));Write32(motion.data()+15,ServerTimeMs());
         if(!Queue(motion.data(),motion.size()))return false;offensiveFrames.push_back({output.size(),0});
@@ -120,7 +122,8 @@
         if(charged)chargeExpiry={};
         CancelMeleeCombo();offensiveVictims.clear();eventVictims.clear();lastContactEvent=0;offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
         rollingHits=0;rollingMovementOpen=freeRoll;quickAttackWarped=false;
-        offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs);
+        offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs+std::lround(1000.*RepeatedShotExtension(count)));
+        offensive.motionCount=count;nextRepeatedShot=0;
         offensive.id=id;offensiveGrade=grade;offensiveHeading=motion[6]*5.*3.141592653589793/180.;
         offensive.shotAimX=offensive.shotAimY=0;
         offensive.shotTarget=offensive.shotTargetGeneration=0;
@@ -141,6 +144,19 @@
         }
         if(!offensive.manaObserved&&(rule->delivery!=OffensiveDelivery::SelfArea||offensiveAreaReleased)&&world.points[7]<offensiveMana){offensive.manaObserved=true;++offensive.revision;}
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
+        if(rule->id==RepeatedShotSkillId){
+            if(!offensive.windowClosed&&seconds>=RepeatedShotRelease){
+                const auto pass=unsigned((seconds-RepeatedShotRelease)/RepeatedShotSpan);
+                if(pass>=offensive.motionCount)offensive.windowClosed=true;
+                else if(pass>=nextRepeatedShot&&offensive.manaObserved&&QueueOffensiveShot(*rule)){
+                    nextRepeatedShot=pass+1;
+                    offensive.windowClosed=nextRepeatedShot==offensive.motionCount;
+                    ++offensive.revision;
+                }
+            }
+            if(seconds>=rule->duration+RepeatedShotExtension(offensive.motionCount)){offensive.active=false;++offensive.revision;}
+            return;
+        }
         const auto impact=OffensiveFirstImpact(*rule,offensiveGrade,world.race);
         const auto impactEnd=OffensiveLastImpactEnd(*rule,offensiveGrade);
         if(!offensive.windowClosed&&seconds>=impact&&seconds<=impactEnd){

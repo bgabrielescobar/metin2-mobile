@@ -9,6 +9,7 @@
     std::string soundAnimation,musicTrack;
     std::size_t nextAnimationSound=0;
     double soundAnimationStarted=0;
+    unsigned soundRepeatCount=0,soundLoopPass=0;
     float musicLevel=-1;
     bool musicInWorld=false;
     struct LocalBuffSound {
@@ -94,8 +95,17 @@
             return clip+"_"+std::to_string(grade+1);
         return clip;
     }
+    static void SeekLoopSound(const SkillCues& cues,const m2::net::RepeatedShotFrame& frame,unsigned& pass,std::size_t& next){
+        if(pass==frame.pass)return;
+        pass=frame.pass;
+        next=std::lower_bound(cues.begin(),cues.end(),m2::net::RepeatedShotLoopStart,
+            [](const auto& cue,double start){return cue.first<start;})-cues.begin();
+    }
     void StartAnimationSound(const std::string& clip,unsigned id=0,unsigned grade=0){
-        playingAnimationSounds=AnimationSoundCues(modelRace,GradedCueName(clip,id,grade));
+        soundRepeatCount=id==m2::net::RepeatedShotSkillId?repeatedShotCount:0;
+        soundLoopPass=0;
+        const auto cueName=soundRepeatCount?std::string("yeonsa")+(grade?"_"+std::to_string(grade+1):""):GradedCueName(clip,id,grade);
+        playingAnimationSounds=AnimationSoundCues(modelRace,cueName);
         soundAnimation=clip;nextAnimationSound=0;soundAnimationStarted=modelSeconds;
     }
 
@@ -290,11 +300,7 @@
                 if(cast.grade)name+="_"+std::to_string(cast.grade+1);
                 if(const auto* cues=AnimationSoundCues(actor.race,name)){
                     auto& cursor=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
-                    if(cursor.loopPass!=frame.pass){
-                        cursor.loopPass=frame.pass;
-                        cursor.next=std::lower_bound(cues->begin(),cues->end(),m2::net::RepeatedShotLoopStart,
-                            [](const auto& cue,double start){return cue.first<start;})-cues->begin();
-                    }
+                    SeekLoopSound(*cues,frame,cursor.loopPass,cursor.next);
                     remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,frame.clipTime,[&](unsigned clip){
                         return play(clip,cast.x,cast.y);
                     });
@@ -337,7 +343,12 @@
         const bool inWorld=page==4&&game.GetState()==GameState::World;
         if(playingAnimationSounds){
             if(!inWorld||characterView.CurrentAnimation()!=soundAnimation)playingAnimationSounds=nullptr;
-            else PlaySoundCues(*playingAnimationSounds,nextAnimationSound,modelSeconds-soundAnimationStarted);
+            else{
+                const double elapsed=modelSeconds-soundAnimationStarted;
+                const auto frame=soundRepeatCount?m2::net::SampleRepeatedShot(elapsed,soundRepeatCount):m2::net::RepeatedShotFrame{elapsed,0};
+                SeekLoopSound(*playingAnimationSounds,frame,soundLoopPass,nextAnimationSound);
+                PlaySoundCues(*playingAnimationSounds,nextAnimationSound,frame.clipTime);
+            }
         }
         if(localBuffSound.cues){
             if(!inWorld||game.Combat().dead||game.Combat().stunned||!game.SkillCastMs()){

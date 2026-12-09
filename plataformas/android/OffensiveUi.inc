@@ -629,6 +629,12 @@
         }
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
+            if(rule.id==m2::net::RepeatedShotSkillId){
+                repeatedShotStarted=modelSeconds;
+                repeatedShotCount=game.OffensiveSkill().motionCount;
+                classSkillMotionEnds+=m2::net::RepeatedShotExtension(repeatedShotCount);
+                StartAnimationSound(clip,rule.id,game.Skills().levels[rule.id].master);
+            }
             if(rule.id==m2::net::PoisonCloudSkillId)BeginPoisonCloud(clip);
             if(rule.id==m2::net::QuickAttackSkillId)BeginQuickAttack();
             if(rule.id==m2::net::RollingDaggerSkillId)BeginRollingDagger();
@@ -769,8 +775,8 @@
                 heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;if(heading<0)heading+=360;
                 if(game.BeginOffensiveSkill(rule->id,target,heading)){
                     StartOffensiveAnimation(*rule);
-                    if(rule->job&&rule->id!=m2::net::QuickAttackSkillId&&rule->id!=m2::net::PoisonCloudSkillId)BeginClassOffensiveEffect(*rule,x,y,ground);
-                    else if(rule->delivery==m2::net::OffensiveDelivery::Projectile)BeginSwordShotEffects(target);
+                    if(rule->job&&rule->id!=m2::net::QuickAttackSkillId&&rule->id!=m2::net::PoisonCloudSkillId&&rule->id!=m2::net::RepeatedShotSkillId)BeginClassOffensiveEffect(*rule,x,y,ground);
+                    else if(rule->id==m2::net::SwordShotSkillId)BeginSwordShotEffects(target);
                 }else movementMessage="El enemigo se ha movido o no puedes lanzar todavía";
                 WorldReport();Report();
             }else{

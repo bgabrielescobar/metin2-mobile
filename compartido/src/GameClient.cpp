@@ -976,6 +976,8 @@ struct GameClient::Impl {
                             if(rule->id==SwordShotSkillId){
                                 auto& cast=actor->swordCast;
                                 cast={cast.serial+1,now,0,0,x,y,0,0,actor->rotation,true,false};
+                            }else if(rule->id==RepeatedShotSkillId){
+                                actor->meleeSkill={rule->id,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap,unsigned(packet[5]&15)};
                             }else if(rule->delivery==OffensiveDelivery::Projectile){
                                 actor->classProjectile={rule->id,now,0,x,y};
                                 actor->classProjectile.heading=actor->rotation;

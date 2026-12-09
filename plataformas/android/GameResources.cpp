@@ -3141,7 +3141,7 @@ struct GameResources::Impl {
         const double quickAttackElapsed=modelSeconds-(classSkillMotionEnds-1.5);
         const bool hidden=skillAnimating&&characterView.CurrentAnimation()=="gungsin"&&
             quickAttackElapsed>=.061538&&quickAttackElapsed<.457692;
-        const auto localAnimation=hidden?std::nullopt:characterView.PreparePose(modelSeconds);
+        const auto localAnimation=hidden?std::nullopt:characterView.PreparePose(LocalPoseTime());
         const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
         DrawDynamicShadows(renderPose,localAnimation,localWeapon);
         if(terrainView.Ready()){

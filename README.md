@@ -1,3 +1,7 @@
+# Hito 227 · Disparo repetido del Ninja local
+
+La versión 1.0.187 incorpora Disparo repetido a las habilidades de la doctrina de arco. La cantidad de disparos depende del nivel aprendido, desde dos hasta nueve. El Ninja mantiene el objetivo inicial y reproduce la animación y el sonido del arco durante la secuencia. [Detalle del hito](HITO-227.md).
+
 # Hito 226 · Disparo repetido de otros Ninjas
 
 Android 1.0.186 reproduce el tramo de disparo de la animación de arco tantas veces como indica el movimiento recibido. La pose y los sonidos del Ninja siguen el mismo reloj. [Detalle del hito](HITO-226.md).

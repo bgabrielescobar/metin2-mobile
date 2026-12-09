@@ -58,6 +58,9 @@ inline constexpr unsigned DragonSwirlSkillId=62;
 inline constexpr unsigned DispelSkillId=66;
 inline constexpr unsigned RepeatedShotSkillId=46;
 inline constexpr double RepeatedShotLoopStart=1.250608,RepeatedShotLoopEnd=1.425791;
+inline constexpr double RepeatedShotRelease=1.377129;
+inline constexpr double RepeatedShotSpan=RepeatedShotLoopEnd-RepeatedShotLoopStart;
+inline constexpr double RepeatedShotExtension(unsigned count){return count?(count-1)*RepeatedShotSpan:0.;}
 struct RepeatedShotFrame {
     double clipTime;
     unsigned pass;
@@ -128,7 +131,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     return distanceSquared<=radius*radius;
 }
 inline constexpr unsigned ThreeWayCut=1,WarriorCharge=5;
-inline constexpr std::array<OffensiveRule,21> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,22> OffensiveRules{{
     {WarriorCharge,5,1,4,60,120,800,"Rociada","tanhwan",.8,0,170,{},12000,OffensiveDelivery::Charge},
     {ThreeWayCut,1,1,6,40,100,1334,"Corte de tres maneras","samyeon",1.333333,0,200,
      {{{.162206,.2,120,200},{.434712,.2,120,200},{.849959,.2,170,200}}},12000},
@@ -150,6 +153,8 @@ inline constexpr std::array<OffensiveRule,21> OffensiveRules{{
      {{{.542308,.2,100,190}}},20000,OffensiveDelivery::SelectedHit,1},
     {PoisonCloudSkillId,5,1,0,40,130,1500,"Nube tóxica",nullptr,1.5,0,800,
      {{{.638686,1.5-.638686,0,0}}},25000,OffensiveDelivery::Projectile,1},
+    {RepeatedShotSkillId,16,2,1,40,130,2000,"Disparo repetido",nullptr,2.,0,2500,
+     {{{RepeatedShotRelease,RepeatedShotSpan,0,0}}},15000,OffensiveDelivery::Projectile,1,true},
     {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,
      {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,170,
@@ -178,7 +183,7 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
 inline constexpr bool OffensiveRequiresWeapon(const OffensiveRule& rule){
     return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId&&rule.id!=PoisonCloudSkillId;
 }
-inline constexpr bool AimsAtCast(unsigned id){return id==DispelSkillId||id==PoisonCloudSkillId;}
+inline constexpr bool AimsAtCast(unsigned id){return id==DispelSkillId||id==PoisonCloudSkillId||id==RepeatedShotSkillId;}
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade,unsigned race=0){
     if(rule.id==PoisonCloudSkillId){
         constexpr std::array<double,4> release{.638686,.554745,.562044,.562044};
@@ -210,7 +215,7 @@ struct GameOffensiveSkill {
     unsigned id=0;
     bool active=false,manaObserved=false,windowClosed=false;
     unsigned castsQueued=0,castsSent=0,motionsSent=0,hitsQueued=0,hitsSent=0;
-    unsigned shotsQueued=0,shotsSent=0;
+    unsigned shotsQueued=0,shotsSent=0,motionCount=0;
     std::int32_t shotAimX=0,shotAimY=0;
     std::uint32_t shotTarget=0,shotTargetGeneration=0;
     unsigned damageEvents=0,positiveDamageEvents=0,cancellations=0,latestVictims=0;
