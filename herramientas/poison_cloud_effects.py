@@ -1,4 +1,4 @@
-"""Bake the Ninja's head-attached sangong cast effect from the PC motion events."""
+"""Bake Ninja poison casts and their shared beam flight and impact."""
 import json
 import math
 import re
@@ -12,6 +12,59 @@ from strike_effect_assets import export_effect_bone
 from weapon_assets import PROJECT, canonical, prop
 
 PREFIX = 'assets/effects/poison-cloud/'
+
+
+ARROW_PREFIX = 'assets/effects/poison-arrow/'
+ARROW_TEXTURES = ('amseup.dds', 'ls1_1 copy.dds', '9_1 copy.dds', '5 copy.dds', '8-1 copy.dds')
+ARROW_RELEASE = ((1.372263,1.304136,1.411192,1.304136), (1.236010,1.240876,1.318735,1.279805))
+
+
+def package_poison_arrow(archive):
+    folder = 'ymir work/pc/assassin/effect/'
+    launch, stats = [], []
+    with tempfile.TemporaryDirectory(dir=PROJECT/'build') as scratch:
+        for model, (race, pack) in enumerate(((1,'pc'), (5,'pc2'))):
+            hands = {}
+            for bone in ('equip_left','equip_right'):
+                track, _ = export_effect_bone(race,'dokgigung',None,Path(scratch),lambda _:None,bone)
+                hands[bone] = bone_sampler(track)
+            launch.append([])
+            for grade, suffix in enumerate(('', '_2', '_3', '_4')):
+                msa = pc_asset(f'ymir work/{pack}/assassin/skill/dokgigung{suffix}.msa').read_text(encoding='utf-8-sig')
+                expect(msa,dict(MotionDuration=2,MotionEventDataCount=2))
+                cue, fly = block(msa,'Event00'), block(msa,'Event01')
+                release = ARROW_RELEASE[model][grade]
+                expect(cue,dict(MotionEventType=1,FollowingEnable=1,AttachingEnable=1,IndependentFlag=0))
+                expect(fly,dict(MotionEventType=6,StartingTime=release,AttachingEnable=1))
+                if (prop(cue,'AttachingBoneName')!='equip_left' or any(vector(cue,'EffectPosition')) or
+                    prop(fly,'AttachingBoneName')!='equip_right' or vector(fly,'FlyPosition')!=(0.,-30.,0.) or
+                    canonical(prop(fly,'FlyFileName'))!=folder+f'beam{suffix}.msf'):
+                    raise ValueError('Changed poison arrow attachments or flight')
+                launch[-1].append(hands['equip_right'](release)[12:15])
+                path = canonical(prop(cue,'EffectFileName'))
+                text = pc_asset(path).read_text(encoding='utf-8-sig')
+                particles = groups(text,'Particle')
+                if len(particles)!=(3,4,4,6)[grade] or groups(text,'Mesh') or groups(text,'Light'):
+                    raise ValueError('Changed poison arrow preparation: '+path)
+                layers = []
+                for layer in particles:
+                    loops = int(scalar(layer,'LoopCount'))
+                    if loops not in (0,2):
+                        raise ValueError('Unexpected poison arrow loop count')
+                    emitter = read_emitter(layer,scalar(cue,'StartingTime'),5,textures=ARROW_TEXTURES,
+                                           cycles=max(1,loops),loop_count=loops,projectile=True,allow_gravity=True)
+                    emitter['bone'] = True
+                    layers.append(emitter)
+                end = max(e['event']+e['start']+e['cycle']*e['cycles']+
+                          max(v for _,v in e['emission']['LifeTime']) for e in layers)
+                payload, summary = bake(layers,hands['equip_left'],frames=math.ceil(end*60)+3,
+                                        fps=60,texture_count=len(ARROW_TEXTURES),enhanced=True)
+                archive.writestr(ARROW_PREFIX+f'{model}-{grade}.m2effect',payload)
+                stats.append(summary)
+    for i,name in enumerate(ARROW_TEXTURES):
+        archive.write(pc_asset(folder+name),ARROW_PREFIX+f'{i}.dds')
+    archive.writestr(ARROW_PREFIX+'launch.json',json.dumps(launch))
+    return dict(textures=len(ARROW_TEXTURES),tracks=len(stats),stats=stats)
 
 
 def package_poison_cloud_cast(archive):

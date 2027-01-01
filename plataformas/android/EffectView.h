@@ -17,10 +17,10 @@ public:
     bool Draw(const std::vector<m2::effects::FlatParticle>&,const m2::model::Matrix4& camera,
               const std::array<float,3>& position,float heading,const m2::model::Matrix4& bone,int width,int height,
               bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Alpha,
-              float colorMultiplier=1.f,bool destinationAlpha=false);
+              float colorMultiplier=1.f,bool destinationAlpha=false,bool destinationSourceAlpha=false);
     bool DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>&,unsigned texture,
                     const m2::model::Matrix4& camera,const m2::model::Matrix4& world,int width,int height,
-                    bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Color,bool inverseDestinationAlpha=false);
+                    bool alphaBlend=false,ParticleSourceBlend source=ParticleSourceBlend::Color,bool inverseDestinationAlpha=false,bool opaque=false);
     bool DrawTrail(const std::vector<std::array<float,3>>& points,unsigned texture,
                    const m2::model::Matrix4& camera,int width,int height);
     void DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,

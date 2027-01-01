@@ -91,7 +91,7 @@
         };
         m2::world::TerrainScene::ReadPreparedNeighbors(read,plan,receive,error,&cancelled);
     }
-    void AdvanceNeighborUpload(){
+    void AdvanceNeighborUpload(const m2fxgl::State& entry){
         if(!preparedNeighbors||preparedNeighbors->uploadFailed||
            preparedNeighbors->plan.revision!=terrainScene.Revision())return;
         auto& prepared=*preparedNeighbors;
@@ -104,10 +104,10 @@
             const auto& key=prepared.uploadOrder[prepared.uploaded];
             const auto& cell=prepared.cells.at(key).Data();
             std::string error;
-            const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error);
+            const auto terrain=terrainView.StepNeighbor(cell,prepared.shadows.at(key),budget,error,&entry);
             auto water=m2mapgl::Progress::Pending;
             if(terrain==TerrainView::LoadProgress::Complete&&budget.bytes&&budget.operations)
-                water=waterView.StepNeighbor(cell,prepared.water.at(key),budget,error);
+                water=waterView.StepNeighbor(cell,prepared.water.at(key),budget,error,&entry);
             if(terrain==TerrainView::LoadProgress::Failed||water==m2mapgl::Progress::Failed){
                 terrainView.CancelNeighbors();
                 waterView.CancelNeighbors();

@@ -22,13 +22,13 @@
             if(l.skillEnabled[i]&&l.skills[i].ContainsDisc(px,py))return true;
         return false;
     }
-    void CancelWorldPresses(){skillMenuPressed=characterMenuPressed=questStopPressed=cameraCenterPressed=directRouteStopPressed=false;pinnedQuestPressed=false;characterPressed=quickPotionPressed=-1;journalPressed={};groundPressed=worldBackPressed=settingsButtonPressed=targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=talkPressed=attackPressed=lootButtonPressed=false;lootButtonApproach=0;inventoryPressed=0;}
+    void CancelWorldPresses(){duelNoticePressed=0;skillMenuPressed=characterMenuPressed=questStopPressed=cameraCenterPressed=directRouteStopPressed=false;pinnedQuestPressed=false;characterPressed=quickPotionPressed=-1;journalPressed={};groundPressed=worldBackPressed=settingsButtonPressed=targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=talkPressed=attackPressed=lootButtonPressed=false;lootButtonApproach=0;inventoryPressed=0;}
     void SuspendManualMovement(){if(manualDriving){manualDriving=false;StopMovement();}}
     void CancelMobileControls(bool clearPresses=true){touchControls.Cancel();SuspendManualMovement();camera.CancelGesture();if(clearPresses)CancelWorldPresses();}
-    bool ManualEligible()const {
+    bool ManualEligible(bool melee=false)const {
         return page==4&&!settingsOpen&&!chatOpen&&!skillsOpen&&!game.SkillCastMs()&&!game.Skills().pending&&game.GetState()==m2::net::GameState::World&&characterView.Ready()&&terrainScene.Ready()&&movementCellValid&&
             !game.Combat().dead&&!game.Combat().stunned&&game.World().points[5]>0&&!WorldActionModal()&&!ItemOverlay()&&!NpcModal()&&
-            !game.Inventory().action.pending&&!game.GroundItems().pending&&!game.Revival().pending;
+            !(melee?game.Inventory().action.BlocksMelee():game.Inventory().action.pending)&&!game.GroundItems().pending&&!game.Revival().pending;
     }
     void BeginStickInput(){
         CancelDarkAuraAim();
@@ -51,17 +51,19 @@
         const float travel=std::min(90.f,LocalMovementDistance(delta,speedFactor));
         float nx=localPosition.x+direction[0]*travel,ny=localPosition.y+direction[1]*travel,z=0;
         const auto& center=terrainScene.Center();
-        const auto free=[&](float x,float y){return terrainScene.Walkable(x,y)&&CollisionStepFree(localPosition,{x,y});};
+        unsigned wall=0;
+        const auto free=[&](float x,float y){return terrainScene.Walkable(x,y)&&CollisionStepFree(localPosition,{x,y},&wall);};
         if(!EnsureScene(center.baseX+std::int32_t(std::lround(nx)),center.baseY+std::int32_t(std::lround(ny)))){StopMovement();return true;}
         if(!m2::input::AnalogStepFree(localPosition.x,localPosition.y,nx,ny,free)){
+            if(wall){++manualWallContacts;manualWallProperty=wall;}
             // Slide along a free wall axis; never cut through its corner.
             bool found=false;
             if(std::abs(direction[0])>=std::abs(direction[1])){
-                if(std::abs(nx-localPosition.x)>.01f&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,nx,localPosition.y,free)){ny=localPosition.y;found=true;}
-                else if(std::abs(ny-localPosition.y)>.01f&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,localPosition.x,ny,free)){nx=localPosition.x;found=true;}
+                if(m2::input::WallSlideAxis(direction[0],direction[1],nx-localPosition.x)&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,nx,localPosition.y,free)){ny=localPosition.y;found=true;}
+                else if(m2::input::WallSlideAxis(direction[1],direction[0],ny-localPosition.y)&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,localPosition.x,ny,free)){nx=localPosition.x;found=true;}
             }else{
-                if(std::abs(ny-localPosition.y)>.01f&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,localPosition.x,ny,free)){nx=localPosition.x;found=true;}
-                else if(std::abs(nx-localPosition.x)>.01f&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,nx,localPosition.y,free)){ny=localPosition.y;found=true;}
+                if(m2::input::WallSlideAxis(direction[1],direction[0],ny-localPosition.y)&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,localPosition.x,ny,free)){nx=localPosition.x;found=true;}
+                else if(m2::input::WallSlideAxis(direction[0],direction[1],nx-localPosition.x)&&m2::input::AnalogStepFree(localPosition.x,localPosition.y,nx,localPosition.y,free)){ny=localPosition.y;found=true;}
             }
             if(!found){if(!manualBlocked){++manualBlocks;manualBlocked=true;}StopMovement();return true;}
         }
@@ -132,8 +134,12 @@
         dev.SetTexture(0,s.texture.id);dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLELIST,48,vertices.data(),sizeof(Vertex));
     }
     void RoundControl(d3dlite::Device& dev,const std::string& icon,Rect frame,std::uint32_t tint,bool pressed=false)const {
-        ControlDisc(dev,sprites.at("stick_ring"),frame,pressed?0xffffffff:0xebffffff);
-        const float pad=frame.w*(pressed?.18f:.145f);
+        if(icon=="touch_attack"||icon=="touch_attack_down"){
+            Medal(dev,frame,4,pressed?0xffe4c5a0:0xffffffff);
+            return;
+        }
+        Medal(dev,frame,pressed?1:0);
+        const float pad=frame.w*(pressed?.21f:.155f);
         if(const auto* s=FindSprite(icon))ControlDisc(dev,*s,{frame.x+pad,frame.y+pad,frame.w-2*pad,frame.h-2*pad},tint);
     }
     // Round world menu buttons: original taskbar icon inside the metal orb,
@@ -150,14 +156,16 @@
         const Rect disc{hit.x,hit.y,hit.w,hit.w};
         // A warm rim marks the window or action that is currently open.
         if(active)ControlDisc(dev,sprites.at("stick_ring"),{disc.x-4,disc.y-4,disc.w+8,disc.h+8},0xb0ffc860);
-        RoundControl(dev,icon,disc,pressed?0xffd8d8d8:active?0xffffeab0:0xffffffff,pressed);
+        if(icon=="menu_character"&&game.World().race<8){
+            Medal(dev,disc,active||pressed?1:0);
+            Insignia(dev,{disc.x+13,disc.y+13,disc.w-26,disc.h-26},5);
+        }else RoundControl(dev,icon,disc,pressed?0xffd8d8d8:active?0xffffeab0:0xffffffff,pressed);
         float size=.54f;
         const float maxWidth=hit.w+MenuButtonGap-2;
         const float width=TextWidth(label,size);
         if(width>maxWidth)size*=maxWidth/width;
         const float labelWidth=TextWidth(label,size);
-        const Sprite solid{{0,1,1},0,0,1,1};
-        Blit(dev,solid,{disc.x+disc.w/2-labelWidth/2-6,disc.y+disc.h+1,labelWidth+12,MenuLabelHeight-2},0x9a0c0a08);
+        Blit(dev,Jade(560,450,448,84),{disc.x+disc.w/2-labelWidth/2-7,disc.y+disc.h,labelWidth+14,MenuLabelHeight},0xeaffffff);
         Text(dev,label,disc.x+disc.w/2,disc.y+disc.h+MenuLabelHeight-5,size,active?0xffffd27a:0xfff3e3bd);
     }
     // Joystick preview inside the settings page, to the scale of the screen.
@@ -170,7 +178,7 @@
             Blit(dev,solid,zone,0x2cffd27a);
         }
         const float cx=(l.stick.x-originX)/scale,cy=(l.stick.y-originY)/scale,r=l.stick.r/scale;
-        ControlDisc(dev,sprites.at("stick_ring"),{cx-r,cy-r,2*r,2*r},0xd0ffffff);
+        Medal(dev,{cx-r,cy-r,2*r,2*r},2,0xd0ffffff);
     }
     bool ShowMobileControls()const {
         return characterView.Ready()&&terrainScene.Ready()&&!settingsOpen&&!chatOpen&&!DeathModal()&&!NpcModal()&&!ItemOverlay()&&!lootOpen&&!skillsOpen;
@@ -182,17 +190,17 @@
         // The stick follows the finger that grabbed it (floating joystick).
         const auto origin=touchControls.StickOrigin();
         const float cx=((held?origin[0]:l.stick.x)-originX)/scale,cy=((held?origin[1]:l.stick.y)-originY)/scale,r=l.stick.r/scale;
-        const auto& ring=sprites.at("stick_ring");
-        ControlDisc(dev,ring,{cx-r,cy-r,2*r,2*r},held?0xb8ffffff:0x88ffffff);
+        Medal(dev,{cx-r,cy-r,2*r,2*r},2,held?0xffffffff:0xcaffffff);
         const auto axis=touchControls.Axis();const float tx=cx+axis[0]*r*.58f,ty=cy+axis[1]*r*.58f,knob=r*.35f;
-        ControlDisc(dev,ring,{tx-knob,ty-knob,2*knob,2*knob},touchControls.StickHeld()?0xffffffff:0xbeffffff);
+        Medal(dev,{tx-knob,ty-knob,2*knob,2*knob},3,held?0xffffffff:0xeeffffff);
         const bool attackHeld=touchControls.AttackHeld(),targetHeld=touchControls.TargetHeld();
         RoundControl(dev,attackHeld?"touch_attack_down":"touch_attack",LogicalBox(l.attack),
                      0xffffffff,attackHeld);
         if(strike.Active()){
             const auto r=LogicalBox(l.attack);
-            Text(dev,std::to_string(strike.Step()+1)+" / 4",r.x+r.w/2,r.y+r.h*.86f,.59f,
-                 strike.Buffered()?0xffd3e7aa:0xffffffff);
+            const unsigned step=strike.Step()+1,total=m2::input::ComboLength(strikeStyle);
+            const auto color=step==total?0xffffd27a:(strike.Buffered()?0xffd3e7aa:0xffffffff);
+            Text(dev,std::to_string(step)+" / "+std::to_string(total),r.x+r.w/2,r.y+r.h*.86f,.59f,color);
         }
         RoundControl(dev,targetHeld?"touch_target_down":"touch_target",LogicalBox(l.target),0xffffffff,targetHeld);
     }
@@ -202,6 +210,6 @@
             <<",\"touch_target\":["<<l.target.x<<','<<l.target.y<<','<<l.target.w<<','<<l.target.h<<']';return;}
         const auto axis=touchControls.Axis();json<<",\"stick_held\":"<<(touchControls.StickHeld()?"true":"false")<<",\"stick_driving\":"<<(manualDriving?"true":"false")
             <<",\"stick_axis\":["<<axis[0]<<','<<axis[1]<<"],\"stick_gestures\":"<<touchControls.StickGestures()<<",\"stick_steps\":"<<manualSteps<<",\"stick_distance\":"<<manualDistance
-            <<",\"stick_blocks\":"<<manualBlocks<<",\"touch_attack_clicks\":"<<touchControls.AttackClicks()<<",\"touch_target_clicks\":"<<touchControls.TargetClicks()
+            <<",\"stick_blocks\":"<<manualBlocks<<",\"stick_wall_contacts\":"<<manualWallContacts<<",\"stick_wall_property\":"<<manualWallProperty<<",\"touch_attack_clicks\":"<<touchControls.AttackClicks()<<",\"touch_target_clicks\":"<<touchControls.TargetClicks()
             <<",\"touch_invalid_sequences\":"<<touchControls.InvalidSequences()<<",\"touch_attack_pending\":false,\"touch_attack_held\":"<<(touchControls.AttackHeld()?"true":"false");
     }

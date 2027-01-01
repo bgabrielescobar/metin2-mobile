@@ -28,6 +28,7 @@ from shaman_weapon_assets import package_shaman_weapons
 from ground_assets import package_ground_items
 from skinned_assets import package_armors
 from terrain_materials import package_materials
+import region_assets
 from combo_assets import package_battle, package_sura_battle
 from ninja_sword_assets import package_ninja_sword
 from ninja_dagger_assets import package_ninja_dagger
@@ -42,7 +43,11 @@ from class_skill_assets import package_sura_skills, package_ninja_shaman_skills
 from offensive_assets import package_offensive
 from pulse_assets import package_pulse, package_body_warrior_motions
 from strike_assets import package_strike
-from poison_cloud_effects import package_poison_cloud_cast
+from dragon_shot_effects import package_dragon_shot
+from dragon_roar_effects import package_dragon_roar
+from lightning_call_effects import package_lightning_call
+from lightning_claw_effects import package_lightning_claw
+from poison_cloud_effects import package_poison_cloud_cast, package_poison_arrow
 from rolling_dagger_effects import package_rolling_dagger_effects
 from quick_attack_effects import package_quick_attack_effects
 from body_warrior_effects import package_body_warrior_effects
@@ -62,6 +67,7 @@ from spirit_strike_assets import package_spirit_strike
 from dark_orb_assets import package_dark_orb
 from dark_summon_assets import package_dark_summon
 from strike_effect_assets import package_strike_effects
+from guild_flag_assets import package_guild_flags
 from stomp_effect_assets import package_stomp_effects
 from sword_shot_effect_assets import package_sword_shot_effects
 from flat_effect_assets import package_flat_effects
@@ -198,6 +204,8 @@ def package_staged_apk(args, sdk, abis, output):
                     host=ast.literal_eval(statement.value)
     if not host:raise RuntimeError('Indica --server-host con la IPv4 de tu servidor LAN.')
     ipaddress.IPv4Address(host)
+    if args.second_channel and (args.game_port!=11011 or args.auth_port in (11021,11022,11023)):
+        raise ValueError('El segundo canal requiere la configuración LAN compatible.')
     if not 1<=args.auth_port<=65535 or not 1<=args.game_port<=65535:
         raise RuntimeError('Puerto de acceso o de juego inválido.')
     # Compressed native libraries are extracted by Android (manifest explicitly
@@ -206,7 +214,7 @@ def package_staged_apk(args, sdk, abis, output):
     stdlib,python_metadata=standard_library(PROJECT,runtime_root)
     with zipfile.ZipFile(unsigned, 'a', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(dex/'classes.dex','classes.dex')
-        archive.writestr('assets/connection.json',json.dumps(dict(host=host,auth_port=args.auth_port,game_port=args.game_port,server_name='Metin2 LAN'))+'\n')
+        archive.writestr('assets/connection.json',json.dumps(dict(host=host,auth_port=args.auth_port,game_port=args.game_port,second_channel=args.second_channel,server_name='Metin2 LAN'))+'\n')
         for abi in abis:
             library = PROJECT / ('build/android-' + abi) / 'plataformas/android/libm2portable.so'
             archive.write(library, 'lib/%s/libm2portable.so' % abi)
@@ -214,19 +222,29 @@ def package_staged_apk(args, sdk, abis, output):
                 archive.write(source,'lib/%s/%s'%(abi,name))
         archive.write(stdlib,'assets/python/python314.zip')
         archive.write(PROJECT/'python/bootstrap.py','assets/python/bootstrap.py')
+        archive.write(PROJECT/'plataformas/android/jade.rgba','assets/jade.rgba',compress_type=zipfile.ZIP_DEFLATED)
         archive.write(PROJECT/'python/player_hud_es.json','assets/player-hud-es.json')
         archive.writestr('assets/python/runtime.json',json.dumps(python_metadata)+'\n')
         models=package_models(archive,model_root(PROJECT,args.model_root))
         actor_directory=actor_root(PROJECT,args.actor_root)
+        import companion_assets
+        if not all((companion_assets.RIDERS/name).exists() for name in ('saddles.json','race7/skin-run.m2attach')):
+            subprocess.run([sys.executable,PROJECT/'herramientas/companion_assets.py'],check=True)
+        companion_assets.package_riders(archive)
+        import mounted_combo_assets
+        mounted_combo_assets.package_mounted(archive)
+        if not args.actor_root:
+            actor_directory=companion_assets.combine(actor_directory)
         actors=package_actors(archive,actor_directory)
         actors['defense_models']=package_actor_defense(archive,actor_directory)
-        labels=package_target_labels(archive,PROJECT,actor_root(PROJECT,args.actor_root))
+        labels=package_target_labels(archive,PROJECT,actor_directory)
         item_labels=package_item_catalog(archive,PROJECT)
         weapons=package_weapons(archive)
         weapons['shaman']=package_shaman_weapons(archive)
         ground_items=package_ground_items(archive)
         armors=package_armors(archive)
         terrain_materials=package_materials(archive)
+        terrain_materials['regions']=region_assets.package(archive,args.region_assets)
         battle=package_battle(archive)
         battle['sura']=package_sura_battle(archive)
         battle['ninja_sword']=package_ninja_sword(archive)
@@ -240,6 +258,11 @@ def package_staged_apk(args, sdk, abis, output):
         offensive["body_warrior"]=package_body_warrior_motions(archive)
         pulse=package_pulse(archive)
         offensive['poison_cloud_cast']=package_poison_cloud_cast(archive)
+        offensive['poison_arrow']=package_poison_arrow(archive)
+        offensive['dragon_shot']=package_dragon_shot(archive)
+        offensive['dragon_roar']=package_dragon_roar(archive)
+        offensive['lightning_call']=package_lightning_call(archive)
+        offensive['lightning_claw']=package_lightning_claw(archive)
         offensive['rolling_dagger_effects']=package_rolling_dagger_effects(archive)
         offensive['quick_attack_effects']=package_quick_attack_effects(archive)
         offensive['body_warrior_effects']=package_body_warrior_effects(archive)
@@ -268,6 +291,7 @@ def package_staged_apk(args, sdk, abis, output):
         dragon_swirl=package_dragon_swirl(archive)
         fear=package_fear(archive)
         dispel_effects=package_dispel_effects(archive)
+        guild_flags=package_guild_flags(archive)
         strike_effects=package_strike_effects(archive)
         stomp_effects=package_stomp_effects(archive)
         sword_shot_effects=package_sword_shot_effects(archive)
@@ -324,7 +348,7 @@ def package_staged_apk(args, sdk, abis, output):
     else:
         destination.with_suffix('.apk.idsig').unlink(missing_ok=True)
     return dict(path=str(destination.relative_to(PROJECT)), sha256=digest, abis=abis,
-                kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,ambush_effects=ambush_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
+                kind='original-dynamic-shadows',dynamic_shadows=dynamic_shadows,actor_shadows=actor_shadows,terrain_shadows=terrain_shadows,water=water,trees=trees,world_collision=world_collision,world_objects=world_objects,fog=fog,skybox=skybox, gameplay_ready=False, device_run_verified=False,battle=battle,skills=skills,sura_skills=sura_skills,ninja_shaman_skills=ninja_shaman_skills,offensive=offensive,pulse=pulse,strike=strike,stomp=stomp,sword_shot=sword_shot,effects=effects,pulse_effects=pulse_effects,finger_strike_effects=finger_strike_effects,ambush_effects=ambush_effects,dark_strike_effects=dark_strike_effects,flying_talisman_effects=flying_talisman_effects,lightning_shot_effects=lightning_shot_effects,fire_arrow_effects=fire_arrow_effects,flame_strike_effects=flame_strike_effects,flame_spirit_effects=flame_spirit_effects,dark_protection_effects=dark_protection_effects,spirit_strike_effects=spirit_strike_effects,dark_orb_effects=dark_orb_effects,dark_summon=dark_summon,dark_aura=dark_aura,dragon_swirl=dragon_swirl,fear=fear,guild_flags=guild_flags,strike_effects=strike_effects,stomp_effects=stomp_effects,sword_shot_effects=sword_shot_effects,
                 original_packs=resources,python=python_metadata,models=models,actors=actors,weapons=weapons,ground_items=ground_items,armors=armors,terrain_materials=terrain_materials,target_labels=labels,item_labels=item_labels,auth_endpoint=dict(host=host,port=args.auth_port),
                 game_endpoint=dict(host=host,port=args.game_port), audio=game_audio, damage_digits=damage_digits, experience_effects=experience_effects, click_effects=click_effects,
                 dispel_effects=dispel_effects)
@@ -343,6 +367,7 @@ def main():
     parser.add_argument('--server-host')
     parser.add_argument('--auth-port',type=int,default=11000)
     parser.add_argument('--game-port',type=int,default=11011)
+    parser.add_argument('--second-channel',action='store_true',help='LAN with CH1 11011-13 and CH2 11021-23')
     parser.add_argument('--abi', action='append', choices=('arm64-v8a','x86_64'))
     parser.add_argument('--apk', action='store_true')
     parser.add_argument('--build-tools', default='34.0.0')
@@ -376,6 +401,7 @@ def main():
         runtime_root=python_root(PROJECT,args.python_root)
         ninja=executable('ninja',fallback=VS_CMAKE/'Ninja/ninja.exe')
         abis=list(dict.fromkeys(args.abi or ['arm64-v8a','x86_64']))
+        if args.apk:args.region_assets=region_assets.convert(cmake)
         for abi in abis:
             build=PROJECT/('build/android-'+abi)
             run([cmake,'-Wno-deprecated','-S',PROJECT,'-B',build,'-G','Ninja',

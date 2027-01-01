@@ -1,5 +1,5 @@
 #include "EffectView.h"
-#include "EffectGlState.h"
+#include "EffectPass.h"
 #include <EGL/egl.h>
 #include <algorithm>
 #include <cmath>
@@ -30,7 +30,10 @@ GLuint Shader(GLenum type,const char* code){
 struct EffectView::Impl {
     GLuint program=0,vao=0,buffer=0;GLint camera=-1,diffuse=-1;
     std::vector<GLuint> textures;EffectViewStats stats;
-    void Prepare(const m2::model::Matrix4& view,int width,int height,GLenum blendMode,GLenum destination=GL_ONE)const;
+    void Prepare(const m2::model::Matrix4& view,int width,int height,GLenum blendMode,GLenum destination=GL_ONE,
+                 bool depth=true,bool opaque=false)const;
+    void Upload(const Vertex* data,unsigned count)const;
+    void Submit(unsigned texture,unsigned first,unsigned count)const;
     void DrawVertices(unsigned texture,const std::vector<Vertex>&)const;
 };
 EffectView::EffectView():impl_(new Impl){}
@@ -87,23 +90,36 @@ void main(){result=clamp(texture(diffuse,textureUV)*color,0.0,1.0);}
 }
 bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,const m2::model::Matrix4& camera,
                       const std::array<float,3>& position,float heading,const m2::model::Matrix4& bone,int width,int height,
-                      bool alphaBlend,ParticleSourceBlend source,float colorMultiplier,bool destinationAlpha){
+                      bool alphaBlend,ParticleSourceBlend source,float colorMultiplier,bool destinationAlpha,bool destinationSourceAlpha){
     auto& a=*impl_;a.stats.live=0;
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||width<=0||height<=0||particles.empty()||particles.size()>m2::effects::MaxEffectParticles||!std::isfinite(heading))return false;
     for(auto v:camera)if(!std::isfinite(v))return false;for(auto v:bone)if(!std::isfinite(v))return false;for(auto v:position)if(!std::isfinite(v))return false;
     const float radians=heading*3.141592654f/180.f,c=std::cos(radians),s=std::sin(radians);
     const auto model=m2::model::ComposeAttachment({c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1},bone);
     const float lieRotation=-std::atan2(model[1],model[5]);
-    m2fxgl::State state;
-    const auto destination=destinationAlpha?GL_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE;
-    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],destination);
     const auto right=Normalize({camera[0],camera[4],camera[8]});
     const auto cameraUp=Normalize({camera[1],camera[5],camera[9]});
     const auto forward=Normalize({camera[3],camera[7],camera[11]});
-    std::array<std::vector<Vertex>,m2::effects::MaxEffectTextures> batches;
-    for(const auto& q:particles){
+    // Stable texture order as before. Count the vertices first, then emit
+    // directly into a single packed array shared by views on this GL thread.
+    static thread_local std::array<Vertex,m2::effects::MaxEffectParticles*18> packed;
+    std::array<unsigned,m2::effects::MaxEffectTextures> ends{};
+    std::array<bool,m2::effects::MaxEffectParticles> valid{};
+    for(std::size_t index=0;index<particles.size();++index){
+        const auto& q=particles[index];
         if(q.texture>=a.textures.size()||!std::isfinite(q.halfX)||!std::isfinite(q.halfY)||!std::isfinite(q.rotation)||
            q.halfX<0||q.halfY<0||q.halfX>16384||q.halfY>16384)continue;
+        using Face=m2::effects::ParticleFacing;
+        valid[index]=true;
+        ends[q.texture]+=q.facing==Face::ThreeFaces||q.facing==Face::ThreeFaceStretch?18u:
+                         q.facing==Face::TwoFaces||q.facing==Face::TwoFaceStretch?12u:6u;
+    }
+    unsigned total=0;
+    for(auto& count:ends){const auto n=count;count=total;total+=n;}
+    if(!total)return false;
+    for(std::size_t index=0;index<particles.size();++index){
+        if(!valid[index])continue;
+        const auto& q=particles[index];
         const auto center=Direction(model,{q.x,q.y,q.z})+Vec{model[12],model[13],model[14]};
         Vec along{},across{};
         switch(q.facing){
@@ -149,11 +165,11 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
         const auto vertex=[&](Vec p,float u,float v){
             return Vertex{p.x,p.y,p.z,u,v,q.color[0]*colorScale,q.color[1]*colorScale,q.color[2]*colorScale,q.color[3]};
         };
-        auto& vertices=batches[q.texture];
+        auto& cursor=ends[q.texture];
         const auto emit=[&](Vec up,Vec cross){
             const Vertex points[]={vertex(center-up+cross,0,1),vertex(center-up-cross,0,0),
                                    vertex(center+up+cross,1,1),vertex(center+up-cross,1,0)};
-            vertices.insert(vertices.end(),{points[0],points[1],points[2],points[2],points[1],points[3]});
+            for(unsigned corner:{0u,1u,2u,2u,1u,3u})packed[cursor++]=points[corner];
             ++a.stats.quads;
         };
         const auto turnedPlane=[&](float c,float s){
@@ -171,34 +187,75 @@ bool EffectView::Draw(const std::vector<m2::effects::FlatParticle>& particles,co
         ++a.stats.live;
         a.stats.textureMask|=1u<<q.texture;
     }
-    for(unsigned i=0;i<a.textures.size();++i){
-        const auto& vertices=batches[i];
-        if(vertices.empty())continue;
-        a.DrawVertices(i,vertices);
+    m2fxgl::EffectPass::DrawGuard state;
+    const auto destination=destinationSourceAlpha?GL_SRC_ALPHA:destinationAlpha?GL_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE;
+    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],destination);
+    // Three-face particles can exceed the existing 2048-vertex VBO. Split
+    // only at triangle boundaries, including within a single texture run.
+    constexpr unsigned capacity=MaxEffectVertices/3*3;
+    for(unsigned base=0;base<total;base+=capacity){
+        const auto limit=std::min(total,base+capacity);
+        a.Upload(packed.data()+base,limit-base);
+        unsigned start=0;
+        for(unsigned i=0;i<a.textures.size();++i){
+            const auto first=std::max(start,base),last=std::min(ends[i],limit);
+            if(first<last)a.Submit(i,first-base,last-first);
+            start=ends[i];
+        }
     }
     if(a.stats.live)++a.stats.draws;
     return a.stats.live!=0;
 }
-void EffectView::Impl::Prepare(const m2::model::Matrix4& view,int width,int height,GLenum blendMode,GLenum destination)const{
-    glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
-    glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glDepthRangef(0,1);
-    glEnable(GL_BLEND);glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);glBlendFuncSeparate(blendMode,destination,GL_SRC_ALPHA,destination);
-    glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    glUseProgram(program);glUniformMatrix4fv(camera,1,GL_FALSE,view.data());glUniform1i(diffuse,0);
-    glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,buffer);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+void EffectView::Impl::Prepare(const m2::model::Matrix4& view,int width,int height,GLenum blendMode,GLenum destination,
+                               bool depth,bool opaque)const{
+    using Pass=m2fxgl::EffectPass;
+    auto* cache=Pass::ActiveBindings();
+    const bool first=!cache||!cache->program;
+    if(first){
+        glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);
+        glDepthFunc(GL_LEQUAL);glDepthRangef(0,1);glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+        glDisable(GL_CULL_FACE);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+        glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    }
+    if(first||cache->width!=width||cache->height!=height)glViewport(0,0,width,height);
+    if(first||cache->depth!=depth)m2fxgl::Enabled(GL_DEPTH_TEST,depth);
+    if(first||cache->opaque!=opaque){
+        glDepthMask(opaque?GL_TRUE:GL_FALSE);
+        m2fxgl::Enabled(GL_BLEND,!opaque);
+    }
+    if(first||cache->source!=blendMode||cache->destination!=destination)
+        glBlendFuncSeparate(blendMode,destination,GL_SRC_ALPHA,destination);
+    const bool changed=first||cache->program!=program;
+    if(changed){
+        glUseProgram(program);glUniform1i(diffuse,0);
+        glBindVertexArray(vao);glBindBuffer(GL_ARRAY_BUFFER,buffer);
+    }
+    if(changed||cache->camera!=view)glUniformMatrix4fv(camera,1,GL_FALSE,view.data());
+    if(cache)*cache={program,cache->texture,width,height,blendMode,destination,view,depth,opaque};
+}
+void EffectView::Impl::Upload(const Vertex* data,unsigned count)const{
+    glBufferSubData(GL_ARRAY_BUFFER,0,GLsizeiptr(count*sizeof(Vertex)),data);
+    m2fxgl::EffectPass::RecordUpload();
+}
+void EffectView::Impl::Submit(unsigned texture,unsigned first,unsigned count)const{
+    auto* cache=m2fxgl::EffectPass::ActiveBindings();
+    if(!cache||cache->texture!=textures[texture]){
+        glBindTexture(GL_TEXTURE_2D,textures[texture]);
+        if(cache)cache->texture=textures[texture];
+    }
+    glDrawArrays(GL_TRIANGLES,GLint(first),GLsizei(count));
+    m2fxgl::EffectPass::RecordDraw();
 }
 void EffectView::Impl::DrawVertices(unsigned texture,const std::vector<Vertex>& vertices)const{
-    glBindTexture(GL_TEXTURE_2D,textures[texture]);
-    glBufferSubData(GL_ARRAY_BUFFER,0,GLsizeiptr(vertices.size()*sizeof(Vertex)),vertices.data());
-    glDrawArrays(GL_TRIANGLES,0,GLsizei(vertices.size()));
+    Upload(vertices.data(),unsigned(vertices.size()));
+    Submit(texture,0,unsigned(vertices.size()));
 }
 void EffectView::DrawOverlay(const std::vector<EffectOverlayVertex>& triangles,unsigned whiteTexture,
                              const m2::model::Matrix4& camera,int width,int height,bool depth,bool additive){
     auto& a=*impl_;
     if(!Ready()||triangles.empty()||triangles.size()%3||whiteTexture>=a.textures.size()||width<=0||height<=0)return;
-    m2fxgl::State state;
-    a.Prepare(camera,width,height,GL_SRC_ALPHA,additive?GL_ONE:GL_ONE_MINUS_SRC_ALPHA);
-    if(!depth)glDisable(GL_DEPTH_TEST);
+    m2fxgl::EffectPass::DrawGuard state;
+    a.Prepare(camera,width,height,GL_SRC_ALPHA,additive?GL_ONE:GL_ONE_MINUS_SRC_ALPHA,depth);
     constexpr std::size_t batch=MaxEffectVertices/3*3;
     std::vector<Vertex> vertices;
     vertices.reserve(std::min(batch,triangles.size()));
@@ -231,22 +288,22 @@ bool EffectView::DrawTrail(const std::vector<std::array<float,3>>& points,unsign
         const auto l0=at(start-left),r0=at(start+left),l1=at(end-right),r1=at(end+right);
         vertices.insert(vertices.end(),{l0,r0,l1,l1,r0,r1});
     }
-    m2fxgl::State state;
+    m2fxgl::EffectPass::DrawGuard state;
     a.Prepare(camera,width,height,GL_SRC_ALPHA);
     a.DrawVertices(texture,vertices);
     return true;
 }
 bool EffectView::DrawMeshes(const std::vector<m2::effects::EffectMeshInstance>& meshes,unsigned texture,
                             const m2::model::Matrix4& camera,const m2::model::Matrix4& world,int width,int height,
-                            bool alphaBlend,ParticleSourceBlend source,bool inverseDestinationAlpha){
+                            bool alphaBlend,ParticleSourceBlend source,bool inverseDestinationAlpha,bool opaque){
     auto& a=*impl_;
     a.stats.liveMeshes=0;
     if(!Ready()||eglGetCurrentContext()==EGL_NO_CONTEXT||meshes.empty()||meshes.size()>24||
        texture>=a.textures.size()||width<=0||height<=0)return false;
     for(auto value:camera)if(!std::isfinite(value))return false;
     for(auto value:world)if(!std::isfinite(value))return false;
-    m2fxgl::State state;
-    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],inverseDestinationAlpha?GL_ONE_MINUS_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE);
+    m2fxgl::EffectPass::DrawGuard state;
+    a.Prepare(camera,width,height,ParticleSources[static_cast<unsigned>(source)],inverseDestinationAlpha?GL_ONE_MINUS_DST_ALPHA:alphaBlend?GL_ONE_MINUS_SRC_ALPHA:GL_ONE,true,opaque);
     std::vector<Vertex> vertices;
     for(const auto& mesh:meshes){
         if(!mesh.vertices||mesh.vertices->empty()||mesh.vertices->size()>m2::effects::MaxEffectMeshIndices||mesh.vertices->size()%3)continue;

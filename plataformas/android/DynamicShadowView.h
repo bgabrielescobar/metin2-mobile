@@ -1,4 +1,5 @@
 #pragma once
+namespace m2fxgl {struct State;}
 #include <m2/world/DynamicShadow.h>
 #include <GLES3/gl3.h>
 #include <memory>
@@ -23,7 +24,7 @@ class DynamicShadowView {
 public:
     DynamicShadowView();~DynamicShadowView();
     bool Load(const m2::world::DynamicShadowConfig&,std::string&);
-    bool Begin(std::array<float,3> focus);
+    bool Begin(std::array<float,3> focus,const m2fxgl::State* entry=nullptr);
     bool End(bool inspect);
     void Count(unsigned kind,unsigned frame=0);
     void BudgetCull();

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(RegionAttributes LANGUAGES C CXX)
+set(LZO_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../server-src/src/game")
+add_executable(region_attributes ../region_attributes.cpp "${LZO_DIR}/minilzo.c")
+target_include_directories(region_attributes PRIVATE "${LZO_DIR}")
+target_compile_features(region_attributes PRIVATE cxx_std_17)

@@ -1,4 +1,6 @@
 #include "TreeView.h"
+#include "SceneViewKey.h"
+#include "TreeTextureBudget.h"
 #include "EffectGlState.h"
 #include "FogShader.h"
 #include <m2/world/ActorPicking.h>
@@ -20,7 +22,13 @@ static_assert(sizeof(Vertex)==44,"Tree GPU layout changed");
 void Need(bool b,const char* message){if(!b)throw std::runtime_error(message);}
 struct State {
     m2fxgl::State common;GLint texture1=0,sampler1=0;
-    State(){glActiveTexture(GL_TEXTURE1);glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture1);glGetIntegerv(GL_SAMPLER_BINDING,&sampler1);glActiveTexture(GL_TEXTURE0);}
+    explicit State(const m2fxgl::State* entry=nullptr):common(entry){
+        if(common.WorldSurface())return;
+        glActiveTexture(GL_TEXTURE1);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture1);
+        glGetIntegerv(GL_SAMPLER_BINDING,&sampler1);
+        glActiveTexture(GL_TEXTURE0);
+    }
     ~State(){glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,texture1);glBindSampler(1,sampler1);glActiveTexture(GL_TEXTURE0);}
 };
 GLuint Shader(GLenum kind,const std::string& source){auto id=glCreateShader(kind);const auto* text=source.c_str();glShaderSource(id,1,&text,nullptr);glCompileShader(id);GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(id);return 0;}return id;}
@@ -28,10 +36,15 @@ GLuint Shader(GLenum kind,const std::string& source){auto id=glCreateShader(kind
 }
 struct TreeView::Impl {
     struct Part {m2::world::TreePart range;GLuint texture=0,shadow=0;bool leaves=false;};
-    struct Mesh {GLuint vao=0,vertices=0,indices=0;std::vector<Part> parts;m2::world::TreeGeometry pose;};
+    struct Mesh {GLuint vao=0,vertices=0,indices=0;std::vector<Part> parts;m2::world::TreeGeometry pose;std::size_t instanceFirst=0;};
     GLuint program=0,instances=0,white=0;GLint camera=-1,diffuse=-1,shadow=-1,useShadow=-1,alpha=-1,leaves=-1,wind=-1;
     m2foggl::Uniforms fog;std::map<std::uint32_t,Mesh> meshes;std::map<std::string,GLuint> textures;
     std::vector<Placement> objects;TreeViewStats stats;V previousDirection{};m2::world::TreeWind windState;float probeScore=-1;
+    struct Batch {std::uint32_t id;unsigned lod;std::size_t first,count;};
+    m2mapgl::SceneViewKey view;
+    std::vector<Batch> batches;
+    std::vector<V> positions;
+    std::vector<std::array<float,4>> leafOffsets;
     m2mapgl::TextureCursor textureUpload;
     m2mapgl::MeshCursor meshUpload;
     EGLContext context=EGL_NO_CONTEXT;
@@ -44,7 +57,7 @@ TreeView::TreeView():impl_(new Impl){}TreeView::~TreeView(){Destroy();}
 TreeView::PreparationBudget::PreparationBudget():gpuBytes(InstanceBytes+4){}
 bool TreeView::Ready()const{return impl_->program&&!impl_->objects.empty();}
 const TreeViewStats& TreeView::Stats()const{return impl_->stats;}
-void TreeView::Destroy(){auto& a=*impl_;if(a.OwnsContext()){for(auto& [id,m]:a.meshes){glDeleteVertexArrays(1,&m.vao);glDeleteBuffers(1,&m.vertices);glDeleteBuffers(1,&m.indices);}for(auto& [name,t]:a.textures)glDeleteTextures(1,&t);glDeleteTextures(1,&a.white);glDeleteBuffers(1,&a.instances);glDeleteProgram(a.program);}a=Impl{};}
+void TreeView::Destroy(){auto& a=*impl_;if(a.OwnsContext()){for(auto& [id,m]:a.meshes){glDeleteVertexArrays(1,&m.vao);glDeleteBuffers(1,&m.vertices);glDeleteBuffers(1,&m.indices);}for(auto& [name,t]:a.textures)glDeleteTextures(1,&t);glDeleteTextures(1,&a.white);glDeleteBuffers(1,&a.instances);if(a.program)glDeleteProgram(a.program);}a=Impl{};}
 bool TreeView::Begin(std::string& error){
     Destroy();error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto para los árboles";return false;}State state;auto& a=*impl_;
     a.context=eglGetCurrentContext();a.display=eglGetCurrentDisplay();
@@ -81,8 +94,8 @@ bool TreeView::PrepareMesh(std::uint32_t id,m2::world::TreeGeometry&& data,const
     try{
         Need(id&&!data.vertices.empty()&&!data.parts.empty(),"Modelo de árbol incompatible");
         const auto charge=[&](std::size_t bytes){
-            Need(budget.gpuBytes<=GpuBudget&&bytes<=GpuBudget-budget.gpuBytes,"Árboles fuera de presupuesto");
-            budget.gpuBytes+=bytes;
+            Need(m2mapgl::ReserveTreeBytes(budget.gpuBytes,bytes,GpuBudget,images,cancelled),
+                 "Árboles fuera de presupuesto");
         };
         charge(data.vertices.size()*sizeof(Vertex)+data.indices.size()*sizeof(std::uint32_t));
         budget.leafBytes+=data.leafTables.size()*sizeof(float);
@@ -145,7 +158,7 @@ m2mapgl::Progress TreeView::StepMesh(PreparedMesh& prepared,m2mapgl::TransferBud
         error="Modelo de árbol incompatible";
         return Progress::Failed;
     }
-    m2fxgl::State state;
+    m2mapgl::MeshBindings state;
     try{
         const auto vertexBytes=prepared.vertices.size()*sizeof(Vertex);
         const auto indexBytes=data.indices.size()*sizeof(std::uint32_t);
@@ -237,26 +250,69 @@ bool TreeView::PublishPlacements(std::vector<Placement>&& placements,std::string
         error="Escena de árboles incompleta";
         return false;
     }
+    a.view={};
     a.objects=std::move(placements);
     a.stats.placements=a.objects.size();
     return true;
 }
-bool TreeView::Draw(const std::array<float,16>& camera,const m2::world::TerrainScene::CellMap& cells,int width,int height,const m2::world::FogEnvironment& fog,const V& eye,float time){
-    auto& a=*impl_;a.stats.visible=a.stats.cellCulls=a.stats.frustumCulls=0;a.stats.drawnIndices=0;a.stats.lodInstances.fill(0);a.stats.lodIndices.fill(0);if(!Ready()||width<=0||height<=0||a.wind<0||!m2::world::ValidFog(fog))return false;
+bool TreeView::Draw(const std::array<float,16>& camera,const m2::world::TerrainScene::CellMap& cells,int width,int height,const m2::world::FogEnvironment& fog,const V& eye,float time,const m2fxgl::State* entry){
+    auto& a=*impl_;a.stats.drawnIndices=0;a.stats.lodIndices.fill(0);if(!Ready()||width<=0||height<=0||a.wind<0||!m2::world::ValidFog(fog))return false;
     for(float f:camera)if(!std::isfinite(f))return false;
     if(!a.windState.Update(time,WindStrength))return false;++a.stats.windUpdates;if(a.stats.windMatrices!=a.windState.Matrices())++a.stats.windChanges;a.stats.windMatrices=a.windState.Matrices();a.stats.windTime=time;a.stats.windProbeCurrent=m2::world::TreeWindPosition(a.stats.windProbeRest,a.stats.windProbeMatrix,a.stats.windProbeWeight,a.stats.windMatrices);
     V direction{camera[3],camera[7],camera[11]};if(direction!=a.previousDirection){++a.stats.poseChanges;a.previousDirection=direction;}
-    std::map<std::pair<std::uint32_t,unsigned>,std::vector<V>> groups;
-    for(auto& p:a.objects){
-        if(!cells.count({p.object.cellX,p.object.cellY})){++a.stats.cellCulls;continue;}m2::world::ActorPickCandidate b;b.id=p.object.property;b.minimum=p.minimum;b.maximum=p.maximum;if(!m2::world::ActorIntersectsFrustum(camera,b)){++a.stats.frustumCulls;continue;}
-        unsigned lod=0;const auto& mesh=a.meshes.at(p.object.property);if(!m2::world::TreeLodLevel(mesh.pose,eye,p.object.position,lod)||lod>=TreeViewStats::MaxLods)return false;
-        if(p.hasLod&&p.lod!=lod)++a.stats.lodChanges;p.lod=lod;p.hasLod=true;groups[{p.object.property,lod}].push_back(p.object.position);++a.stats.visible;++a.stats.lodInstances[lod];++a.stats.lodInstanceTotals[lod];
-    }
-    State state;glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
+    const auto view=m2mapgl::SceneViewKey::Make(camera,cells,width,height,eye);
+    const bool rebuild=!a.view.Matches(view);
+    if(rebuild){
+        ++a.stats.visibilityBuilds;
+        a.view={};
+        a.stats.visible=a.stats.cellCulls=a.stats.frustumCulls=0;
+        a.stats.lodInstances.fill(0);
+        std::map<std::pair<std::uint32_t,unsigned>,std::vector<V>> groups;
+        for(auto& p:a.objects){
+            if(!cells.count({p.object.cellX,p.object.cellY})){++a.stats.cellCulls;continue;}
+            m2::world::ActorPickCandidate b;
+            b.id=p.object.property;b.minimum=p.minimum;b.maximum=p.maximum;
+            if(!m2::world::ActorIntersectsFrustum(camera,b)){++a.stats.frustumCulls;continue;}
+            unsigned lod=0;
+            const auto& mesh=a.meshes.at(p.object.property);
+            if(!m2::world::TreeLodLevel(mesh.pose,eye,p.object.position,lod)||lod>=TreeViewStats::MaxLods)return false;
+            if(p.hasLod&&p.lod!=lod)++a.stats.lodChanges;
+            p.lod=lod;p.hasLod=true;
+            groups[{p.object.property,lod}].push_back(p.object.position);
+            ++a.stats.visible;++a.stats.lodInstances[lod];
+        }
+        if(a.stats.visible>MaxInstances)return false;
+        a.positions.clear();a.batches.clear();
+        a.positions.reserve(a.stats.visible);
+        for(const auto& [key,positions]:groups){
+            a.batches.push_back({key.first,key.second,a.positions.size(),positions.size()});
+            a.positions.insert(a.positions.end(),positions.begin(),positions.end());
+        }
+    }else ++a.stats.visibilityHits;
+    for(unsigned i=0;i<TreeViewStats::MaxLods;++i)a.stats.lodInstanceTotals[i]+=a.stats.lodInstances[i];
+    State state(entry);glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_CULL_FACE);glDisable(GL_BLEND);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_TRUE);glDepthRangef(0,1);
     glUseProgram(a.program);glUniformMatrix4fv(a.camera,1,GL_FALSE,camera.data());glUniformMatrix4fv(a.wind,4,GL_FALSE,a.stats.windMatrices[0].data());a.fog.Bind(fog);glUniform1i(a.diffuse,0);glUniform1i(a.shadow,1);glBindSampler(0,0);glBindSampler(1,0);
-    std::vector<std::array<float,4>> offsets;
-    for(const auto& [key,positions]:groups){const auto& [id,lod]=key;const auto& mesh=a.meshes.at(id);if(!m2::world::TreeLeafOffsets(mesh.pose,direction,offsets,lod))return false;glUniform4fv(a.leaves,GLsizei(offsets.size()),offsets.empty()?nullptr:offsets.front().data());glBindVertexArray(mesh.vao);glBindBuffer(GL_ARRAY_BUFFER,a.instances);glBufferSubData(GL_ARRAY_BUFFER,0,positions.size()*sizeof(V),positions.data());
-        const auto& level=mesh.pose.levels[lod];for(unsigned part=level.firstPart;part<level.firstPart+level.partCount;++part){const auto& p=mesh.parts[part];glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,p.texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,p.shadow);glUniform1i(a.useShadow,p.range.shadow);glUniform1f(a.alpha,p.range.alpha/255.f);glDrawElementsInstanced(GL_TRIANGLES,GLsizei(p.range.count),GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(p.range.first)*4),GLsizei(positions.size()));++a.stats.draws;++a.stats.fogDraws;a.stats.instances+=positions.size();const auto indices=std::uint64_t(p.range.count)*positions.size();a.stats.drawnIndices+=indices;a.stats.lodIndices[lod]+=indices;if(p.leaves)++a.stats.leafDraws;if(p.range.shadow)++a.stats.shadowDraws;}
+    // A single contiguous upload replaces repeated writes to the same GPU range.
+    glBindBuffer(GL_ARRAY_BUFFER,a.instances);
+    if(rebuild&&!a.positions.empty()){
+        glBufferSubData(GL_ARRAY_BUFFER,0,a.positions.size()*sizeof(V),a.positions.data());
+        ++a.stats.instanceUploads;
     }
-    ++a.stats.frames;return glGetError()==GL_NO_ERROR;
+    a.stats.instanceBatches+=a.batches.size();
+    for(const auto& batch:a.batches){
+        const auto lod=batch.lod;
+        auto& mesh=a.meshes.at(batch.id);
+        if(!m2::world::TreeLeafOffsets(mesh.pose,direction,a.leafOffsets,lod))return false;
+        glUniform4fv(a.leaves,GLsizei(a.leafOffsets.size()),a.leafOffsets.empty()?nullptr:a.leafOffsets.front().data());
+        glBindVertexArray(mesh.vao);
+        if(mesh.instanceFirst!=batch.first){
+            glVertexAttribPointer(5,3,GL_FLOAT,GL_FALSE,sizeof(V),reinterpret_cast<void*>(batch.first*sizeof(V)));
+            mesh.instanceFirst=batch.first;
+        }
+        const auto& level=mesh.pose.levels[lod];for(unsigned part=level.firstPart;part<level.firstPart+level.partCount;++part){const auto& p=mesh.parts[part];glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,p.texture);glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,p.shadow);glUniform1i(a.useShadow,p.range.shadow);glUniform1f(a.alpha,p.range.alpha/255.f);glDrawElementsInstanced(GL_TRIANGLES,GLsizei(p.range.count),GL_UNSIGNED_INT,reinterpret_cast<void*>(std::size_t(p.range.first)*4),GLsizei(batch.count));++a.stats.draws;++a.stats.fogDraws;a.stats.instances+=batch.count;const auto indices=std::uint64_t(p.range.count)*batch.count;a.stats.drawnIndices+=indices;a.stats.lodIndices[lod]+=indices;if(p.leaves)++a.stats.leafDraws;if(p.range.shadow)++a.stats.shadowDraws;}
+    }
+    if(glGetError()!=GL_NO_ERROR){a.view={};return false;}
+    a.view=view;
+    ++a.stats.frames;
+    return true;
 }

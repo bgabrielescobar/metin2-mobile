@@ -1,4 +1,4 @@
-    void ResetWorldActions(){ground={};revival={};worldActionFrames.clear();pickupVid=pickupVnum=pickupCount=pickupNotifiedAmount=0;pickupGold=0;lastPickup=lastPickupConfirmed=lastRevival={};revivalClose=revivalPosition=0;}
+    void ResetWorldActions(){clearTargetAfterRevival=false;ground={};revival={};worldActionFrames.clear();pickupVid=pickupVnum=pickupCount=pickupNotifiedAmount=0;pickupGold=0;lastPickup=lastPickupConfirmed=lastRevival={};revivalClose=revivalPosition=0;}
     bool WorldActionReady()const{return state==GameState::World&&cipher.active&&world.mainCharacterReady&&world.pointsReady;}
     bool GroundPacket(std::uint16_t header,const unsigned char* p){
         if(header==0x0515){
@@ -52,11 +52,16 @@
             ++ground.revision;
         }
     }
-    bool ReviveHere(){
+    bool RequestRevival(bool town){
         const auto now=Clock::now();
         if(!WorldActionReady()||!combat.dead||revival.pending||(revival.requestsQueued&&now-lastRevival<std::chrono::seconds(2)))return false;
-        constexpr char text[]="/restart_here";std::array<unsigned char,5+sizeof(text)> p{};Write16(p.data(),0x0601);Write16(p.data()+2,p.size());
-        std::memcpy(p.data()+5,text,sizeof(text));if(!Queue(p.data(),p.size()))return false;
+        constexpr char here[]="/restart_here",base[]="/restart_town";
+        static_assert(sizeof(here)==sizeof(base));
+        std::array<unsigned char,5+sizeof(here)> p{};
+        Write16(p.data(),0x0601);Write16(p.data()+2,p.size());
+        std::memcpy(p.data()+5,town?base:here,sizeof(here));
+        if(!Queue(p.data(),p.size()))return false;
+        revival.atTown=town;
         CancelMeleeCombo();worldActionFrames.push_back({output.size(),1});revival.pending=true;++revival.requestsQueued;++revival.revision;
         revivalClose=revival.closeCommands;revivalPosition=world.positionUpdates;lastRevival=now;return true;
     }
@@ -75,5 +80,7 @@
         }
         if(revival.pending&&revival.closeCommands>revivalClose&&world.positionUpdates>revivalPosition&&world.pointsReady&&world.points[5]>0&&!combat.dead&&!combat.stunned){
             revival.pending=false;++revival.confirmed;++revival.revision;
+            if(clearTargetAfterRevival&&!target.requestedVid)SendTarget(0,true);
+            clearTargetAfterRevival=false;
         }
     }

@@ -116,7 +116,7 @@
             auto particles=m2::effects::SampleBakedEffect(darkOrbFly[shot.grade][i],elapsed,source==Blend::Alpha);
             if(particles.empty())continue;
             const bool detached=detachedMasks[shot.grade]&(1u<<i);
-            if(detached)PlaceFlightParticles(particles,shot,baseX,baseY);
+            if(detached)PlaceFlightParticles(particles,shot.emitterFrames,baseX,baseY);
             darkOrbView.Draw(particles,camera,{},0.f,detached?identity:matrix,width,height,false,source);
         }
         constexpr std::array<std::array<float,4>,4> meshTint{{

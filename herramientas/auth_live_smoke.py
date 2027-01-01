@@ -170,8 +170,9 @@ class PhoneAuth:
                 shell_options.append(remote.pop(0))
             if not remote:raise SmokeError('ANDROID_REMOTE_COMMAND_EMPTY')
             arguments = ['shell']+shell_options+[' '.join(shlex.quote(value) for value in remote)]
+        # Android JSON and the QA input stream use UTF-8 even on a Windows host.
         result = subprocess.run([str(self.adb), '-s', self.serial]+arguments,
-                                input=payload, capture_output=True, text=True, timeout=timeout)
+                                input=payload, capture_output=True, text=True, encoding='utf-8', timeout=timeout)
         if result.returncode and not allow_failure:raise SmokeError('ANDROID_OPERATION_FAILED')
         return result
 
@@ -195,7 +196,7 @@ class PhoneAuth:
         if self.apk_sha256 is None:self.verify_apk_identity()
 
     def verify_apk_identity(self):
-        local=sha256_file(PROJECT/'entregas/Metin2-Base-Android.apk')
+        local=sha256_file(getattr(self,'qa_apk',PROJECT/'entregas/Metin2-Base-Android.apk'))
         if self.apk_sha256 is not None and self.apk_sha256!=local:
             raise SmokeError('ANDROID_LOCAL_APK_CHANGED')
         output=self.command(['shell','pm','path',self.package]).stdout

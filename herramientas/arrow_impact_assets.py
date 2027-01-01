@@ -6,7 +6,7 @@ import shutil
 
 from class_skill_assets import pc_asset
 from flying_talisman_assets import read_emitter
-from pulse_effect_assets import IDENTITY, bake, groups
+from pulse_effect_assets import IDENTITY, bake, block, groups, scalar
 from weapon_assets import GAME, PROJECT, canonical, prop, sha
 
 ROOT = PROJECT/'dependencias/impacto-flecha'
@@ -66,6 +66,41 @@ def package_repeated_impacts(archive):
             archive.writestr(PREFIX+f'yeonsa-{grade}-{i}.m2effect',payload)
 
 
+FLIGHT_PREFIX = 'assets/effects/repeated-flight/'
+FLIGHT_TEXTURES = ('9 copy.dds','9-1 copy.dds','cure.dds','banjjak3.dds',
+                   'amseup.dds','guard2.dds','hwarin_3.dds')
+
+
+def package_repeated_flight(archive):
+    folder = 'ymir work/pc/assassin/effect/'
+    stats = []
+    for variant, name in enumerate(('gwangyeok','gwangyeoksul_2','gwangyeoksul_3','gwangyeoksul_4')):
+        msf = pc_asset(folder+name+'.msf').read_text(encoding='utf-8-sig')
+        path = canonical(prop(block(msf,'AttachData'),'AttachFile'),folder.rstrip('/'))
+        effect = pc_asset(path).read_text(encoding='utf-8-sig')
+        particles = groups(effect,'Particle')
+        if len(particles)!=(6 if variant<2 else 8) or len(groups(effect,'Mesh'))!=1 or groups(effect,'Light'):
+            raise ValueError('Changed repeated shot flight: '+path)
+        channels = ([], [])
+        for layer in particles:
+            attached = int(scalar(layer,'AttachEnable'))
+            loops = int(scalar(layer,'LoopCount'))
+            if loops not in (1,2):
+                raise ValueError('Unexpected flight loop count')
+            emitter = read_emitter(layer,0.,5,textures=FLIGHT_TEXTURES,projectile=True,
+                                   cycles=loops,loop_count=loops,attach=attached,allow_gravity=True)
+            channels[attached].append(emitter)
+        for channel, layers in enumerate(channels):
+            end = max(e['start']+e['cycle']*e['cycles']+max(v for _,v in e['emission']['LifeTime']) for e in layers)
+            payload, summary = bake(layers,lambda _:IDENTITY,frames=math.ceil(end*60)+2,
+                                    fps=60,texture_count=len(FLIGHT_TEXTURES),enhanced=True)
+            archive.writestr(FLIGHT_PREFIX+f'{variant}-{channel}.m2effect',payload)
+            stats.append(dict(layers=len(layers),**summary))
+    for i, name in enumerate(FLIGHT_TEXTURES):
+        archive.write(pc_asset(folder+name),FLIGHT_PREFIX+f'{i}.dds')
+    return stats
+
+
 def package_arrow_impact(archive):
     manifest=ROOT/'manifest.json';data=json.loads(manifest.read_bytes())
     if data['format']!=FORMAT or set(data['files'])!=FILES:
@@ -77,7 +112,8 @@ def package_arrow_impact(archive):
         archive.write(source,PREFIX+name)
     archive.write(manifest,PREFIX+'manifest.json')
     package_repeated_impacts(archive)
-    return dict(files=len(FILES)+14,manifest_sha256=sha(manifest))
+    flight = package_repeated_flight(archive)
+    return dict(files=len(FILES)+14+len(flight)+len(FLIGHT_TEXTURES),flight=flight,manifest_sha256=sha(manifest))
 
 
 if __name__=='__main__':generate()

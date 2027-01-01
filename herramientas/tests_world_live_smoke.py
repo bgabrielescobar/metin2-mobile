@@ -9,6 +9,58 @@ from unittest.mock import patch
 import world_live_smoke as live
 
 
+class CheckpointTests(unittest.TestCase):
+    def test_windows_transient_lock(self):
+        with patch.object(live.sys,'platform','win32'), patch.object(live.time,'sleep') as sleep, patch.object(Path,'replace',side_effect=[PermissionError(),None]) as move:
+            live.replace_checkpoint(Path('new'),Path('report'))
+            self.assertEqual(move.call_count,2)
+            sleep.assert_called_once_with(.05)
+
+    def test_persistent_lock_is_reported(self):
+        with patch.object(live.sys,'platform','win32'), patch.object(live.time,'sleep'), patch.object(Path,'replace',side_effect=PermissionError()) as move:
+            with self.assertRaises(PermissionError):
+                live.replace_checkpoint(Path('new'),Path('report'))
+            self.assertEqual(move.call_count,6)
+
+
+class LoginScreenTests(unittest.TestCase):
+    def phone(self, *pages):
+        from unittest.mock import Mock
+        phone=Mock()
+        phone.state.side_effect=[dict(process_id=pid,page=page) for pid,page in pages]
+        return phone
+
+    def test_delayed_title_tap_is_sent_only_once(self):
+        phone=self.phone((12,0),(12,0),(12,2))
+        with patch.object(live.time,'sleep'):
+            live.PhoneWorld.await_login_screen(phone,12)
+        phone.tap.assert_called_once_with('python_button')
+        phone.require_visible.assert_called_once()
+
+    def test_other_process_or_page_does_not_proceed(self):
+        for page in [(13,2),(12,4)]:
+            phone=self.phone(page)
+            with self.assertRaises(live.SmokeError):
+                live.PhoneWorld.await_login_screen(phone,12)
+            phone.tap.assert_not_called()
+
+    def test_timeout_does_not_repeat_touch(self):
+        phone=self.phone((12,0))
+        with patch.object(live.time,'sleep'), patch.object(live.time,'monotonic',side_effect=[0,0,6]):
+            with self.assertRaises(live.SmokeError):
+                live.PhoneWorld.await_login_screen(phone,12)
+        phone.tap.assert_called_once_with('python_button')
+
+
+class LoadingDiagnosticsTests(unittest.TestCase):
+    def test_only_known_counters_and_stages_are_kept(self):
+        data=dict(terrain_entry_stage="actors",character_loaded=True,character_draws=4,
+                  terrain_entry_cells_uploaded=-1,animation_changes=True,player_name="private")
+        self.assertEqual(live.loading_diagnostics(data),
+                         dict(stage="actors",character_loaded=True,character_draws=4))
+        self.assertEqual(live.loading_diagnostics(dict(terrain_entry_stage="unknown")),{})
+
+
 class WorldGuards(unittest.TestCase):
     def account(self):
         account=live.TemporaryWorldAccount('m2qa6.'+'a'*32+'@local.invalid','FixturePass12345','1234567')
@@ -122,6 +174,17 @@ class WorldGuards(unittest.TestCase):
         with patch.object(live.auth,'rows') as rows:
             with self.assertRaisesRegex(live.SmokeError,'CACHE_EVICTION_UNCONFIRMED'):account.finish_deleted_character()
         rows.assert_not_called()
+
+    def test_interrupted_empty_index_cleanup(self):
+        account=self.account();account.delete_confirmed=True
+        def rows(sql):
+            self.assertTrue(sql.startswith('SELECT '))
+            return [] if sql.startswith('SELECT id,account_id,name') else [['0']]
+        with patch.object(account,'owned_record'),patch.object(account,'verify_empty_index',return_value=[]),patch.object(live.auth,'rows',side_effect=rows):
+            account.finish_deleted_character()
+        with patch.object(account,'owned_record'),patch.object(account,'verify_empty_index',return_value=[]),patch.object(live.auth,'rows',side_effect=[[['0']],[['1']]]):
+            with self.assertRaisesRegex(live.SmokeError,'ARCHIVE_WITHOUT_INDEX'):
+                account.finish_deleted_character()
 
     def test_foreign_archive_blocks_delete_and_item_scope_excludes_account_warehouses(self):
         account=self.account();account.delete_confirmed=True;statements=[]
@@ -237,6 +300,13 @@ class MovementGuards(unittest.TestCase):
             with self.assertRaises(live.SmokeError):live.safe_world_state(self.world(**{field:value}),require_movement=True)
         value=self.world();del value['stop_packets_sent']
         with self.assertRaises(live.SmokeError):live.safe_world_state(value,require_movement=True)
+
+    def test_pc_region_identifiers_keep_case_and_reject_paths(self):
+        for name in ('Metin2_map_CapeDragonHead','metin2_map_Mt_Thunder','metin2_map_BayBlackSand'):
+            self.assertEqual(live.safe_world_state(self.world(map_name=name))['map_name'],name)
+        for name in ('../A1','A1/B2','A1 map','x'*97,'','A1'+chr(0)):
+            with self.assertRaises(live.SmokeError):
+                live.safe_world_state(self.world(map_name=name))
 
     def test_walk_requires_motion_prediction_transport_stop_and_arrival(self):
         phone=live.PhoneWorld.__new__(live.PhoneWorld)
@@ -409,6 +479,21 @@ class ActorGuards(unittest.TestCase):
 
     def audit(self):
         return dict(create_does_not_load_player=True,qa_create_does_not_select=True,fixtures={name:dict(x=f['x'],y=f['y'],map_index=1,walkable=True,map_name='metin2_map_a1') for name,f in live.ACTOR_FIXTURES.items()})
+
+    def test_streaming_catalog_survives_second_validation(self):
+        import hashlib
+        manifest=json.dumps(dict(format='m2actors-v6',companions=True,
+            rosters={'default':['goods','stray_dog','arms']},
+            models=[dict(key=k,animations=[clip]) for k,clip in
+                    [('goods','idle'),('stray_dog','walk'),('arms','idle')]])).encode()
+        state=self.state(actor_streaming=True,actor_models_loaded=2,actor_animations=2,
+                         actor_catalog_models=3,actor_manifest_sha256=hashlib.sha256(manifest).hexdigest())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(live,'actor_root',return_value=Path(tmp)):
+            (Path(tmp)/'manifest.json').write_bytes(manifest)
+            safe=live.safe_actor_state(state)
+            self.assertEqual(live.safe_actor_state(safe),safe)
+            with self.assertRaisesRegex(live.SmokeError,'CATALOG'):
+                live.safe_actor_state(dict(safe,actor_catalog_models=2))
 
     def test_actor_state_drops_identity_and_requires_original_catalog(self):
         value=live.safe_actor_state(self.state(name='private',vid=123,password='private'))

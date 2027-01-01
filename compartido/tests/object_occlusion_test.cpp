@@ -27,10 +27,12 @@ int main(){
     Need(cache.Complete(1,false)&&cache.Occluded(1,a),"zero samples must occlude on the same camera");
     Need(!cache.Occluded(1,b),"a stale camera result must not occlude");
     Need(cache.Complete(2,true)&&!cache.Occluded(2,a),"visible geometry was culled");
+    Need(!cache.Waiting(2),"completed queries must stop polling");
     Need(!cache.Complete(2,false),"a result cannot complete twice");
     Equal(cache.Requests(a,eligible,occluder,6),{},"valid results must not be queried again");
     Equal(cache.Requests(b,eligible,occluder,4),{1,2,3,5},"camera changes must refresh results");
     Need(cache.Submitted(3,b),"new camera submission failed");
+    Need(cache.Waiting(3)&&!cache.Waiting(2)&&!cache.Waiting(6),"poll only outstanding queries");
     Need(cache.Complete(3,false)&&cache.Occluded(3,b)&&!cache.Occluded(3,a),"result camera was not retained");
     cache.Cancel(3);Need(cache.Pending()==0,"cancel must release a pending slot");
     Equal(cache.Requests(b,eligible,occluder,1),{1},"scheduler did not resume after the last batch");

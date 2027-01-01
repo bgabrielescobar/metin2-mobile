@@ -64,13 +64,16 @@
         if(distance<=280){StopMovement();if(game.ClickNpc(pendingNpc)){pendingNpc=0;movementMessage.clear();WorldReport();Report();}}
         else if(!moving){CancelNpcApproach();movementMessage="Acércate un poco más al NPC";}
     }
+#include "QuestReplyUi.inc"
     void DismissNpc() {
         const auto& n=game.NpcInteraction();
         if(n.shop.open)game.CloseShop();
         else if(n.dialogue.visible){
             // Closing a question must never silently choose its last action/reward.
-            if(n.dialogue.unsupported||n.dialogue.next||(!n.dialogue.choices.empty()&&m2::net::DialogueCancelChoice(n.dialogue)<0))LeaveSelection();
-            else game.CloseDialogue();
+            if(n.dialogue.prompt!=Prompt::None||n.dialogue.unsupported||n.dialogue.next||
+               (!n.dialogue.choices.empty()&&m2::net::DialogueCancelChoice(n.dialogue)<0)){
+                if(game.CancelDialogue())ClearQuestReply();
+            }else game.CloseDialogue();
         }else if(NpcModal())LeaveSelection();
         else CancelNpcApproach();
         npcPressed=0;WorldReport();Report();
@@ -104,7 +107,8 @@
             for(unsigned i=0;i<n.shop.tabs.size();++i)if(Inside(ShopTabRect(i),x,y))return 400+int(i);
             for(unsigned i=0;i<40;++i)if(Inside(ShopCellRect(i),x,y)){const auto item=ShopItemAt(i);return item<0?0:300+item;}
         }else if(n.dialogue.visible){
-            if(npcPage>0&&Inside(NpcPrevRect(),x,y))return 101;
+            if(!EditingQuest()&&npcPage>0&&Inside(NpcPrevRect(),x,y))return 101;
+            if(n.dialogue.prompt!=Prompt::None&&npcPage+1>=DialoguePages())return QuestReplyControl(x,y);
             if(Inside(NpcNextRect(),x,y))return 102;
             if(!n.dialogue.unsupported)for(unsigned i=0;i<6&&npcPage*6+i<n.dialogue.choices.size();++i)
                 if(Inside(DialogueChoiceRect(i),x,y))return 200+int(npcPage*6+i);
@@ -114,6 +118,7 @@
     void ActivateNpc(int control) {
         const auto& n=game.NpcInteraction();
         if(control==100)DismissNpc();
+        else if((control>=105&&control<=109)||control>=500)ActivateQuestReply(control);
         else if(control==103)OpenInventory();
         else if(control==104)BeginBuyConfirmation();
         else if(control==101&&npcPage>0)--npcPage;
@@ -127,7 +132,9 @@
         WorldReport();Report();
     }
     void SyncNpcUi() {
-        const auto& n=game.NpcInteraction();if(npcRevision==n.revision)return;npcRevision=n.revision;
+        const auto& n=game.NpcInteraction();
+        if(npcRevision==n.revision){WatchQuestBag();return;}
+        ClearQuestReply();npcRevision=n.revision;
         npcPage=0;npcFocus=0;npcPressed=0;
         if(NpcModal()){CancelMobileControls();camera.CancelGesture();groundPressed=settingsButtonPressed=worldBackPressed=targetClosePressed=talkPressed=false;StopMovement();}
         if(n.shop.open){if(shopTab>=n.shop.tabs.size())shopTab=0;
@@ -166,11 +173,15 @@
     }
     void DrawNpc(d3dlite::Device& dev) {
         if(!NpcModal())return;const auto& n=game.NpcInteraction();const auto r=NpcRect();
-        if(n.shop.open)Board(dev,r);else ThinBoard(dev,r);
-        DrawSprite(dev,"title_left",{r.x+12,r.y+8,32,32});Tile(dev,"title_center",{r.x+44,r.y+8,r.w-88,32},32,32);
-        DrawSprite(dev,"title_right",{r.x+r.w-44,r.y+8,32,32});
-        Text(dev,n.shop.open?"Tienda":n.questId?"Misión":targetName.empty()?"Conversación":targetName,r.x+r.w/2,r.y+31,.74f);
-        const auto close=NpcCloseRect();DrawSprite(dev,npcPressed==100?"target_close_down":"target_close",{close.x+12,close.y+12,20,20});
+        Board(dev,r);
+        const auto* speaker=SelectedActor();
+        const bool teacher=speaker&&speaker->type==1&&speaker->race>=20300&&speaker->race<=20347&&
+                           (speaker->race-20300)%20<8;
+        const auto title=n.shop.open?std::string("Tienda"):teacher?std::string("Maestro de doctrina"):
+                         n.questId?std::string("Misión"):targetName.empty()?std::string("Conversación"):targetName;
+        Text(dev,title,r.x+r.w/2,r.y+37,std::min(.82f,480.f/std::max(1.f,TextWidth(title))),0xffffdb94);
+        Ornament(dev,r.x+r.w/2,r.y+51,250);
+        RoundButton(dev,NpcCloseRect(),"X",npcPressed==100);
         if(n.shop.open){
             PrepareShopIcons(dev);
             for(unsigned i=0;i<n.shop.tabs.size();++i)NpcButton(dev,ShopTabRect(i),n.shop.tabs[i].name.empty()?"Artículos":n.shop.tabs[i].name,shopTab==i);
@@ -200,8 +211,16 @@
             if(shopSelected>=0)NpcButton(dev,NpcNextRect(),game.Inventory().action.pending?"Esperando...":"Comprar");
         }else if(n.dialogue.visible){
             const auto& d=n.dialogue;const auto lines=WrapNpcText(d.text,560,.70f);
-            for(unsigned i=0;i<9&&npcPage*9+i<lines.size();++i)Text(dev,lines[npcPage*9+i],r.x+r.w/2,r.y+77+i*26,.70f);
-            if(d.unsupported){Text(dev,"Esta conversación requiere otro control",r.x+r.w/2,r.y+386,.64f);Text(dev,"Usa Volver para salir de forma segura",r.x+r.w/2,r.y+420,.64f);}
+            if(EditingQuest()&&QuestInputActive()){DrawQuestReply(dev);return;}
+            if(!lines.empty())JadePanel(dev,{r.x+24,r.y+67,r.w-48,249},true);
+            for(unsigned i=0;i<9&&npcPage*9+i<lines.size();++i)
+                Text(dev,lines[npcPage*9+i],r.x+r.w/2,r.y+95+i*25,.70f);
+            if(d.prompt!=Prompt::None&&npcPage+1>=DialoguePages()){
+                DrawQuestReply(dev);
+                if(npcPage>0)NpcButton(dev,NpcPrevRect(),"Anterior");
+                return;
+            }
+            if(d.unsupported){Text(dev,"Esta conversación requiere otro control",r.x+r.w/2,r.y+386,.64f);Text(dev,"Usa Volver para cancelar el diálogo",r.x+r.w/2,r.y+420,.64f);}
             else for(unsigned i=0;i<6&&npcPage*6+i<d.choices.size();++i)NpcButton(dev,DialogueChoiceRect(i),d.choices[npcPage*6+i],npcFocus==int(npcPage*6+i));
             if(npcPage>0)NpcButton(dev,NpcPrevRect(),"Anterior");
             const std::string next=npcPage+1<DialoguePages()?"Más":d.unsupported?"Volver":d.next?"Continuar":d.choices.empty()?"Cerrar":"";

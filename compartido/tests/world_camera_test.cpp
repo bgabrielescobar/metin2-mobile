@@ -42,6 +42,12 @@ void CheckFlameStrikeCameraWave(){
 }
 int main(){try{
     CheckFlameStrikeCameraWave();
+    WorldCamera initial;
+    initial.SetInitialYaw(-90);
+    Check(initial.Pose().yaw==270&&initial.ViewPose().yaw==270&&initial.EyeOffset()[0]<0,"spawn camera snaps immediately");
+    initial.LookAlong(0);
+    initial.SetInitialYaw(0);
+    Check(initial.Pose().yaw==180,"spawn camera respects player orientation");
     WorldCamera c;auto eye=c.EyeOffset();
     Check(std::abs(eye[0]-176)<.2f&&std::abs(eye[1]+1650)<.2f&&std::abs(eye[2]-1760)<.2f,"default preserves original framing");
     Check(Event(c,TouchAction::Down,4,{{4,1000,500}}).forwardSingle,"down can begin ordinary game tap");

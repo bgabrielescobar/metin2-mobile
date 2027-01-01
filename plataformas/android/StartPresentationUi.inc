@@ -63,13 +63,14 @@
         DrawLogo(dev,512,baseline-62*s,s,opacity,shimmer);
     }
     // Full-screen background with a slow zoom towards the centre.
-    void BackgroundZoom(d3dlite::Device& dev,const std::string& key,float zoom)const{
+    void BackgroundZoom(d3dlite::Device& dev,const std::string& key,float zoom,float shiftY=0.f)const{
         auto image=sprites.at(key);
         const float cu=(image.l+image.r)/2,cv=(image.t+image.b)/2,hu=(image.r-image.l)/2/zoom,hv=(image.b-image.t)/2/zoom;
         image.l=cu-hu;image.r=cu+hu;image.t=cv-hv;image.b=cv+hv;
         const float w=static_cast<float>(width),h=static_cast<float>(height);
-        const Vertex vertices[]={{0,0,0,1,0xffffffff,image.l,image.t},{w,0,0,1,0xffffffff,image.r,image.t},
-                                 {0,h,0,1,0xffffffff,image.l,image.b},{w,h,0,1,0xffffffff,image.r,image.b}};
+        // Pan behind the keyboard without stretching the artwork or moving touch targets.
+        const Vertex vertices[]={{0,shiftY,0,1,0xffffffff,image.l,image.t},{w,shiftY,0,1,0xffffffff,image.r,image.t},
+                                 {0,h+shiftY,0,1,0xffffffff,image.l,image.b},{w,h+shiftY,0,1,0xffffffff,image.r,image.b}};
         dev.SetTexture(0,image.texture.id);dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLESTRIP,2,vertices,sizeof(Vertex));
     }
     // Soft dark edges that keep the eye on the centre of the screen.
@@ -110,8 +111,10 @@
         uiOpacity=Ease((t-1.04f)/.5f);
         if(uiOpacity>0)DrawLogin(dev);
         uiOpacity=1;
-        const float reveal=Ease(t/.53f),up=Ease((t-.54f)/.56f);
-        DrawLoginTitle(dev,410.f-184.f*up,(4.10f+.36f*reveal)-1.53f*up,reveal);
+        // The login artwork already includes the title. Finish the standalone logo before revealing it.
+        if(background>0.f)return;
+        const float reveal=Ease(t/.42f),up=Ease((t-.42f)/.30f);
+        DrawLoginTitle(dev,410.f-184.f*up,(4.10f+.36f*reveal)-1.53f*up,reveal*(1.f-up));
     }
     bool EntryBusy()const{return entryPhase!=EntryPhase::Idle;}
     void UpdateStartPresentation(){
@@ -136,7 +139,6 @@
             const float t=float(Seconds(entryStarted));
             Background(dev,"python_background");
             DrawLoadingSpinner(dev,512,560);
-            DrawLogo(dev,512,310,.42f,1,.4f+.4f*std::sin(t*2.2f));
             const unsigned dots=unsigned(t*2.5f)%4;
             Text(dev,"Entrando al mundo"+std::string(dots,'.'),512,430,.95f,0xfff0dcb0);
             // Three pulsing beads as a loading indicator.

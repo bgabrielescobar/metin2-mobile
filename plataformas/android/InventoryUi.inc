@@ -32,13 +32,21 @@
     }
     const m2::net::InventoryItem* SelectedInventoryItem()const{return inventorySelected<0?nullptr:m2::net::FindInventoryItem(game.Inventory(),{1,std::uint16_t(inventorySelected)});}
     unsigned SelectedUseKind()const {const auto* item=SelectedInventoryItem();if(!item||inventorySelected>=270)return 0;
+        if(m2::net::IsAutoElixir(item->vnum))return 6;
         const auto found=itemLabels.find(item->vnum);return found==itemLabels.end()?0:found->second.use;}
     bool VitalsCovered(int point,int maximum,int recovery)const{
         const auto& points=game.World().points;
         return points[maximum]>0&&std::int64_t(points[point])+std::max(0,points[recovery])>=points[maximum];
     }
     bool ConsumableAvailable(std::uint32_t vnum){
-        const auto found=itemLabels.find(vnum);if(found==itemLabels.end()||!found->second.use)return false;
+        const auto found=itemLabels.find(vnum);if(found==itemLabels.end()||(!found->second.use&&!m2::net::IsAutoElixir(vnum)))return false;
+        if(m2::net::IsAutoElixir(vnum)){
+            const auto* selected=SelectedInventoryItem();
+            if(!selected||selected->vnum!=vnum||!m2::net::ValidElixir(*selected)||
+               (!selected->sockets[0]&&selected->sockets[1]>=selected->sockets[2])){
+                inventoryMessage="Elixir sin carga disponible";return false;
+            }
+        }
         const auto& meta=found->second;const auto& points=game.World().points;
         if(points[1]<int(meta.level)){inventoryMessage="Requiere nivel "+std::to_string(meta.level);return false;}
         if(NpcModal()){inventoryMessage="Cierra la tienda o el diálogo antes de usar objetos";return false;}
@@ -67,8 +75,28 @@
             if(bit==7&&!m2::net::FindInventoryItem(game.Inventory(),{1,278}))return 278;}
         return -1;
     }
-    void OpenInventory(){if(DeathModal())return;CancelMobileControls();CancelLootApproach();lootOpen=false;CancelCombat();CancelNpcApproach();StopMovement();camera.CancelGesture();inventoryOpen=true;inventoryComparing=false;itemConfirm=itemConfirmFocus=0;inventoryCursor=inventoryPage*45;inventoryKeyboardFocus=false;inventoryMoveMode=false;inventoryMessage.clear();inventoryPressed=0;Report();WorldReport();}
-    void CloseInventoryOverlay(){if(inventoryComparing)inventoryComparing=false;else if(itemConfirm){itemConfirm=0;inventoryAwaitQuote=false;}else{StopInventorySearch();inventoryOpen=false;inventoryMoveMode=false;}inventoryDrag={};inventoryPressed=0;Report();WorldReport();}
+    std::map<unsigned,m2::net::InventoryItem> saleMarks;
+    bool SellingAtShop()const{return game.NpcInteraction().shop.open&&inventoryOpen;}
+    void MarkForSale(){
+        const auto* item=SelectedInventoryItem();
+        if(!item||inventorySelected<0||inventorySelected>=256||(item->antiFlags&(1u<<8))){
+            inventoryMessage="Elige un objeto vendible en las primeras 256 casillas";return;
+        }
+        if(!saleMarks.erase(inventorySelected)){
+            if(saleMarks.size()>=8){inventoryMessage="Máximo de 8 pilas por venta";return;}
+            saleMarks.emplace(inventorySelected,*item);
+        }
+        inventoryMessage=saleMarks.empty()?"Sin marcas":"Solo se venderán las pilas marcadas";
+    }
+    bool MarkedItemsCurrent()const{
+        for(const auto& row:saleMarks){
+            const auto* item=m2::net::FindInventoryItem(game.Inventory(),{1,std::uint16_t(row.first)});
+            if(!item||!(*item==row.second))return false;
+        }
+        return true;
+    }
+    void OpenInventory(){if(DeathModal())return;saleMarks.clear();CancelMobileControls();CancelLootApproach();lootOpen=false;CancelCombat();CancelNpcApproach();StopMovement();camera.CancelGesture();inventoryOpen=true;inventoryComparing=false;itemConfirm=itemConfirmFocus=0;inventoryCursor=inventoryPage*45;inventoryKeyboardFocus=false;inventoryMoveMode=false;inventoryMessage.clear();inventoryPressed=0;Report();WorldReport();}
+    void CloseInventoryOverlay(){if(inventoryComparing)inventoryComparing=false;else if(itemConfirm){itemConfirm=0;inventoryAwaitQuote=false;}else{saleMarks.clear();inventoryAwaitQuote=false;StopInventorySearch();inventoryOpen=false;inventoryMoveMode=false;}inventoryDrag={};inventoryPressed=0;Report();WorldReport();}
     void BeginBuyConfirmation(){
         const auto& shop=game.NpcInteraction().shop;if(game.Inventory().action.pending||!shop.open||shopTab>=shop.tabs.size()||shopSelected<0)return;
         const auto& item=shop.tabs[shopTab].items[shopSelected];if(!item.vnum)return;
@@ -80,8 +108,17 @@
         const auto now=std::chrono::steady_clock::now();const auto& inv=game.Inventory();
         if(!inv.ready&&!inv.action.pending&&now-lastInventorySync>std::chrono::seconds(1)){lastInventorySync=now;game.SyncInventory();}
         SyncQuickPotions();SyncPendingDrop();
+        if(!SellingAtShop()){
+            saleMarks.clear();inventoryAwaitQuote=false;
+            if(itemConfirm==2)itemConfirm=0;
+        }
         if(inventoryUiRevision==inv.revision)return;inventoryUiRevision=inv.revision;
-        if(inventoryAwaitQuote&&!inv.action.pending){inventoryAwaitQuote=false;if(inv.action.kind==m2::net::ItemAction::Quote&&inv.sale.valid){itemConfirm=2;itemConfirmFocus=0;confirmSlot=inv.sale.token;confirmVnum=SelectedInventoryItem()?SelectedInventoryItem()->vnum:0;confirmPrice=inv.sale.total;}}
+        if(!saleMarks.empty()&&!MarkedItemsCurrent()){
+            saleMarks.clear();inventoryAwaitQuote=false;
+            if(itemConfirm==2)itemConfirm=0;
+            if(inv.action.kind!=m2::net::ItemAction::Sale)inventoryMessage="Inventario actualizado. Revisa la selección";
+        }
+        if(inventoryAwaitQuote&&!inv.action.pending){inventoryAwaitQuote=false;if(inv.action.kind==m2::net::ItemAction::Quote&&inv.sale.valid){itemConfirm=2;itemConfirmFocus=0;confirmSlot=inv.sale.token;confirmVnum=!saleMarks.empty()?saleMarks.begin()->second.vnum:SelectedInventoryItem()?SelectedInventoryItem()->vnum:0;confirmPrice=inv.sale.total;}}
         if(!inv.action.pending&&inventorySelected>=0&&!inventoryMoveMode){
             const auto* item=SelectedInventoryItem();
             if(!item||(inventorySelected<270&&!MatchesInventoryFilter(*item)))inventorySelected=-1;
@@ -133,7 +170,15 @@
             if(inventoryMoveMode&&cell<270){const auto* source=SelectedInventoryItem();if(source&&InventoryItemAt(cell)<0)requested=game.MoveItem({1,std::uint16_t(inventorySelected)},{1,std::uint16_t(cell)});
                 inventoryMoveMode=false;inventoryMessage=requested?"":"Ese destino no está disponible";
             }else{inventorySelected=cell<270?FilteredInventoryItemAt(cell):m2::net::FindInventoryItem(inv,{1,std::uint16_t(cell)})?int(cell):-1;inventoryMessage.clear();}
-        }else if(control==20&&SelectedUseKind()){const auto* item=SelectedInventoryItem();if(item&&ConsumableAvailable(item->vnum)){
+        }else if(control==20&&SellingAtShop()){MarkForSale();}
+        else if(control==21&&SellingAtShop()){saleMarks.clear();inventoryMessage="Selección borrada";}
+        else if(control==22&&SellingAtShop()&&!saleMarks.empty()){
+            std::vector<m2::net::ItemPosition> rows;
+            for(const auto& row:saleMarks)rows.push_back({1,std::uint16_t(row.first)});
+            requested=MarkedItemsCurrent()&&game.QuoteBatchSale(rows);
+            inventoryAwaitQuote=requested;inventoryMessage=requested?"":"Revisa los objetos marcados";
+        }
+        else if(control==20&&SelectedUseKind()){const auto* item=SelectedInventoryItem();if(item&&ConsumableAvailable(item->vnum)){
                 confirmSlot=unsigned(inventorySelected);confirmItem=*item;confirmVnum=item->vnum;confirmPrice=0;itemConfirm=4;itemConfirmFocus=0;inventoryMessage.clear();}}
         else if(control==20){const auto* item=SelectedInventoryItem();if(item){const int destination=inventorySelected>=270?EmptyInventoryCell(ItemSize(item->vnum)):EmptyEquipmentCell(item->vnum);
                 if(destination>=0)requested=game.MoveItem({1,std::uint16_t(inventorySelected)},{1,std::uint16_t(destination)});
@@ -141,6 +186,7 @@
         else if(control==21){inventoryMoveMode=inventorySelected>=0&&inventorySelected<270;inventoryMessage=inventoryMoveMode?"Elige una casilla vacía de destino":"Selecciona primero un objeto de la mochila";}
         else if(control==22){if(inventorySelected>=256){inventoryMessage="Para vender, mueve el objeto a una de las primeras cinco páginas";}
             else if(inventorySelected>=0){requested=game.QuoteSale({1,std::uint16_t(inventorySelected)});inventoryAwaitQuote=requested;inventoryMessage=requested?"":"Abre una tienda y selecciona un objeto que puedas vender";}}
+        else if(control==23&&!saleMarks.empty()){inventoryMessage="Borra las marcas antes de ordenar";}
         else if(control==23){requested=game.SortInventory();inventoryMessage=requested?"":"El inventario todavía no está disponible";}
         else if(control==24){if(inv.ready&&inv.rank<9){itemConfirm=3;itemConfirmFocus=0;confirmSlot=inv.rank;confirmVnum=0;confirmPrice=inv.nextPrice;}}
         Report();WorldReport();
@@ -334,6 +380,7 @@
         }
         if(itemConfirm){if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_LEFT||key==AKEYCODE_DPAD_RIGHT)itemConfirmFocus=1-itemConfirmFocus;
             if(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER)ActivateInventory(itemConfirmFocus?2:1);return;}
+        if(SellingAtShop()&&!EditingInventorySearch()&&!game.Inventory().action.pending&&(key==AKEYCODE_V||key==AKEYCODE_BUTTON_R1)){ActivateInventory(22);return;}
         if(key==AKEYCODE_SEARCH||key==AKEYCODE_SLASH||key==AKEYCODE_BUTTON_X){if(!game.Inventory().action.pending)ActivateInventory(9);return;}
         if(EditingInventorySearch())return;
         if(key==AKEYCODE_FORWARD_DEL&&!inventorySearch.empty()&&!game.Inventory().action.pending){ActivateInventory(5);return;}
@@ -405,6 +452,12 @@
                 if(locked)Text(dev,"-",rect.x+rect.w/2,rect.y+rect.h/2+8,.60f,0xff777777);}
             for(const auto& row:inv.items)if(row.first.window==1&&row.first.cell<270&&row.first.cell/45==inventoryPage)
                 InventoryIcon(dev,row.second,InventoryCellRect(row.first.cell),InventoryCell,MatchesInventoryFilter(row.second)&&!HiddenBySource(row.first.cell));
+            for(const auto& mark:saleMarks)if(mark.first/45==inventoryPage){
+                const auto box=InventoryCellRect(mark.first);
+                // Small corner badge leaves the icon and lower-right count visible.
+                UiField(dev,{box.x+1,box.y+1,17,17},false);
+                Text(dev,"+",box.x+9.5f,box.y+9.5f,.61f,0xffffdf72);
+            }
             DrawPendingDrop(dev);
             {const std::string yang=std::to_string(game.World().points[11])+" Yang";
              const float yw=TextWidth(yang,.66f);
@@ -417,7 +470,12 @@
             if(const auto* item=SelectedInventoryItem()){const float wrap=ComparableWearMask()?info.w-170:info.w-28;
                 const auto lines=WrapNpcText(ItemName(item->vnum),wrap,.68f);
                 for(unsigned n=0;n<lines.size()&&n<2;++n)Text(dev,lines[n],info.x+14+TextWidth(lines[n],.68f)/2,info.y+30+n*24,.68f,0xfffff0d0);
-                Text(dev,"Cantidad: "+std::to_string(item->count),info.x+14+TextWidth("Cantidad: "+std::to_string(item->count),.58f)/2,info.y+info.h-22,.58f,0xffd8cba8);}
+                std::string detail="Cantidad: "+std::to_string(item->count);
+                if(m2::net::ValidElixir(*item)){
+                    detail=item->sockets[0]?"Activo":"Inactivo";
+                    detail+=" · "+std::to_string(m2::net::ElixirRemaining(*item))+" % restante";
+                }
+                Text(dev,detail,info.x+14+TextWidth(detail,.58f)/2,info.y+info.h-22,.58f,0xffd8cba8);}
             else if(InventoryFilterActive()&&!counts[inventoryPage])
                 Text(dev,"Sin coincidencias en esta página",info.x+info.w/2,info.y+44,.6f);
             else Text(dev,"Toca un objeto para verlo o mantén y arrastra para moverlo",info.x+info.w/2,info.y+44,
@@ -429,19 +487,40 @@
                 Text(dev,message,info.x+info.w/2,r.y+584,size,0xffffcf9a);
             }
             // Actions.
-            PillButton(dev,InventoryActionRect(0),inventorySelected>=270?"Desequipar":SelectedUseKind()==1?"Abrir":SelectedUseKind()?"Usar":"Equipar",inventoryPressed==20,false,inventorySelected>=0);
+            if(SellingAtShop()){
+                const bool marked=inventorySelected>=0&&saleMarks.count(inventorySelected);
+                PillButton(dev,InventoryActionRect(0),marked?"Quitar":"Marcar",inventoryPressed==20,marked,inventorySelected>=0&&inventorySelected<256);
+                PillButton(dev,InventoryActionRect(1),"Limpiar",inventoryPressed==21,false,!saleMarks.empty());
+                PillButton(dev,InventoryActionRect(2),saleMarks.empty()?std::string("Vender"):"Vender ("+std::to_string(saleMarks.size())+")",inventoryPressed==22,false,!saleMarks.empty()||inventorySelected>=0);
+            }else{
+            PillButton(dev,InventoryActionRect(0),inventorySelected>=270?"Desequipar":SelectedUseKind()==6?(SelectedInventoryItem()->sockets[0]?"Desactivar":"Activar"):SelectedUseKind()==1?"Abrir":SelectedUseKind()?"Usar":"Equipar",inventoryPressed==20,false,inventorySelected>=0);
             PillButton(dev,InventoryActionRect(1),inventoryMoveMode?"Destino...":"Mover",inventoryPressed==21,inventoryMoveMode,inventorySelected>=0&&inventorySelected<270);
             PillButton(dev,InventoryActionRect(2),"Vender",inventoryPressed==22,false,inventorySelected>=0);
-            PillButton(dev,InventoryActionRect(3),"Ordenar",inventoryPressed==23);
+            }
+            PillButton(dev,InventoryActionRect(3),"Ordenar",inventoryPressed==23,false,saleMarks.empty());
             PillButton(dev,InventoryActionRect(4),inv.rank<9?"Ampliar":"Máximo",inventoryPressed==24,false,inv.rank<9);
             PillButton(dev,InventoryActionRect(5),"Cerrar",inventoryPressed==25);
             DrawInventoryDrag(dev);
         }
         if(inventoryComparing)DrawInventoryComparison(dev);
-        if(itemConfirm){Board(dev,{272,250,480,240});Text(dev,itemConfirm==1?"Confirmar compra":itemConfirm==2?"Confirmar venta":itemConfirm==4?"Usar objeto":"Ampliar inventario",512,289,.80f);
+        if(itemConfirm==2&&!saleMarks.empty()){
+            const float top=263.f-25.f*float(saleMarks.size());
+            Board(dev,{240,top,544,490-top});
+            Text(dev,"Confirmar venta",512,top+35,.80f);
+            unsigned index=0;
+            for(const auto& row:saleMarks){
+                const auto& item=row.second;
+                const auto label=std::to_string(row.first+1)+"   "+ItemName(item.vnum)+"   x"+std::to_string(item.count);
+                Text(dev,label,512,top+78+25*index++,std::min(.63f,472.f/std::max(1.f,TextWidth(label))));
+            }
+            Text(dev,std::to_string(inv.sale.stacks)+(inv.sale.stacks==1?" pila":" pilas")+"    /    "+std::to_string(inv.sale.units)+(inv.sale.units==1?" unidad":" unidades"),512,352,.57f);
+            Text(dev,"Recibirás "+std::to_string(confirmPrice)+" Yang",512,388,.78f,0xffffd66a);
+            NpcButton(dev,{312,418,176,42},"Confirmar",itemConfirmFocus==0);
+            NpcButton(dev,{536,418,176,42},"Cancelar",itemConfirmFocus==1);
+        }else if(itemConfirm){Board(dev,{272,250,480,240});Text(dev,itemConfirm==1?"Confirmar compra":itemConfirm==2?"Confirmar venta":itemConfirm==4?"Usar objeto":"Ampliar inventario",512,289,.80f);
             const auto label=itemConfirm==3?"20 casillas permanentes":ItemName(confirmVnum);const auto lines=WrapNpcText(label,432,.69f);
             for(unsigned n=0;n<lines.size()&&n<2;++n)Text(dev,lines[n],512,326+n*25,.69f);
-            Text(dev,itemConfirm==4?"Se consumirá una unidad":std::string(itemConfirm==2?"Recibirás ":"Coste: ")+std::to_string(confirmPrice)+" Yang",512,388,.78f,0xffffd66a);
+            Text(dev,itemConfirm==4?(m2::net::IsAutoElixir(confirmVnum)?(confirmItem.sockets[0]?"Desactivar recuperación automática":"Activar recuperación automática"):"Se consumirá una unidad"):std::string(itemConfirm==2?"Recibirás ":"Coste: ")+std::to_string(confirmPrice)+" Yang",512,388,.78f,0xffffd66a);
             NpcButton(dev,{312,418,176,42},inv.action.pending?"Esperando...":"Confirmar",itemConfirmFocus==0);NpcButton(dev,{536,418,176,42},"Cancelar",itemConfirmFocus==1);}
     }
     void InventoryControls(std::ostringstream& json)const {
@@ -462,7 +541,7 @@
             <<",\"inventory_compare_open\":"<<(inventoryComparing?"true":"false")
             <<",\"inventory_filter\":"<<unsigned(inventoryFilter)
             <<",\"inventory_search_bytes\":"<<inventorySearch.size()<<",\"inventory_search_editing\":"<<(EditingInventorySearch()?"true":"false")
-            <<",\"item_confirmation\":"<<itemConfirm<<",\"inventory_drag_active\":"<<(inventoryDrag.active?"true":"false")<<",\"inventory_drops\":"<<inventoryDrops<<",\"inventory_drop_rejects\":"<<inventoryDropRejects<<",\"inventory_ready\":"<<(inv.ready?"true":"false")<<",\"inventory_capacity\":"<<inv.capacity<<",\"inventory_rank\":"<<inv.rank
+            <<",\"sale_marks\":"<<saleMarks.size()<<",\"sale_stacks\":"<<inv.sale.stacks<<",\"sale_units\":"<<inv.sale.units<<",\"item_confirmation\":"<<itemConfirm<<",\"inventory_drag_active\":"<<(inventoryDrag.active?"true":"false")<<",\"inventory_drops\":"<<inventoryDrops<<",\"inventory_drop_rejects\":"<<inventoryDropRejects<<",\"inventory_ready\":"<<(inv.ready?"true":"false")<<",\"inventory_capacity\":"<<inv.capacity<<",\"inventory_rank\":"<<inv.rank
             <<",\"inventory_hp\":"<<game.World().points[5]<<",\"inventory_max_hp\":"<<game.World().points[6]
             <<",\"inventory_sp\":"<<game.World().points[7]<<",\"inventory_max_sp\":"<<game.World().points[8]<<",\"inventory_move_speed\":"<<game.World().points[19]
             <<",\"inventory_yang\":"<<game.World().points[11]<<",\"inventory_stacks\":"<<inv.items.size()<<",\"inventory_revision\":"<<inv.revision

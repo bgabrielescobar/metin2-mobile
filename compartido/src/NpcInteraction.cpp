@@ -45,6 +45,24 @@ bool ReadItems(const unsigned char* p,GameShopTab& tab){
     for(auto& item:tab.items){item={U32(p),U32(p+4),p[8]};if((item.vnum==0)!=(item.count==0))return false;p+=55;}return true;
 }
 }
+// The PC sends a 65-byte zero-terminated buffer. Reject invalid UTF-8
+// and line/control characters instead of truncating a character or an answer.
+bool ValidQuestAnswer(const std::string& text){
+    if(text.empty()||text.size()>64||text.find_first_not_of(' ')==text.npos)return false;
+    for(std::size_t i=0;i<text.size();){
+        const unsigned char first=text[i++];
+        if(first<32||first==127)return false;
+        if(first<128)continue;
+        if(first<0xc2||first>0xf4)return false;
+        const unsigned count=first<0xe0?1:first<0xf0?2:3;
+        if(text.size()-i<count)return false;
+        const unsigned char second=text[i];
+        if((first==0xe0&&second<0xa0)||(first==0xed&&second>=0xa0)||
+           (first==0xf0&&second<0x90)||(first==0xf4&&second>=0x90))return false;
+        for(unsigned j=0;j<count;++j)if((text[i++]&0xc0)!=0x80)return false;
+    }
+    return true;
+}
 bool DecodeNpcDialogue(const void* input,std::size_t size,GameDialogue& output,std::string& error){
     const auto fail=[&](){error="Diálogo del servidor incompatible";return false;};
     if(!input||size<7||size>32768)return fail();const auto* p=static_cast<const unsigned char*>(input);
@@ -59,7 +77,7 @@ bool DecodeNpcDialogue(const void* input,std::size_t size,GameDialogue& output,s
         const auto token=script.substr(start+1,end-start-1);const auto space=token.find(' ');
         const auto command=token.substr(0,space),arguments=space==token.npos?std::string{}:token.substr(space+1);
         if(command=="ENTER")next.text+='\n';
-        else if(command=="CLEAR"||command=="CLEAR_TEXT"){next.text.clear();next.choices.clear();next.next=next.done=false;}
+        else if(command=="CLEAR"||command=="CLEAR_TEXT"){next.text.clear();next.choices.clear();next.next=next.done=false;next.prompt=QuestPrompt::None;}
         else if(command=="NEXT"){next.next=true;next.done=false;}
         else if(command=="DONE"){next.done=true;next.next=false;}
         else if(command=="QUESTION"){
@@ -78,12 +96,17 @@ bool DecodeNpcDialogue(const void* input,std::size_t size,GameDialogue& output,s
             if(ReadQuestLetter(arguments,command=="QUESTBUTTON_CLOSE",letter))next.questLetters.push_back(std::move(letter));
         }else if(command=="LETTER"){
             const auto value=arguments.find("value;");if(value!=arguments.npos)next.text+=arguments.substr(value+6);
-        }else if(command=="INPUT"||command=="SELECT_ITEM"||command=="CONFIRM_WAIT"||command=="RUN_CINEMA")next.unsupported=true;
+        }else if(command=="INPUT"||command=="SELECT_ITEM"){
+            if(!arguments.empty()||next.prompt!=QuestPrompt::None)next.unsupported=true;
+            next.prompt=command=="INPUT"?QuestPrompt::Text:QuestPrompt::Item;
+        }else if(command=="CONFIRM_WAIT"||command=="RUN_CINEMA")next.unsupported=true;
         // Color, delay, images and camera effects do not change the bounded
         // text/options flow here. Arbitrary markup is never invoked as code.
         pos=end+1;
     }
-    next.text=Trim(next.text);next.visible=next.skin!=0&&(!next.text.empty()||!next.choices.empty()||next.next||next.unsupported);
+    if(next.prompt!=QuestPrompt::None&&(next.next||next.done||!next.choices.empty()))next.unsupported=true;
+    if(next.unsupported)next.prompt=QuestPrompt::None;
+    next.text=Trim(next.text);next.visible=next.skin!=0&&(next.prompt!=QuestPrompt::None||!next.text.empty()||!next.choices.empty()||next.next||next.unsupported);
     output=std::move(next);error.clear();return true;
 }
 std::size_t QuestInfoSize(unsigned flags){
@@ -171,7 +194,10 @@ bool DecodeNpcShop(const void* input,std::size_t size,GameShop& output,std::stri
     }else if(p[4]==1){if(size!=5)return fail();next={};next.revision=output.revision+1;}
     else if(p[4]==2){
         if(size!=61||!next.open||p[5]>=next.tabs.size()*40)return fail();
-        const auto* item=p+6;GameShopItem value{U32(item),U32(item+4),item[8]};if((value.vnum==0)!=(value.count==0))return fail();
+        const auto* item=p+6;GameShopItem value{U32(item),U32(item+4),item[8]};
+        // CShop::BroadcastUpdateItem clears only vnum on a private sale.
+        if(!value.vnum)value={};
+        else if(!value.count)return fail();
         next.tabs[p[5]/40].items[p[5]%40]=value;++next.revision;
     }else if(p[4]==3){if(size!=9)return fail();}
     else if(p[4]<=11){if(size!=5)return fail();}

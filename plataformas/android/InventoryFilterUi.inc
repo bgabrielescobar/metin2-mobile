@@ -66,7 +66,7 @@
         if(inventoryFilter!=InventoryFilter::All){
             if(meta==itemLabels.end())return false;
             if(inventoryFilter==InventoryFilter::Equipment&&(!meta->second.wear||meta->second.use))return false;
-            if(inventoryFilter==InventoryFilter::Consumables&&meta->second.use<2)return false;
+            if(inventoryFilter==InventoryFilter::Consumables&&meta->second.use<2&&!m2::net::IsAutoElixir(meta->first))return false;
         }
         if(inventorySearchKey.empty())return true;
         if(meta!=itemLabels.end())return meta->second.searchName.find(inventorySearchKey)!=std::string::npos;

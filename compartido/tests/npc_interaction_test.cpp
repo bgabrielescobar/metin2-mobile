@@ -15,7 +15,15 @@ int main(){try{
     p=Script("Texto[NEXT]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.next&&!d.done,"pause uses next response");
     p=Script("[DONE]",0);Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&!d.visible&&d.done,"invisible done closes only dialogue");
     p=Script("Antes[CLEAR]Despues[DONE]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.text=="Despues"&&d.done,"clear and done flow");
-    p=Script("Clave[INPUT]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.unsupported,"unsupported interactive control is explicit");
+    p=Script("Nombre[INPUT]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.prompt==QuestPrompt::Text&&d.visible&&!d.unsupported,"text input");
+    p=Script("[SELECT_ITEM]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.prompt==QuestPrompt::Item&&d.visible,"selection without caption");
+    p=Script("[INPUT][CLEAR]Listo[DONE]");Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.prompt==QuestPrompt::None&&!d.unsupported,"clear prompt");
+    for(auto s:{"[INPUT][NEXT]","[SELECT_ITEM][QUESTION 1;OK]","[SELECT_ITEM][INPUT]","[INPUT][DONE]","[CONFIRM_WAIT]","[RUN_CINEMA]"}){
+        p=Script(s);Check(DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.unsupported&&d.prompt==QuestPrompt::None,"mixed and unknown controls blocked");
+    }
+    Check(ValidQuestAnswer(std::string(62,'x')+"\xc3\xb1")&&!ValidQuestAnswer(std::string(63,'x')+"\xc3\xb1"),"byte budget");
+    Check(!ValidQuestAnswer("")&&!ValidQuestAnswer("  ")&&!ValidQuestAnswer("a\nb")&&!ValidQuestAnswer(std::string("x\0b",3))&&
+          !ValidQuestAnswer("\xc0\x80")&&!ValidQuestAnswer("\xf4\x90\x80\x80")&&!ValidQuestAnswer("\xed\xa0\x80")&&!ValidQuestAnswer("\xe2\x82"),"malformed input");
     for(const auto& s:{"[QUESTION 2;Bad]","[QUESTION 1;A|1;B]","[QUESTION 1;A|]","[QUESTION 1;]","[ENTER"}){
         p=Script(s);old=d;Check(!DecodeNpcDialogue(p.data(),p.size(),d,error)&&d.text==old.text&&d.unsupported==old.unsupported,"malformed markup leaves prior page unchanged");
     }
@@ -29,6 +37,12 @@ int main(){try{
     Check(DecodeNpcShop(p.data(),p.size(),shop,error)&&shop.tabs.size()==3&&shop.tabs[2].name.size()==32&&shop.tabs[1].currency==1,"extended three tabs and full-length names");
     p=Frame(0x0810,61);p[4]=2;p[5]=119;U32(p,6,12345);p[14]=2;
     Check(DecodeNpcShop(p.data(),p.size(),shop,error)&&shop.tabs[2].items[39].vnum==12345,"extended last slot update");
+    U32(p,6,0);U32(p,10,100);
+    Check(DecodeNpcShop(p.data(),p.size(),shop,error)&&!shop.tabs[2].items[39].vnum&&
+          !shop.tabs[2].items[39].count&&!shop.tabs[2].items[39].price,"sold slot clears stale count and price");
+    U32(p,6,12345);p[14]=0;
+    Check(!DecodeNpcShop(p.data(),p.size(),shop,error),"nonempty update still requires a count");
+    p[14]=2;
     p[5]=120;previous=shop;Check(!DecodeNpcShop(p.data(),p.size(),shop,error)&&shop.revision==previous.revision,"out of bounds update rejected");
     p=Frame(0x0810,5);p[4]=1;Check(DecodeNpcShop(p.data(),p.size(),shop,error)&&!shop.open&&shop.tabs.empty(),"server end clears catalog");
     p[4]=90;Check(!DecodeNpcShop(p.data(),p.size(),shop,error),"unknown shop subheader rejected");

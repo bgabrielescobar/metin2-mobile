@@ -228,8 +228,6 @@
                 return false;
             }
         }
-        const auto textures=CharacterTextures(manager,pc,pc2,result.textureRecords,&cancelled);
-        if(!PrepareLocalBodyTextures(textures,result,cancelled))return false;
         if(entering){
             ReadLocalWeaponTracks(manager,race,result.clips,result.tracks,result.weaponError,cancelled);
             if(!ReadLocalBattleClips(manager,race,bowDurations,result.battle,result.tracks,result.error,cancelled)){
@@ -237,7 +235,25 @@
                 return false;
             }
         }
-        return !cancelled.load(std::memory_order_relaxed);
+        const auto folder="riders/race"+std::to_string(race)+"/";
+        for(const std::string clip:LocalLocomotion){
+            std::vector<std::uint8_t> bytes;
+            const auto key="ride_"+clip;
+            auto& data=result.clips.emplace_back(key,m2::model::ModelData{}).second;
+            if(!ReadAssetBytes(manager,folder+clip+".m2model",bytes,result.error,m2::model::DefaultModelByteLimit,&cancelled)||
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),data,result.error,m2::model::DefaultModelByteLimit,&cancelled)||
+               !result.animations.Add(key,data,result.error,&cancelled))return false;
+            if(entering){
+                m2::model::BoneAnimation poses;
+                m2::model::AttachmentPose hands;
+                if(!ReadBattleClip(manager,race,"skin-"+clip,"riders",data.duration,poses,hands,result.error,&cancelled)||
+                   poses.frames!=data.frameCount||std::abs(poses.fps-data.fps)>.00001f)return false;
+                result.tracks.emplace(key,std::move(hands));
+                result.battle.emplace(key,std::make_shared<const m2::model::BoneAnimation>(std::move(poses)));
+            }
+        }
+        const auto textures=CharacterTextures(manager,pc,pc2,result.textureRecords,&cancelled);
+        return PrepareLocalBodyTextures(textures,result,cancelled)&&!cancelled.load(std::memory_order_relaxed);
     }
     void InstallLocalBody(LocalBodyUpload& upload,unsigned shape,const ArmorAppearance* appearance,std::string& failure){
         auto& result=upload.result;

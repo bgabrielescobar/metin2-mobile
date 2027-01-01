@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 
 import world_live_smoke as world
 from portal_live_smoke import place_fresh_character
@@ -89,9 +90,12 @@ def run_probe(probe, mode, host, auth_port, game_port, account, timeout):
                                       % (world.temporary_id(account.player_id), world.temporary_id(account.account_id), account.character_name))
         if stored_level == [['1']]:
             return base_probe(probe, mode, host, auth_port, game_port, account, timeout)
-        if stored_level != [['40']]:
+        if stored_level == [['75']] and getattr(account,'qa_tower75',False) is True:
+            wire_mode = '--qa-delete-tower75'
+        elif stored_level != [['40']]:
             raise world.SmokeError('QUEST_QA_DELETE_LEVEL_INVALID')
-        wire_mode = '--qa-delete-quest'
+        else:
+            wire_mode = '--qa-delete-quest'
         payload += account.social+'\n'+account.character_name+'\n'
 
     cmd = [str(probe), wire_mode, host, str(auth_port), str(game_port)]
@@ -102,7 +106,7 @@ def run_probe(probe, mode, host, auth_port, game_port, account, timeout):
                               stderr=None if long_walk else subprocess.PIPE,
                               timeout=timeout + 320 if long_walk else timeout, cwd=world.GAME)
     raw = json.loads(response.stdout)
-    result = world.safe_probe(raw, mode, qa_level=40)
+    result = world.safe_probe(raw, mode, qa_level=75 if wire_mode=='--qa-delete-tower75' else 40)
     if mode == '--world' and portal_route_test:
         for key in ('route_choices', 'route_points', 'portal_moves', 'resumed_route_points', 'transfer_count',
                     'start_x', 'start_y', 'arrived_x', 'arrived_y'):
@@ -159,9 +163,62 @@ def run_probe(probe, mode, host, auth_port, game_port, account, timeout):
     return result
 
 
+class JournalPhone(world.PhoneWorld):
+    def observe_journal(self, predicate, error, timeout=12):
+        deadline = time.monotonic()+timeout
+        while time.monotonic()<deadline:
+            row = self.state('world-state.json')
+            if row.get('world_entered') and row.get('secure') and predicate(row):
+                return row
+            time.sleep(.15)
+        raise world.SmokeError(error)
+
+    def enter_world(self, account, timeout):
+        if not self.roster(account, timeout)['success']:
+            raise world.SmokeError('JOURNAL_ROSTER_FAILED')
+        account.selection_attempted = True
+        account.checkpoint()
+        self.tap('select_start')
+        initial = self.observe_journal(lambda r: r.get('character_draws',0)>10 and r.get('quest_active_count',0)>0,
+                                       'JOURNAL_NO_ACTIVE_QUEST', timeout)
+        result = world.safe_world_state(initial)
+        self.tap('character_button')
+        self.observe_journal(lambda r: r.get('character_open'), 'JOURNAL_CHARACTER_FAILED')
+        self.tap('character_quests')
+        self.observe_journal(lambda r: r.get('journal_open'), 'JOURNAL_OPEN_FAILED')
+        for index in (2,0,1):
+            self.tap('journal_filter_'+str(index))
+            self.observe_journal(lambda r: r.get('journal_open') and r.get('journal_filter')==index,
+                                 'JOURNAL_FILTER_FAILED')
+        self.tap('journal_pin_0')
+        pinned = self.observe_journal(lambda r: r.get('pinned_quest_id',0)>0, 'JOURNAL_PIN_FAILED')
+        self.command(['shell','input','keyevent','4'])
+        closed = self.observe_journal(lambda r: r.get('journal_open') is False, 'JOURNAL_BACK_FAILED')
+        if closed.get('character_open'):
+            self.command(['shell','input','keyevent','4'])
+            self.observe_journal(lambda r: r.get('character_open') is False, 'JOURNAL_CHARACTER_STUCK')
+        quest = pinned['pinned_quest_id']
+        self.observe_journal(lambda r: r.get('quest_tracker_visible') and r.get('pinned_quest_id')==quest,
+                             'JOURNAL_TRACKER_MISSING')
+        self.tap('quest_tracker_hud')
+        self.observe_journal(lambda r: r.get('journal_open') and r.get('journal_from_tracker')
+                             and r.get('journal_objectives') and r.get('journal_objective_quest_id')==quest,
+                             'JOURNAL_WRONG_OBJECTIVE')
+        self.tap('journal_back')
+        self.observe_journal(lambda r: r.get('journal_open') is False and r.get('journal_objectives') is False
+                             and r.get('quest_tracker_visible') and r.get('pinned_quest_id')==quest,
+                             'JOURNAL_OBJECTIVES_STUCK')
+        self.leave_world()
+        self.wait_game(lambda r: r.get('state')=='cancelled' and r.get('page')==2,'JOURNAL_LOGOUT_FAILED')
+        result.update(journal_filters_verified=3, active_quests=initial['quest_active_count'],
+                      tracker_verified=True, objective_verified=True)
+        return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(add_help=False)
     routes=parser.add_mutually_exclusive_group()
+    routes.add_argument('--phone', action='store_true')
     routes.add_argument('--route', action='store_true')
     routes.add_argument('--portal-route', action='store_true')
     routes.add_argument('--fishing-portal', action='store_true')
@@ -175,6 +232,10 @@ if __name__ == '__main__':
     world.TemporaryWorldAccount = QuestAccount
     world.recover_account = recover_account
     world.run_probe = run_probe
+    if options.phone:
+        sys.argv.insert(1,'--android-only')
+        world.PhoneWorld = JournalPhone
+        raise SystemExit(world.main())
     result = world.main()
     if not any(arg=='--recover' or arg.startswith('--recover=') for arg in sys.argv):
         destination = ('build/hito55-fishing-arrival-live.json' if fishing_arrival_test else

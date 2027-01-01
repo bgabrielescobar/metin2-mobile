@@ -46,7 +46,7 @@ public:
     static constexpr std::size_t MaxCpuBytes=64*1024*1024;
     // Failed loads/updates preserve the complete prior scene and revision.
     bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,std::string& error,
-              const std::atomic_bool* cancelled=nullptr);
+              const std::atomic_bool* cancelled=nullptr,bool towerTransfer=false);
     // Same-center calls do not read resources. Crossing a cell loads only
     // missing neighbors and evicts cells outside the new 3x3 window.
     // Update refuses a different map; Load explicitly starts a new map.

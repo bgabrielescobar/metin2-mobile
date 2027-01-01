@@ -1,3 +1,7 @@
+#include "SkillAuraBatch.h"
+#include "NearbyMix.h"
+#include "WorldFrameGate.h"
+#include "WorldMemoryPolicy.h"
 #include <m2/model/RemoteBowAttack.h>
 #include <m2/model/BowLocomotion.h>
 #include <m2/model/LoopSoundCursor.h>
@@ -5,18 +9,25 @@
 #include <cstdlib>
 #include <m2/input/BowAttack.h>
 #include "GameResources.h"
+#include <m2/input/StrikeTouch.h>
 #include "PythonRuntime.h"
 #include "TextInput.h"
 #include "TerrainView.h"
 #include "SkyView.h"
+#include "PortalGlow.h"
+#include "CameraClearance.h"
 #include "ObjectView.h"
 #include "TreeView.h"
 #include "WaterView.h"
 #include "DynamicShadowView.h"
+#include <m2/world/ShadowCadence.h>
 #include "CharacterView.h"
 #include "EffectView.h"
+#include "EffectGlState.h"
 #include "ActivityCall.h"
 #include <m2/effects/BakedEffect.h>
+#include "FlightLifetime.h"
+#include "EffectPass.h"
 #include <m2/effects/FlameSpiritOrbit.h>
 #include <m2/effects/DarkProtection.h>
 #include <m2/effects/FlameSpiritFlight.h>
@@ -78,6 +89,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <malloc.h>
+#include <android/api-level.h>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -85,6 +98,10 @@
 
 namespace {
 using namespace m2::assets;
+// Drop unused allocator pages only after a load batch, never in the draw loop.
+void ReleaseLoadingPages(){
+    if(android_get_device_api_level()>=28)mallopt(M_PURGE,0);
+}
 constexpr const char* Ui = "d:/ymir work/ui/";
 constexpr float CanvasWidth = 1024, CanvasHeight = 768;
 struct Rect { float x, y, w, h; };
@@ -105,6 +122,7 @@ struct Glyph { int x=0,y=0,w=0,h=0,left=0,top=0,advance=0; };
 struct PythonElement { std::string name,type,text,sprite,down;Rect rect{};float textCenter=0,baseline=0; };
 std::vector<unsigned> Codepoints(const std::string& text) {
     std::vector<unsigned> result;
+    result.reserve(text.size());
     for(std::size_t i=0;i<text.size();) {
         const auto c=static_cast<unsigned char>(text[i++]);unsigned value=c;
         if(c>=0xc2 && c<=0xdf && i<text.size())value=((c&31)<<6)|(static_cast<unsigned char>(text[i++])&63);
@@ -167,6 +185,19 @@ public:
     }
 private:
     struct Snapshot {std::string path,contents;};
+    bool purgePending_=false;
+public:
+    // The writer already runs off the GL thread. Coalesce warnings while
+    // writes are pending and never retain a model or a GL handle here.
+    void ReleasePages(){
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if(!worker_.joinable())return;
+            purgePending_=true;
+        }
+        changed_.notify_one();
+    }
+private:
     static void Write(const Snapshot& snapshot){
         const auto temporary=snapshot.path+".tmp";
         FILE* file=std::fopen(temporary.c_str(),"wb");
@@ -182,7 +213,7 @@ private:
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 changed_.wait(lock,[this]{
-                    return stopping_||std::any_of(pending_.begin(),pending_.end(),[](const auto& item){return item.has_value();});
+                    return stopping_||purgePending_||std::any_of(pending_.begin(),pending_.end(),[](const auto& item){return item.has_value();});
                 });
                 for(std::size_t offset=0;offset<pending_.size();++offset){
                     const auto index=(next_+offset)%pending_.size();
@@ -190,6 +221,12 @@ private:
                     current=std::exchange(pending_[index],std::nullopt);
                     next_=(index+1)%pending_.size();
                     break;
+                }
+                if(!current && purgePending_){
+                    purgePending_=false;
+                    lock.unlock();
+                    ReleaseLoadingPages();
+                    continue;
                 }
                 if(!current)return; // Shutdown drains one latest snapshot per file.
             }
@@ -252,7 +289,12 @@ struct GameResources::Impl {
     m2::world::TerrainScene terrainScene;
     TerrainView terrainView;
     SkyView skyView;
+    PortalGlow portalGlow;
+    float terrainCameraLift=0;
     ObjectView objectView;
+    m2::world::ShadowCadence shadowCadence;
+    bool shadowReusable=false;
+    m2::world::CollisionVec lastShadowOrigin{};
     DynamicShadowView dynamicShadow;std::string dynamicShadowSha;std::uint32_t frameActorTime=0;double frameActorSeconds=0;
     std::map<std::pair<unsigned,unsigned>,std::vector<std::uint8_t>> actorShadowCells;std::string actorShadowSha,actorShadowMap;
     std::array<float,3> actorShadowLocalTint{1,1,1};std::uint64_t actorShadowTintedDraws=0;
@@ -269,14 +311,18 @@ struct GameResources::Impl {
     std::string terrainMaterialsSha;
     m2::input::WorldCamera camera;
     m2::input::TouchControls touchControls;
+    WorldFrameGate visualClock;
+    double visualSeconds=0;
     std::chrono::steady_clock::time_point cameraFrame{};
     bool manualDriving=false,manualBlocked=false;
-    unsigned manualSteps=0,manualBlocks=0;
+    unsigned manualSteps=0,manualBlocks=0,manualWallContacts=0,manualWallProperty=0;
     float manualDistance=0;
     CharacterView characterView;
     ActorView weaponView;
     m2::input::SwordCombo strike;
     float strikeSpeed=1;
+    double strikeModelStarted=0;
+    std::chrono::steady_clock::time_point strikeWallStarted{};
     m2::world::TerrainPoint strikeOrigin{};
     float strikeOriginHeight=0;
     double strikeAdvanceFraction=0;
@@ -319,6 +365,7 @@ struct GameResources::Impl {
         unsigned index=0;
     };
     struct ActorAsset {
+        std::map<std::string,m2::model::AttachmentPose> saddles;
         std::vector<ActorClipFile> files;
         std::array<float,3> minimum{},maximum{};
         m2::model::ActorMotionDurations durations{};
@@ -388,6 +435,8 @@ struct GameResources::Impl {
         LocalRenderPose body;
         ActorWeaponPose weapon;
         std::optional<CharacterView::PreparedPose> animation;
+        std::string mountKey;
+        std::optional<CharacterView::PreparedPose> mountPose;
     };
     struct FrameActor {
         struct Placement {
@@ -403,6 +452,11 @@ struct GameResources::Impl {
     std::vector<FrameActor> frameActors;
     std::array<bool,2> frameDarkSummonRaces{};
     std::vector<FrameActorRender> frameActorRenders;
+    // Populated only after a successful body draw. frameActors is stable
+    // between BeginActorFrame and the end of the world overlay passes.
+    std::vector<const FrameActor*> visiblePlayers;
+    unsigned remotePlayersVisible=0,remoteActorPasses=0;
+    unsigned remoteAuraRings=0,remoteSupportMask=0,remoteAuraBatches=0;
     std::map<std::uint16_t,std::string> actorRaces;
     struct ActorClock {std::string clip;double started=0;std::uint32_t generation=0;};
     std::map<std::uint32_t,ActorClock> actorClocks;
@@ -513,6 +567,7 @@ struct GameResources::Impl {
     std::string username,password,authMessage;
     std::string savedLogin,pendingSavedPassword,savedLoginStatus;
     bool saveLoginChecked=false,usingSavedLogin=false;
+    bool secondChannel=false;
     int quickLoginPressed=0,quickLoginFocus=0;
     m2::input::LeaveCountdown worldMenu;
     int worldMenuFocus=1,worldMenuPressed=0,reportedMenuSeconds=0;
@@ -523,7 +578,7 @@ struct GameResources::Impl {
     std::array<int,4> systemInsets{};
     bool systemInsetsKnown=false;
     static void Erase(std::string& value){if(!value.empty())sodium_memzero(value.data(),value.size());value.clear();}
-    ~Impl(){Erase(password);Erase(pendingSavedPassword);}
+    ~Impl(){Erase(storageKey);Erase(password);Erase(pendingSavedPassword);}
     float LoginOffset() const {
         if(!imeVisible || scale<=0)return 0;
         return std::min(0.f,(height-imeBottom-24-originY)/scale-(loginConnect.y+loginConnect.h));
@@ -558,6 +613,9 @@ struct GameResources::Impl {
              << "],\"select_next\":[" << originX+selectRight.x*scale << ',' << originY+selectRight.y*scale << ',' << selectRight.w*scale << ',' << selectRight.h*scale
              << "],\"select_back\":[" << originX+selectExit.x*scale << ',' << originY+selectExit.y*scale << ',' << selectExit.w*scale << ',' << selectExit.h*scale << ']'
              << ",\"select_start\":[" << originX+selectStart.x*scale << ',' << originY+selectStart.y*scale << ',' << selectStart.w*scale << ',' << selectStart.h*scale << ']'
+             ;
+        CreationDiagnostics(json);
+        json
              << ",\"world_settings\":[" << originX+SettingsButtonRect().x*scale << ',' << originY+SettingsButtonRect().y*scale << ',' << SettingsButtonRect().w*scale << ',' << SettingsButtonRect().h*scale << ']'
              << ",\"settings_open\":" << (settingsOpen?"true":"false")
              << ",\"hud_size_percent\":" << SettingValue(Setting::Hud)
@@ -575,7 +633,7 @@ struct GameResources::Impl {
              << ",\"world_attack\":["<<originX+AttackRect().x*scale<<','<<originY+AttackRect().y*scale<<','<<AttackRect().w*scale<<','<<AttackRect().h*scale<<']'
              << ",\"world_npc_close\":["<<originX+NpcCloseRect().x*scale<<','<<originY+NpcCloseRect().y*scale<<','<<NpcCloseRect().w*scale<<','<<NpcCloseRect().h*scale<<']'
              << ",\"world_shop_first_item\":["<<originX+ShopCellRect(0).x*scale<<','<<originY+ShopCellRect(0).y*scale<<','<<ShopCellRect(0).w*scale<<','<<ShopCellRect(0).h*scale<<']'
-             ; QuickPotionDiagnostics(json);ChatDiagnostics(json);SettingsDiagnostics(json);InventoryControls(json);SessionControls(json);MobileControlsReport(json,true);SkillDiagnostics(json,true);CharacterDiagnostics(json,true);json << ",\"gameplay_ready\":false,\"packs\":[";
+             ; DuelDiagnostics(json);QuickPotionDiagnostics(json);ChatDiagnostics(json);SettingsDiagnostics(json);InventoryControls(json);SessionControls(json);MobileControlsReport(json,true);SkillDiagnostics(json,true);CharacterDiagnostics(json,true);json << ",\"gameplay_ready\":false,\"packs\":[";
         bool first=true;
         for (const auto& item:packs) { if(!first)json<<',';first=false;json<<item.second; }
         json << "],\"resources\":[";first=true;
@@ -620,6 +678,17 @@ struct GameResources::Impl {
         out<<",\"object_lighting_draws\":"<<objectView.Stats().lightingDraws<<",\"character_lighting_draws\":"<<characterView.Stats().lightingDraws
            <<",\"weapon_lighting_draws\":"<<LocalWeaponStats().lightingDraws<<",\"actor_lighting_draws\":"<<actorView.Stats().lightingDraws;return out.str();
     }
+    std::uint64_t riderDraws=0,horseDraws=0,petDraws=0;
+    std::uint64_t remoteRiderDraws=0,remoteMountedGearDraws=0,mountedGearDraws=0;
+    unsigned remoteHorseRace=0,remoteRideMask=0;
+    unsigned lastPetRace=0;
+    std::string rideClip;
+    std::string MountedKey()const{
+        const auto race=game.World().mountVnum;
+        if(!m2::net::IsHorseMount(race)||game.Combat().dead)return {};
+        const auto it=actorRaces.find(race);
+        return it==actorRaces.end()?std::string{}:it->second;
+    }
     void WorldReport()const {
         if(directory.empty())return;
         lastWorldReport=std::chrono::steady_clock::now();
@@ -644,16 +713,26 @@ struct GameResources::Impl {
             <<",\"terrain_entry_material_layers_uploaded\":"<<(terrainEntryUpload?
                 terrainView.Stats().materialLayers+terrainView.StagedMaterialLayers():0)
             <<",\"terrain_entry_actor_models_uploaded\":"<<(terrainEntryUpload?actorView.Stats().models:0)
+            <<",\"terrain_entry_turns\":"<<terrainEntryTurns
+            <<",\"terrain_entry_mesh_batches_extra\":"<<terrainEntryExtraBatches
             <<",\"terrain_entry_upload_peak_us\":"<<terrainEntryUploadPeakUs
             <<",\"terrain_map_mesh_peak_transfer_bytes\":"<<terrainMapMeshPeakBytes
             <<",\"terrain_cell_peak_transfer_bytes\":"<<terrainCellPeakTransferBytes
             <<",\"terrain_water_peak_transfer_bytes\":"<<waterPeakTransferBytes
             <<",\"terrain_entry_install_peak_us\":"<<terrainEntryInstallPeakUs
             <<",\"terrain_entry_cpu_us\":"<<terrainEntryCpuUs<<",\"terrain_entry_publish_us\":"<<terrainEntryPublishUs
+            <<",\"render_intervals\":"<<shadowCadence.frames<<",\"render_over33\":"<<shadowCadence.over33
+            <<",\"render_over50\":"<<shadowCadence.over50<<",\"render_over100\":"<<shadowCadence.over100
+            <<",\"render_peak_us\":"<<shadowCadence.peakUs<<",\"shadow_reuses\":"<<shadowCadence.reuses
+            <<",\"shadow_pressure_frames\":"<<shadowCadence.pressureFrames
             <<DynamicShadowReport()<<ActorShadowReport()<<WaterReport()<<LightingReport()
             <<",\"trees_ready\":"<<(treeView.Ready()?"true":"false")<<",\"trees_map\":"<<Quote(treesMap)<<",\"trees_manifest_sha256\":"<<Quote(treesSha)
             <<",\"trees_models\":"<<treeView.Stats().models<<",\"trees_textures\":"<<treeView.Stats().textures<<",\"trees_placements\":"<<treeView.Stats().placements
             <<",\"trees_visible\":"<<treeView.Stats().visible<<",\"trees_cell_culls\":"<<treeView.Stats().cellCulls<<",\"trees_frustum_culls\":"<<treeView.Stats().frustumCulls
+            <<",\"trees_visibility_builds\":"<<treeView.Stats().visibilityBuilds
+            <<",\"trees_visibility_hits\":"<<treeView.Stats().visibilityHits
+            <<",\"trees_instance_uploads\":"<<treeView.Stats().instanceUploads
+            <<",\"trees_instance_batches\":"<<treeView.Stats().instanceBatches
             <<",\"trees_frames\":"<<treeView.Stats().frames<<",\"trees_draws\":"<<treeView.Stats().draws<<",\"trees_instances\":"<<treeView.Stats().instances<<",\"trees_leaf_draws\":"<<treeView.Stats().leafDraws<<",\"trees_shadow_draws\":"<<treeView.Stats().shadowDraws<<",\"trees_fog_draws\":"<<treeView.Stats().fogDraws
             <<",\"trees_lod_changes\":"<<treeView.Stats().lodChanges<<",\"trees_drawn_indices\":"<<treeView.Stats().drawnIndices<<",\"trees_drawn_triangles\":"<<treeView.Stats().drawnIndices/3
             <<",\"trees_geometry_bytes\":"<<treeView.Stats().geometryBytes<<",\"trees_texture_bytes\":"<<treeView.Stats().textureBytes<<",\"trees_leaf_table_bytes\":"<<treeView.Stats().leafTableBytes<<",\"trees_pose_changes\":"<<treeView.Stats().poseChanges
@@ -670,6 +749,12 @@ struct GameResources::Impl {
             <<",\"objects_visible\":"<<objectView.Stats().visible<<",\"objects_cell_culls\":"<<objectView.Stats().cellCulls<<",\"objects_frustum_culls\":"<<objectView.Stats().frustumCulls
             <<",\"objects_occlusion_culls\":"<<objectView.Stats().occlusionCulls<<",\"objects_occluders\":"<<objectView.Stats().occluders
             <<",\"objects_occlusion_queries\":"<<objectView.Stats().occlusionQueries<<",\"objects_occlusion_query_draws\":"<<objectView.Stats().occlusionQueryDraws
+            <<",\"objects_visibility_builds\":"<<objectView.Stats().visibilityBuilds
+            <<",\"objects_visibility_hits\":"<<objectView.Stats().visibilityHits
+            <<",\"objects_instance_uploads\":"<<objectView.Stats().instanceUploads
+            <<",\"objects_instance_batches\":"<<objectView.Stats().instanceBatches
+            <<",\"objects_batch_builds\":"<<objectView.Stats().batchBuilds
+            <<",\"objects_query_scans\":"<<objectView.Stats().queryScans
             <<",\"objects_frames\":"<<objectView.Stats().frames<<",\"objects_draws\":"<<objectView.Stats().draws<<",\"objects_instances\":"<<objectView.Stats().instances<<",\"objects_fog_draws\":"<<objectView.Stats().fogDraws
             <<",\"objects_texture_bytes\":"<<objectView.Stats().textureBytes<<",\"objects_geometry_bytes\":"<<objectView.Stats().geometryBytes
             <<",\"collision_ready\":"<<(worldCollision.Ready()?"true":"false")<<",\"collision_manifest_sha256\":"<<Quote(collisionSha)
@@ -682,14 +767,17 @@ struct GameResources::Impl {
             <<",\"fog_terrain_draws\":"<<gpu.fogDraws<<",\"fog_actor_draws\":"<<actorView.Stats().fogDraws
             <<",\"fog_character_draws\":"<<characterView.Stats().fogDraws<<",\"fog_weapon_draws\":"<<LocalWeaponStats().fogDraws
             <<",\"sky_ready\":"<<(skyView.Ready()?"true":"false")<<",\"sky_map\":"<<Quote(skyMap)<<",\"sky_manifest_sha256\":"<<Quote(skySha)
+            <<",\"portal_draws\":"<<portalGlow.draws<<",\"portal_failed\":"<<(portalGlow.Failed()?"true":"false")<<",\"terrain_camera_lift\":"<<terrainCameraLift
             <<",\"sky_draws\":"<<skyView.Stats().draws<<",\"cloud_draws\":"<<skyView.Stats().cloudDraws
-            <<",\"sky_vertices\":"<<skyView.Stats().vertices<<",\"sky_gpu_bytes\":"<<skyView.Stats().bytes
+            <<",\"sky_vertices\":"<<skyView.Stats().vertices<<",\"sky_faces\":"<<skyView.Stats().faces<<",\"sky_gpu_bytes\":"<<skyView.Stats().bytes
             <<",\"cloud_offset_u\":"<<skyView.Stats().cloudOffset[0]<<",\"cloud_offset_v\":"<<skyView.Stats().cloudOffset[1]
             <<",\"character_loaded\":"<<(characterView.Ready()?"true":"false")<<",\"model_race\":"<<modelRace
             <<",\"model_vertices\":"<<characterView.Stats().vertices<<",\"model_frames\":"<<characterView.Stats().frames
             <<",\"character_draws\":"<<characterView.Stats().draws<<",\"animation_changes\":"<<characterView.Stats().frameChanges
             <<",\"local_skeleton_draws\":"<<characterView.Stats().skeletonDraws<<",\"local_skeleton_shadow_draws\":"<<characterView.Stats().skeletonShadowDraws
             <<",\"local_skeleton_poses\":"<<characterView.Stats().skeletonPoses
+            <<",\"static_pose_source_bytes\":"<<characterView.Stats().poseBytes
+            <<",\"static_pose_gpu_bytes\":"<<characterView.Stats().staticPoseGpuBytes
             <<",\"local_skeleton_cache_hits\":"<<characterView.Stats().skeletonCacheHits
             <<",\"local_skeleton_pose_failures\":"<<characterView.Stats().skeletonPoseFailures
             <<",\"local_skeleton_blend_total_ns\":"<<characterView.Stats().skeletonBlendTotalNs
@@ -702,6 +790,7 @@ struct GameResources::Impl {
             <<",\"movement_base_speed\":"<<LocalMovementSpeed()<<",\"movement_gr2_extraction\":"<<(NinjaBowSelected()&&!game.World().mountVnum?"true":"false")
             <<",\"movement_root_controls\":"<<bowRootMixer.Controls()
             <<",\"local_x\":"<<GlobalX()<<",\"local_y\":"<<GlobalY()
+            <<",\"local_height\":"<<localHeight<<",\"spawn_terrain_height\":"<<terrain.spawnHeight
             <<",\"requested_x\":"<<game.Movement().lastRequestedX<<",\"requested_y\":"<<game.Movement().lastRequestedY
             <<",\"last_target_x\":"<<terrain.baseX+int(std::lround(lastTarget.x))
             <<",\"last_target_y\":"<<terrain.baseY+int(std::lround(lastTarget.y))
@@ -721,7 +810,7 @@ struct GameResources::Impl {
             <<",\"walk_mode_confirmed\":"<<(game.Movement().walkModeReady&&game.Movement().walking==!runMode?"true":"false")
             <<",\"movement_message\":"<<Quote(movementMessage)
             <<",\"map_name\":"<<Quote(terrain.mapName)<<",\"cell_x\":"<<terrain.cellX<<",\"cell_y\":"<<terrain.cellY
-            <<",\"vertices\":"<<terrain.vertices.size()<<",\"indices\":"<<terrain.indices.size()
+            <<",\"vertices\":"<<terrain.vertices.size()<<",\"indices\":"<<terrain.Indices().size()
             <<",\"scene_cells\":"<<terrainScene.Cells().size()<<",\"scene_revision\":"<<terrainScene.Revision()<<",\"scene_cell_changes\":"<<sceneCellChanges
             <<",\"scene_neighbor_jobs\":"<<neighborLoads<<",\"scene_neighbor_hits\":"<<neighborHits
             <<",\"scene_neighbor_route_jobs\":"<<neighborRouteLoads
@@ -740,6 +829,9 @@ struct GameResources::Impl {
                 preparedNeighbors->cells.size()==preparedNeighbors->plan.missing.size()?"true":"false")
             <<",\"scene_gpu_cells\":"<<gpu.cells<<",\"scene_vertices\":"<<gpu.vertices<<",\"scene_indices\":"<<gpu.indices
             <<",\"terrain_material_layers\":"<<gpu.materialLayers<<",\"terrain_anisotropy\":"<<gpu.anisotropy<<",\"terrain_material_manifest\":"<<Quote(terrainMaterialsSha)
+            <<",\"scene_indices_considered\":"<<gpu.indicesConsidered<<",\"scene_indices_submitted\":"<<gpu.indicesSubmitted
+            <<",\"scene_cells_culled\":"<<gpu.cellsCulled<<",\"render_stalls\":"<<shadowCadence.stalls
+            <<",\"render_stall_peak_us\":"<<shadowCadence.stallPeakUs
             <<",\"scene_draws\":"<<gpu.draws<<",\"scene_uploads\":"<<gpu.uploads<<",\"scene_evictions\":"<<gpu.evictions
             <<",\"scene_texture_bytes\":"<<gpu.textureBytes<<",\"scene_geometry_bytes\":"<<gpu.geometryBytes
             <<",\"terrain_shadow_ready\":"<<(gpu.shadowCells>0&&gpu.shadowCells==gpu.cells?"true":"false")<<",\"terrain_shadow_manifest\":"<<Quote(terrainShadowSha)<<",\"terrain_shadow_map\":"<<Quote(terrainShadowMap)<<",\"terrain_shadow_cells\":"<<gpu.shadowCells<<",\"terrain_shadow_bytes\":"<<gpu.shadowBytes<<",\"terrain_shadow_draws\":"<<gpu.shadowDraws
@@ -747,6 +839,10 @@ struct GameResources::Impl {
             <<",\"actors_removed\":"<<game.ActorStats().removed<<",\"actors_replaced\":"<<game.ActorStats().replaced<<",\"actors_synced\":"<<game.ActorStats().synced<<",\"actor_moves\":"<<game.ActorStats().moves
             <<",\"actor_attack_approaches\":"<<game.ActorStats().attackApproaches<<",\"actor_duration_fallbacks\":"<<game.ActorStats().durationFallbacks
             <<",\"actors_dropped\":"<<game.ActorStats().dropped<<",\"actor_unknown_updates\":"<<game.ActorStats().unknown
+            <<",\"remote_ride_mask\":"<<remoteRideMask<<",\"remote_rider_draws\":"<<remoteRiderDraws<<",\"remote_horse_race\":"<<remoteHorseRace
+            <<",\"remote_mounted_gear_draws\":"<<remoteMountedGearDraws<<",\"mounted_gear_draws\":"<<mountedGearDraws
+            <<",\"rider_draws\":"<<riderDraws<<",\"horse_draws\":"<<horseDraws<<",\"pet_draws\":"<<petDraws
+            <<",\"pet_race\":"<<lastPetRace<<",\"ride_clip\":\""<<rideClip<<"\""
             <<",\"actor_streaming\":"<<(streamActorModels?"true":"false")<<",\"actor_catalog_models\":"<<actorAssets.size()
             <<",\"actor_models_loaded\":"<<actorView.Stats().models<<",\"actor_animations\":"<<actorView.Stats().animations
             <<",\"actors_visible\":"<<actorsVisible<<",\"npcs_visible\":"<<npcsVisible<<",\"enemies_visible\":"<<enemiesVisible
@@ -780,6 +876,18 @@ struct GameResources::Impl {
             <<",\"remote_player_pending\":"<<(remotePlayerJob&&!remotePlayerJob->cancelled->load(std::memory_order_relaxed)?"true":"false")
             <<",\"remote_player_upload_pending\":"<<(remotePlayerUpload?"true":"false")
             <<",\"remote_player_upload_sliced\":"<<remotePlayerSliced
+            <<",\"remote_players_visible\":"<<remotePlayersVisible<<",\"remote_actor_passes\":"<<remoteActorPasses
+            <<",\"remote_flights_started\":"<<remoteFlightStats.started<<",\"remote_flights_impacted\":"<<remoteFlightStats.impacted
+            <<",\"remote_claw_misses\":"<<remoteFlightStats.clawMisses
+            <<",\"remote_flights_released\":"<<remoteFlightStats.released<<",\"remote_flights_timeout\":"<<remoteFlightStats.timedOut
+            <<",\"remote_flights_active\":"<<remoteClassSkillFlights.size()<<",\"remote_flights_peak\":"<<remoteFlightStats.peak
+            <<",\"remote_flying_peak\":"<<remoteFlightStats.flyingPeak<<",\"remote_flight_mask\":"<<remoteFlightStats.mask
+            <<",\"remote_trail_frames\":"<<remoteFlightStats.trailFrames
+            <<",\"remote_flight_draw_mask\":"<<remoteFlightStats.drawMask
+            <<",\"remote_flight_impact_mask\":"<<remoteFlightStats.impactMask
+            <<",\"remote_flight_trail_mask\":"<<remoteFlightStats.trailMask
+            <<",\"remote_aura_rings\":"<<remoteAuraRings<<",\"remote_support_mask\":"<<remoteSupportMask
+            <<",\"remote_aura_batches\":"<<remoteAuraBatches
             <<",\"remote_player_loads\":"<<remotePlayerLoads<<",\"remote_player_failures\":"<<remotePlayerFailures
             <<",\"remote_player_discarded\":"<<remotePlayerDiscarded<<",\"remote_player_gpu_bytes\":"<<playerView.Stats().totalBytes
             <<",\"remote_player_error\":"<<Quote(remotePlayerError)
@@ -799,6 +907,7 @@ struct GameResources::Impl {
             <<",\"target_requests\":"<<game.Target().requestsSent<<",\"target_updates\":"<<game.Target().updatesReceived
             <<",\"target_clears\":"<<game.Target().clearRequestsSent<<",\"target_pick_successes\":"<<targetPickSuccesses
             <<",\"target_labels_count\":"<<targetLabels.size()<<",\"target_labels_sha256\":"<<Quote(targetLabelsSha)
+            <<",\"flag_ground_draws\":"<<groundFlagsDrawn<<",\"flag_carrier_draws\":"<<carriersDrawn<<",\"flag_color\":"<<game.World().carryingWarFlag<<",\"flag_error\":"<<Quote(flagError)
             <<",\"camera_distance\":"<<camera.Pose().distance<<",\"camera_yaw\":"<<camera.Pose().yaw<<",\"camera_pitch\":"<<camera.Pose().pitch
             <<",\"camera_revision\":"<<camera.Revision()<<",\"camera_drags\":"<<camera.Drags()<<",\"camera_pinches\":"<<camera.Pinches()
             <<",\"local_heading\":"<<heading
@@ -844,8 +953,12 @@ struct GameResources::Impl {
         if(std::chrono::steady_clock::now()-lastWorldReport>=std::chrono::milliseconds(250))
             WorldReport();
     }
+    bool towerTransfer=false;
     void ResetWorld(bool keepQuestTravel=false,bool keepPinnedQuest=false) {
-        CloseChat();ReadLatestChat();chatDraft.clear();chatStatus.clear();
+        shadowCadence={};shadowReusable=false;
+        towerTransfer=false;towerNearestRoom=-1;reportedTowerRoom=-1;
+        for(auto& step:towerSearchStep)step=0;
+        CloseChat();ResetPrivate();ReadLatestChat();partyDraft.clear();chatDraft.clear();shoutDraft.clear();chatStatus.clear();
         remoteSkillSounds.clear();localBuffSound={};remoteWarriorSoundRequests=remoteClassSoundRequests=0;
         lootReceiptStarted={};
         lootHistoryOpen=lootAvailableOnly=false;lootHistoryPage=0;lootButtonApproach=0;
@@ -871,7 +984,7 @@ struct GameResources::Impl {
         questTravelHp=0;
         if(!keepQuestTravel)questTravelGoal.clear();
         questTravelNotice.clear();
-        touchControls.Reset();manualDriving=manualBlocked=false;manualSteps=manualBlocks=0;manualDistance=0;
+        touchControls.Reset();manualDriving=manualBlocked=false;manualSteps=manualBlocks=manualWallContacts=manualWallProperty=0;manualDistance=0;
         lootOpen=lootButtonPressed=wasDeathModal=false;lootRows.clear();lootPage=actionFocus=0;actionPressed=0;pendingLoot=lootPressedVid=seenLootRewards=seenLootTimeouts=0;groundUiRevision=revivalUiRevision=~0u;lootMessage.clear();lootApproachStarted={};
         enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;ResetSpinEffects();ResetPulseEffects();ResetFingerStrikeEffects();ResetAmbushEffects();ResetClassSkillFlights();localFlyingTalisman.reset();strikeEffects.ResetStats();ResetStompEffects();ResetSwordShotEffects();offensiveEnemy=offensiveEnemyGeneration=offensiveApproaches=offensiveDraws=offensiveSyncedDraws=0;offensiveAnimationStarted=0;pendingOffensiveSkill=0;offensiveEffect={};remoteClassTargets.clear();
         classSkillMotionEnds=0;
@@ -884,8 +997,11 @@ struct GameResources::Impl {
         inventoryOpen=inventoryMoveMode=inventoryAwaitQuote=inventoryComparing=false;inventoryDrag={};inventorySelected=-1;inventoryPressed=itemConfirm=0;inventoryPage=equipmentPage=0;confirmItem={};inventoryUiRevision=~0u;lastInventorySync={};inventoryMessage.clear();inventoryIconIds.clear();inventoryIcons.clear();
         StopInventorySearch();inventorySearch.clear();inventorySearchKey.clear();inventoryFilter=InventoryFilter::All;
         quickPotions={};quickPotionsRevision=~0u;quickPotionsLevel=quickPotionPressed=-1;
-        pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
-        camera.Reset();cameraFrame={};ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
+        ClearQuestReply();pendingNpc=0;talkPressed=false;npcPressed=npcFocus=0;npcPage=shopTab=shopItemSelections=0;shopSelected=-1;npcRevision=shopAtlasRevision=~0u;shopIcons.clear();shopMissingIcons=0;npcMessage.clear();
+        ResetGuildFlags();camera.Reset();cameraFrame={};terrainCameraLift=0;visualClock.Reset();visualSeconds=0;ResetFlameStrikeCamera();ResetFlameSpiritEffects();ResetDarkProtectionEffects();ResetDarkSummonCasts();ResetDragonSwirls();ResetFearEffects();ResetDispelAuras();
+        visiblePlayers.clear();
+        remotePlayersVisible=remoteActorPasses=0;
+        remoteAuraRings=remoteSupportMask=remoteAuraBatches=0;
         ClearActorResources();actorClocks.clear();actorVisibleLast.clear();enemyAttackDraws=enemyDamageDraws=enemyDeadDraws=actorFrustumCulls=actorBudgetCulls=0;actorError.clear();
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         npcDraws=enemyDraws=actorIdleDraws=actorWalkDraws=actorRunDraws=0;
@@ -894,7 +1010,7 @@ struct GameResources::Impl {
         pickCandidates.clear();worldTargetTest={};targetProbeKind="none";targetClosePressed=targetNextPressed=targetLookPressed=targetDuelPressed=targetApproachPressed=false;
         targetName.clear();targetLevel=0;
         targetRevision=targetMetadataRevision=~0u;targetPickSuccesses=0;
-        characterView.Destroy();characterModel={};localBodyTiming={};quickAttackEffect.reset();remoteQuickAttackEffects.clear();localRollTrail.reset();remoteRollTrails.clear();localPoisonCloud.reset();remotePoisonClouds.clear();modelError.clear();modelSha.clear();modelRace=0;
+        characterView.Destroy();characterModel={};localBodyTiming={};quickAttackEffect.reset();remoteQuickAttackEffects.clear();localRollTrail.reset();remoteRollTrails.clear();localDragonShot.reset();localDragonRoar.reset();lightningCalls.clear();dragonDefenders.clear();localPoisonCloud.reset();remotePoisonClouds.clear();modelError.clear();modelSha.clear();modelRace=0;
         CancelTerrainEntry(false);
         terrainRecoveryPending=false;
         CancelNeighborLoad();neighborHits=neighborLoads=neighborRouteLoads=neighborGpuHits=neighborRejectedWindows=0;
@@ -902,6 +1018,7 @@ struct GameResources::Impl {
         ClearTerrainResources();
         collisionBlocks=cameraCollisionFrames=cameraCollisionProperty=0;cameraCollisionFraction=1;cameraEffectiveDistance=cameraUnobstructedDistance=0;
         terrainAttempted=false;terrainError.clear();
+        terrainEntryTurns=terrainEntryExtraBatches=0;
         terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=terrainCellPeakTransferBytes=waterPeakTransferBytes=0;
         selectStartPressed=worldBackPressed=false;observedWorldPackets=0;worldPacketReportPending=false;
         localPosition={};lastTarget={};route.clear();routeIndex=0;localHeight=heading=predictedDistance=0;
@@ -1067,7 +1184,9 @@ struct GameResources::Impl {
         const auto fail=[&](){failure="Catálogo de actores inválido";return false;};
         if(catalog.HasParseError()||!catalog.IsObject()||!catalog.HasMember("format")||!catalog["format"].IsString()||
            !catalog.HasMember("models")||!catalog["models"].IsArray()||
-           catalog["models"].Empty()||catalog["models"].Size()>64)return fail();
+           catalog["models"].Empty()||catalog["models"].Size()>88)return fail();
+        const bool companions=catalog.HasMember("companions")&&catalog["companions"].IsTrue();
+        prepared.streamModels=companions;
         const std::string format=catalog["format"].GetString();
         const bool declaredBounds=format=="m2actors-v6";
         const bool measured=declaredBounds||format=="m2actors-v5";
@@ -1150,6 +1269,13 @@ struct GameResources::Impl {
                 asset.files.push_back({clip,"actors/"+relative,animation["sha256"].GetString(),static_cast<std::size_t>(size),clipIndex});
             }
             if(asset.files.size()!=animations.MemberCount())return fail();
+            if(companions&&races[0].GetUint()>=20101&&races[0].GetUint()<=20109){
+                for(const std::string gait:LocalLocomotion){
+                    auto& track=asset.saddles[gait];
+                    if(!ReadAssetBytes(manager,"riders/"+key+"-"+gait+".m2attach",bytes,failure,128032,&cancelled)||
+                       !m2::model::DecodeAttachment(bytes.data(),bytes.size(),track,failure)||track.hands!=1)return fail();
+                }
+            }
             if(!declaredBounds){
                 ActorView::Clips clips;
                 if(!ReadActorClips(manager,asset,clips,failure,&cancelled))return false;
@@ -1209,7 +1335,9 @@ struct GameResources::Impl {
     }
     std::string TargetKind()const {const auto* actor=SelectedActor();return !actor?"none":m2::net::IsPlayerActor(*actor)?"player":m2::net::IsCombatTargetType(actor->type)?"enemy":"npc";}
     Rect TargetRect()const {
-        const float top=scale>0?std::max(72.f,(safeContent.top-originY)/scale+12.f):72.f;
+        // Keep the board below the 49-unit compass even with transient system bars.
+        const float top=scale>0?std::max({72.f,(safeContent.top-originY)/scale+12.f,
+                                        (HudSafeArea()[1]-originY)/scale+72.f}):72.f;
         const auto* actor=SelectedActor();
         return {322,top,380,actor?(m2::net::IsPlayerActor(*actor)?
             (game.World().arenaMode==m2::net::ArenaMode::None?114.f:68.f):actor->type==1?123.f:114.f):68.f};
@@ -1226,6 +1354,7 @@ struct GameResources::Impl {
     const char* TargetDuelLabel()const{
         const auto* actor=SelectedActor();
         if(!actor)return "";
+        if(actor->guildWarWithLocal)return "Guerra de gremios";
         switch(actor->duel){
         case m2::net::DuelState::Requested:return "Esperando respuesta";
         case m2::net::DuelState::Challenge:return "Aceptar duelo";
@@ -1237,8 +1366,8 @@ struct GameResources::Impl {
     bool HitTargetDuel(float x,float y)const{
         const auto* actor=SelectedActor();
         return TargetBoardVisible()&&game.World().arenaMode==m2::net::ArenaMode::None&&
-            actor&&m2::net::IsPlayerActor(*actor)&&!actor->dead&&actor->empire==game.World().empire&&
-            actor->duel!=m2::net::DuelState::Requested&&actor->duel!=m2::net::DuelState::Fighting&&
+            actor&&game.Target().vid==actor->vid&&m2::net::IsPlayerActor(*actor)&&!actor->dead&&actor->empire==game.World().empire&&
+            actor->duel!=m2::net::DuelState::Requested&&!actor->pvpFightWithLocal&&
             ManualEligible()&&Inside(TargetDuelRect(),x,y);
     }
     void ActivateTargetDuel(){
@@ -1255,6 +1384,54 @@ struct GameResources::Impl {
         return TargetBoardVisible()&&actor&&m2::net::IsCombatTargetType(actor->type)&&ManualEligible()&&Inside(TargetNextRect(),x,y);
     }
     Rect WorldStatusRect()const{return hudArtReady?MobileHud().bounds:HudRect(HudLayout().bounds);}
+    std::uint32_t duelNoticePressed=0,duelNoticeGeneration=0;
+    m2::net::DuelState duelNoticeState=m2::net::DuelState::None;
+    const m2::net::GameActor* DuelNotice()const{
+        if(!CanRecenterCamera()||game.Social().ArenaWar(terrainScene.Center().mapName))return nullptr;
+        const auto* selected=SelectedActor();
+        if(selected&&selected->pvpFightWithLocal)return nullptr;
+        const auto* rival=game.PendingDuel();
+        return rival&&rival!=selected?rival:nullptr;
+    }
+    const m2::net::GameActor* HitDuelNotice(float x,float y)const{
+        const auto box=CompassRect();
+        return box.w>0&&Inside(box,x,y)&&ManualEligible()?DuelNotice():nullptr;
+    }
+    void SelectDuelNotice(float x,float y){
+        const auto* rival=HitDuelNotice(x,y);
+        if(!rival||rival->vid!=duelNoticePressed||rival->generation!=duelNoticeGeneration||rival->duel!=duelNoticeState)return;
+        // Only request selection. Acceptance always needs another, acknowledged tap.
+        if(!game.SendTarget(rival->vid))return;
+        targetBoardArenaUpdate=game.World().arenaUpdates;
+        CancelQuestTravel();CancelLootApproach();CancelCombat();CancelNpcApproach();
+        StopMovement();SyncTargetView();
+    }
+    void DuelDiagnostics(std::ostringstream& out)const{
+        if(!qaTerrainControls||page!=4||scale<=0)return;
+        auto rect=[&](const char* key,Rect box){
+            out<<",\""<<key<<"\":["<<originX+box.x*scale<<','<<originY+box.y*scale<<','<<box.w*scale<<','<<box.h*scale<<']';
+        };
+        const auto* rival=DuelNotice();
+        const auto* actor=SelectedActor();
+        const auto compass=CompassRect();
+        if(rival&&compass.w>0)rect("duel_notice",compass);
+        if(const auto* last=game.LastArenaResult();last&&socialOpen&&guildTab&&!tradeTab&&game.Social().wars.empty()){
+            out<<",\"last_arena_type\":"<<last->type<<",\"last_arena_ours\":"<<last->ours
+               <<",\"last_arena_theirs\":"<<last->theirs;
+        }
+        if(const auto* war=game.Social().ArenaWar(terrainScene.Center().mapName);war&&compass.w>0){
+            const auto& hud=ArenaDisplay(*war);
+            rect("war_board",compass);
+            out<<",\"war_type\":"<<hud.type<<",\"war_our_progress\":"<<hud.ourProgress
+               <<",\"war_rival_progress\":"<<hud.rivalProgress<<",\"war_tracks\":"<<(hudArtReady&&hud.goal?"true":"false")
+               <<",\"war_goal\":"<<hud.goal<<",\"war_ours\":"<<hud.ours<<",\"war_theirs\":"<<hud.theirs
+               <<",\"war_carrier\":"<<(hud.carrying?"true":"false");
+        }
+        out<<",\"duel_notice_phase\":"<<(rival?int(rival->duel):0)
+           <<",\"duel_target_phase\":"<<(actor?int(actor->duel):0);
+        const auto action=TargetDuelRect();
+        if(HitTargetDuel(action.x+action.w/2,action.y+action.h/2))rect("duel_action",action);
+    }
     bool cameraCenterPressed=false;
     bool CanRecenterCamera()const{
         return WorldToolbarAvailable()&&!chatOpen&&characterView.Ready()&&terrainScene.Ready();
@@ -1387,7 +1564,7 @@ struct GameResources::Impl {
     bool WorldUiHit(float x,float y)const {
         const auto compass=CompassRect();
         const auto tracker=PinnedQuestRect();
-        return chatOpen||(WorldToolbarAvailable()&&Inside(ChatButton(),x,y))||
+        return chatOpen||(WorldToolbarAvailable()&&(Inside(ChatButton(),x,y)||Inside(PartyButton(),x,y)||Inside(FieldButton(),x,y)))||
             (CanRecenterCamera()&&Inside(CameraCenterButton(),x,y))||HitQuickPotion(x,y)>=0||
             (game.PlayerHud().LowHealth()&&Inside(LowHealthRect(),x,y))||
             (compass.w>0&&Inside(compass,x,y))||(tracker.w>0&&Inside(tracker,x,y))||HitDirectRoute(x,y)||
@@ -1430,7 +1607,16 @@ struct GameResources::Impl {
                 if(WorldUiHit((px-originX)/scale,(py-originY)/scale)||sx<.03f||sx>.97f||sy<.08f||sy>.90f||
                    m2::world::PickActor(terrainView.WorldToClip(),pickCandidates,sx,sy,width,height,12*scale)!=candidate.id)continue;
                 const auto found=game.Actors().find(candidate.id);if(found==game.Actors().end())continue;
-                next={px-4,py-4,8,8};kind=m2::net::IsCombatTargetType(found->second.type)?"enemy":"npc";break;
+                // ADB dispatch is asynchronous. A moving actor can leave the hit area
+                // before the tap arrives, turning selection into a ground movement.
+                const bool enemy=m2::net::IsCombatTargetType(found->second.type);
+                if(enemy){
+                    const auto pose=game.SampleActor(found->second);
+                    if(pose.moving||pose.dead)continue;
+                }
+                const bool player=m2::net::IsPlayerActor(found->second);
+                if(player&&game.SampleActor(found->second).moving)continue;
+                next={px-4,py-4,8,8};kind=player?"player":enemy?"enemy":"npc";break;
             }
         }
         if(std::abs(next.x-worldTargetTest.x)>1||std::abs(next.y-worldTargetTest.y)>1||next.w!=worldTargetTest.w||kind!=targetProbeKind){worldTargetTest=next;targetProbeKind=kind;Report();}
@@ -1439,9 +1625,12 @@ struct GameResources::Impl {
         std::uint64_t changes=0;for(const auto& model:actorView.Stats().clips)for(const auto& clip:model.second)changes+=clip.second.frameChanges;return changes;
     }
     void BeginActorFrame(){
+        remotePlayersVisible=remoteActorPasses=0;
+        remoteAuraRings=remoteSupportMask=remoteAuraBatches=0;
         actorView.BeginFrame();
         remoteGearView.BeginFrame();
         groundView.BeginFrame();
+        visiblePlayers.clear();
         frameActors.clear();
         frameDarkSummonRaces={};
         frameActorRenders.clear();
@@ -1456,8 +1645,9 @@ struct GameResources::Impl {
             const auto& actor=entry.second;
             frameActors.push_back({&actor,{},false,{},{}});
             if(m2::net::IsDarkSummonRace(actor.race))frameDarkSummonRaces[actor.race-m2::net::DarkSummonMaleRace]=true;
-            if(!actorWanted&&m2::net::IsSelectableActorType(actor.type)){
-                const auto race=actorRaces.find(actor.race);
+            if(!actorWanted&&(m2::net::IsSelectableActorType(actor.type)||m2::net::VisibleHorse(actor))){
+                const auto horse=m2::net::VisibleHorse(actor);
+                const auto race=actorRaces.find(horse?horse:actor.race);
                 actorWanted=race!=actorRaces.end()&&race->second==actorDecodeJob->key;
             }
             if((!playerWanted||!equipmentWanted)&&m2::net::IsPlayerActor(actor)&&!actor.dead){
@@ -1465,7 +1655,7 @@ struct GameResources::Impl {
                 if(!equipmentWanted)equipmentWanted=WantsRemoteEquipment(actor);
             }
         }
-        if(!actorWanted)CancelUnneededPreparation(ModelUpload::Actor,*actorDecodeJob->cancelled);
+        if(!actorWanted&&actorDecodeJob->key!=MountedKey())CancelUnneededPreparation(ModelUpload::Actor,*actorDecodeJob->cancelled);
         if(!playerWanted)CancelUnneededPreparation(ModelUpload::Player,*remotePlayerJob->cancelled);
         if(!equipmentWanted)CancelUnneededPreparation(ModelUpload::Equipment,*remoteEquipmentJob->cancelled);
     }
@@ -1533,14 +1723,23 @@ struct GameResources::Impl {
         }
         std::vector<m2::model::ActorModelRequest> requests;
         std::map<std::string_view,std::size_t> requestIndices;
+        const auto mount=actorAssets.find(MountedKey());
+        if(mount!=actorAssets.end()&&!unavailableActorModels.count(mount->first)){
+            const auto retry=actorModelRetries.find(mount->first);
+            if(retry==actorModelRetries.end()||now>=retry->second){
+                requestIndices.emplace(mount->first,requests.size());
+                requests.push_back({mount->first,-2.f,mount->second.gpuBytes});
+            }
+        }
         const auto local=ActorPosition();
         const auto selectedVid=game.Target().requestedVid;
         const std::string* selectedModel=nullptr;
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
             const auto vid=actor.vid;
-            const auto race=actorRaces.find(actor.race);
-            if(race==actorRaces.end()||!m2::net::IsSelectableActorType(actor.type))continue;
+            const auto horse=m2::net::VisibleHorse(actor);
+            const auto race=actorRaces.find(horse?horse:actor.race);
+            if(race==actorRaces.end()||(!horse&&!m2::net::IsSelectableActorType(actor.type)))continue;
             const auto& key=race->second;
             if(unavailableActorModels.count(key))continue;
             const auto retry=actorModelRetries.find(key);
@@ -1563,6 +1762,7 @@ struct GameResources::Impl {
             else requests[entry->second].priority=std::min(requests[entry->second].priority,priority);
         }
         const auto plan=m2::model::PlanActorModels(std::move(requests),ActorView::DefaultGpuBudget,ActorView::MaxResidentModels);
+        for(const auto& key:plan)actorView.MarkNeeded(key);
         if(pendingActorUpload){
             const auto& key=pendingActorUpload->Key();
             const bool selectedFirst=selectedModel&&!plan.empty()&&plan.front()==*selectedModel&&
@@ -1650,13 +1850,15 @@ struct GameResources::Impl {
     }
 #include "RemoteEquipment.inc"
 #include "RemotePlayers.inc"
-    void DrawActors() {
+    struct ActorCandidate {FrameActor* item;float priority;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
+    std::vector<ActorCandidate> actorCandidates;
+    void DrawActors(const m2fxgl::State& entry) {
         actorsVisible=npcsVisible=enemiesVisible=actorsUnsupported=actorsCulled=0;
         PruneDarkSummonCasts();
         actorFrustumCulls=actorBudgetCulls=0;enemyAttackingVisible=enemyHurtVisible=enemyDeadVisible=0;actorPlacements.clear();pickCandidates.clear();
         for(auto it=actorClocks.begin();it!=actorClocks.end();)if(!game.Actors().count(it->first))it=actorClocks.erase(it);else ++it;
-        struct Candidate {FrameActor* item;float priority;m2::world::ActorPickCandidate bounds;ActorVisual visual;};
-        std::vector<Candidate> candidates;
+        auto& candidates=actorCandidates;
+        candidates.clear();
         for(auto& item:frameActors){
             const auto& actor=*item.actor;
             auto visual=FindActorVisual(actor);
@@ -1667,6 +1869,17 @@ struct GameResources::Impl {
             if(!ground){++actorsCulled;continue;}
             const auto& asset=*visual.asset;
             m2::world::ActorPickCandidate bounds{actor.vid,{x,-y,*ground},asset.minimum,asset.maximum,pose.rotation,true};
+            if(const auto mount=m2::net::VisibleHorse(actor)){
+                const auto key=actorRaces.find(mount);
+                if(key!=actorRaces.end()&&actorView.HasModel(key->second)){
+                    const auto& horse=actorAssets.at(key->second);
+                    for(unsigned axis=0;axis<3;++axis){
+                        bounds.minimum[axis]=std::min(bounds.minimum[axis],horse.minimum[axis]);
+                        bounds.maximum[axis]=std::max(bounds.maximum[axis],horse.maximum[axis]);
+                    }
+                    bounds.maximum[2]=std::max(bounds.maximum[2],horse.maximum[2]+asset.maximum[2]*.5f);
+                }
+            }
             for(auto& axis:bounds.minimum)axis*=actor.renderScale;
             for(auto& axis:bounds.maximum)axis*=actor.renderScale;
             if(!m2::world::ActorIntersectsFrustum(terrainView.WorldToClip(),bounds)){++actorsCulled;++actorFrustumCulls;continue;}
@@ -1675,46 +1888,81 @@ struct GameResources::Impl {
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.priority==b.priority?a.item->actor->vid<b.item->actor->vid:a.priority<b.priority;});
         std::set<std::uint32_t> visible;
-        const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();
+        // Consecutive ordinary actors share the same depth and texture state.
+        std::optional<CharacterView::DrawPass> actorPass;
         for(const auto& candidate:candidates){
             if(actorsVisible>=96){++actorsCulled;++actorBudgetCulls;continue;}
             const auto& actor=*candidate.item->actor;
             const auto& visual=candidate.visual;
             const auto& key=visual.key;
             if(!visual.view->HasModel(key)){++actorsCulled;++actorBudgetCulls;continue;}
-            const auto& [motion,body,weapon,animation]=ResolveActorFrame(*candidate.item,visual);
+            const auto& [motion,body,weapon,animation,mountKey,mountPose]=ResolveActorFrame(*candidate.item,visual);
             if(!animation)continue;
             const auto& clip=motion.clip;
             const double elapsed=motion.elapsed;
             const float x=candidate.item->placement->x,y=candidate.item->placement->y;
             const auto tint=ActorTint(x,y);
             {
-                CharacterView::DrawPass pass(width,height);
+                if(!actorPass){actorPass.emplace(width,height,&entry);++remoteActorPasses;}
+                auto& pass=*actorPass;
+                const bool mounted=mountPose&&actorView.DrawPrepared(mountKey,*mountPose,terrainView.WorldToClip(),
+                    body.position,body.heading,width,height,tint,nullptr,&pass);
                 if(!visual.view->DrawPrepared(key,*animation,terrainView.WorldToClip(),body.position,body.heading,
                                               width,height,tint,body.tilt?&*body.tilt:nullptr,&pass))continue;
                 CountActorTint(tint);
+                if(mounted){++remoteRiderDraws;++horseDraws;remoteHorseRace=actor.mountVnum;
+                    if(clip.rfind("attack_ride_",0)==0&&actor.basicSwing.step>=1&&actor.basicSwing.step<=3)
+                        remoteRideMask|=1u<<(actor.basicSwing.step-1);}
+                if(actor.race>=36001&&actor.race<=36005){lastPetRace=actor.race;++petDraws;}
+                if(actor.race>=20101&&actor.race<=20109)++horseDraws;
                 for(std::size_t hand=0;hand<weapon.count;++hand)
-                    remoteGearView.DrawAttached(weapon.key,terrainView.WorldToClip(),body.position,body.heading,
-                                                weapon.hands[hand],width,height,tint,&pass);
+                    if(remoteGearView.DrawAttached(weapon.key,terrainView.WorldToClip(),body.position,body.heading,
+                                                weapon.hands[hand],width,height,tint,&pass)&&mounted)++remoteMountedGearDraws;
             }
-            if(clip=="maryeong"){
-                DrawRemoteDarkStrikePrep(actor,elapsed,body);
-                DrawRemoteSpiritStrikePrep(actor,elapsed,body);
+            const bool player=m2::net::IsPlayerActor(actor);
+            if(player)visiblePlayers.push_back(candidate.item);
+            // Keep idle players and locomotion in the geometry pass. Effects
+            // that outlive their cast still need their draw and expiry logic.
+            const auto needsEffects=[&]{
+                using namespace m2::net;
+                if(ActorHasAffect(actor,DispelAffectFlag))return true;
+                if(!player||actor.race%4==0)return false;
+                if(clip!="idle"&&clip!="walk"&&clip!="run")return true;
+                if(actor.classProjectile.skill==FlyingTalismanSkillId&&
+                   std::uint32_t(frameActorTime-actor.classProjectile.startedMs)<=1750u)return true;
+                return actor.buffCast.skill==FlameSpiritSkillId||ActorHasAffect(actor,FearAffectFlag)||
+                    remoteFear.count(actor.vid)||remoteAmbushEffects.count(actor.vid)||
+                    remoteFlameSpirits.count(actor.vid)||remoteDarkProtection.count(actor.vid)||
+                    remoteDarkSummonCasts.count(actor.vid);
+            };
+            if(needsEffects()){
+                actorPass.reset();
+                {
+                    m2fxgl::EffectPass preparation(&entry);
+                    if(clip=="maryeong"){
+                        DrawRemoteDarkStrikePrep(actor,elapsed,body);
+                        DrawRemoteSpiritStrikePrep(actor,elapsed,body);
+                    }
+                    if(clip=="geomhwan")DrawRemoteDarkOrbPrep(actor,elapsed,body);
+                    if(clip=="pabeop")DrawRemoteDispelPrep(actor,elapsed,body);
+                    DrawRemoteFlyingTalismanPrep(actor);
+                    if(clip=="shoot"){
+                        DrawRemoteLightningShotPrep(actor,elapsed,body);
+                        if(actor.classProjectile.skill==m2::net::LightningClawSkillId)
+                            DrawLightningClawPrep(actor.race,actor.classProjectile.grade,elapsed,body);
+                    }
+                }
+                if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
+                DrawRemoteAmbushEffects(actor,motion,body);
+                if(clip=="hwayeom")DrawRemoteFlameStrikeEffects(actor,elapsed,body);
+                TrackRemoteDragonSwirl(actor,body,clip);
+                DrawRemoteFlameSpiritSummon(actor,body,clip,elapsed);
+                DrawRemoteFlameSpirit(actor,body);
+                DrawRemoteDarkProtection(actor,body);
+                DrawRemoteDarkSummonCast(actor,body,clip);
+                DrawRemoteFear(actor,body,clip);
+                DrawRemoteDispelAura(actor,motion,body);
             }
-            if(clip=="geomhwan")DrawRemoteDarkOrbPrep(actor,elapsed,body);
-            if(clip=="pabeop")DrawRemoteDispelPrep(actor,elapsed,body);
-            DrawRemoteFlyingTalismanPrep(actor);
-            if(clip=="shoot")DrawRemoteLightningShotPrep(actor,elapsed,body);
-            if(clip=="hwajo")DrawRemoteFireArrowPrep(actor,elapsed,body);
-            DrawRemoteAmbushEffects(actor,motion,body);
-            if(clip=="hwayeom")DrawRemoteFlameStrikeEffects(actor,elapsed,body);
-            TrackRemoteDragonSwirl(actor,body,clip);
-            DrawRemoteFlameSpiritSummon(actor,body,clip,elapsed);
-            DrawRemoteFlameSpirit(actor,body);
-            DrawRemoteDarkProtection(actor,body);
-            DrawRemoteDarkSummonCast(actor,body,clip);
-            DrawRemoteFear(actor,body,clip);
-            DrawRemoteDispelAura(actor,motion,body);
             visible.insert(actor.vid);auto bounds=candidate.bounds;bounds.enabled=!actor.dead;
             if(!actor.dead)pickCandidates.push_back(bounds);
             float sx=0,sy=0;
@@ -1725,6 +1973,8 @@ struct GameResources::Impl {
             if(m2::net::IsCombatTargetType(actor.type)){if(clip=="walk")++enemyWalkDraws;else if(clip=="run")++enemyRunDraws;
                 else if(clip=="attack"||clip=="attack2"||clip=="attack3"){++enemyAttackDraws;++enemyAttackingVisible;}else if(clip=="damage"){++enemyDamageDraws;++enemyHurtVisible;}else if(clip=="dead"){++enemyDeadDraws;++enemyDeadVisible;}}
         }
+        remotePlayersVisible=static_cast<unsigned>(visiblePlayers.size());
+        candidates.clear();
         actorVisibleLast=std::move(visible);
     }
     std::int32_t GlobalX()const{return terrainScene.Center().baseX+std::int32_t(std::lround(localPosition.x));}
@@ -1743,9 +1993,14 @@ struct GameResources::Impl {
         const m2::world::CollisionVec to{x,-y,ground+torsoHeight};
         return WorldRayBlocked(from,to);
     }
-    bool CollisionStepFree(m2::world::TerrainPoint from,m2::world::TerrainPoint to)const {
+    bool CollisionStepFree(m2::world::TerrainPoint from,m2::world::TerrainPoint to,unsigned* wall=nullptr)const {
         float a=0,b=0;if(!WorldHeight(from.x,from.y,a)||!WorldHeight(to.x,to.y,b))return false;
-        m2::world::CollisionHit hit;return !worldCollision.Sweep({from.x,-from.y,a+100},{to.x,-to.y,b+100},40,hit)&&!treeCollision.Sweep({from.x,-from.y,a+100},{to.x,-to.y,b+100},40,hit);
+        m2::world::CollisionHit hit;
+        if(worldCollision.Sweep({from.x,-from.y,a+100},{to.x,-to.y,b+100},40,hit)){
+            if(wall)*wall=hit.property;
+            return false;
+        }
+        return !treeCollision.Sweep({from.x,-from.y,a+100},{to.x,-to.y,b+100},40,hit);
     }
     bool WorldPath(m2::world::TerrainPoint from,m2::world::TerrainPoint to,std::vector<m2::world::TerrainPoint>& out,std::string& error)const {
         return terrainScene.Path(from,to,out,error,[this](auto a,auto b){return CollisionStepFree(a,b);});
@@ -1787,7 +2042,9 @@ struct GameResources::Impl {
         const float elapsed=lastMovement.time_since_epoch().count()?std::max(0.f,std::chrono::duration<float>(now-lastMovement).count()):0.f;
         const float delta=std::min(elapsed,.1f);
         lastMovement=now;
-        camera.Update(delta);
+        const auto clockUs=std::chrono::duration_cast<std::chrono::microseconds>(now-modelStarted).count();
+        visualSeconds=visualClock.Step(clockUs)*1e-6;
+        camera.Update(visualClock.DeltaUs()?float(visualClock.DeltaUs())*1e-6f:delta);
         const auto& world=game.World();
         if(world.positionUpdates!=seenPositionUpdates){
             seenPositionUpdates=world.positionUpdates;
@@ -1814,7 +2071,8 @@ struct GameResources::Impl {
         const float speedFactor=std::clamp(world.points[19]/100.f,0.f,3.f);
         // Timed impact packets use real elapsed time, including slow frames.
         if(bowAttack.Active())modelSeconds=bowModelStarted+std::max(0.,std::chrono::duration<double>(now-bowWallStarted).count())*bowSpeed;
-        else if(strike.Active())modelSeconds+=elapsed*strikeSpeed;
+        // A touch can start a strike between updates. Exclude time before that touch.
+        else if(strike.Active())modelSeconds=StrikeModelTime(now);
         else if(skillAnimating&&(classSkillMotionEnds||skillAnimation=="daejin"||skillAnimation=="geompung"))modelSeconds+=elapsed;
         else modelSeconds+=delta*(moving?speedFactor:1.f);
         if(!moving)return;
@@ -1846,13 +2104,14 @@ struct GameResources::Impl {
         for(const auto& direction:directions){
             const m2::world::TerrainPoint target{localPosition.x+350*direction[0],localPosition.y+350*direction[1]};
             std::vector<m2::world::TerrainPoint> path;std::string failure;float z=0,sx=0,sy=0;
-            if(!WorldPath(localPosition,target,path,failure)||path.size()>10||!WorldHeight(target.x,target.y,z)||
+            if(!WorldHeight(target.x,target.y,z)||
                !m2::world::ProjectTerrain(terrainView.WorldToClip(),target.x,-target.y,z,sx,sy))continue;
-            m2::world::TerrainPoint visible;
-            if(!terrainScene.Pick(terrainView.WorldToClip(),sx,sy,visible)||std::hypot(visible.x-target.x,visible.y-target.y)>8)continue;
             const float px=sx*width,py=sy*height,lx=(px-originX)/scale,ly=(py-originY)/scale;
             if(sx<.08f||sx>.92f||sy<.15f||sy>.85f||WorldUiHit(lx,ly)||
                m2::world::PickActor(terrainView.WorldToClip(),pickCandidates,sx,sy,width,height,12*scale))continue;
+            m2::world::TerrainPoint visible;
+            if(!WorldPath(localPosition,target,path,failure)||path.size()>10||
+               !terrainScene.Pick(terrainView.WorldToClip(),sx,sy,visible)||std::hypot(visible.x-target.x,visible.y-target.y)>8)continue;
             worldWalkTest={px-8,py-8,16,16};Report();return;
         }
     }
@@ -1877,18 +2136,30 @@ struct GameResources::Impl {
             if(axis){target.y=edge+direction*250;target.x+=offset;}else{target.x=edge+direction*250;target.y+=offset;}
             if(std::hypot(target.x-localPosition.x,target.y-localPosition.y)>2400)continue;
             std::vector<m2::world::TerrainPoint> path;std::string failure;float z=0,sx=0,sy=0;
-            if(!WorldPath(localPosition,target,path,failure)||path.size()>45||!WorldHeight(target.x,target.y,z)||
+            if(!WorldHeight(target.x,target.y,z)||
                !m2::world::ProjectTerrain(terrainView.WorldToClip(),target.x,-target.y,z,sx,sy))continue;
-            m2::world::TerrainPoint visible;
-            if(!terrainScene.Pick(terrainView.WorldToClip(),sx,sy,visible)||std::hypot(visible.x-target.x,visible.y-target.y)>8)continue;
             const float px=sx*width,py=sy*height,lx=(px-originX)/scale,ly=(py-originY)/scale;
             if(sx<.04f||sx>.96f||sy<.12f||sy>.85f||WorldUiHit(lx,ly)||
                m2::world::PickActor(terrainView.WorldToClip(),pickCandidates,sx,sy,width,height,12*scale))continue;
+            m2::world::TerrainPoint visible;
+            if(!WorldPath(localPosition,target,path,failure)||path.size()>45||
+               !terrainScene.Pick(terrainView.WorldToClip(),sx,sy,visible)||std::hypot(visible.x-target.x,visible.y-target.y)>8)continue;
             worldSeamTest={px-8,py-8,16,16};Report();return;
         }
     }
-    using TerrainPacks=std::array<const PackReader*,7>;
-    TerrainPacks MapPacks()const{return {&root,&outdoorA,&outdoorB,&outdoorC,&outdoorA3,&outdoorB3,&outdoorC3};}
+    struct TerrainPacks {
+        AAssetManager* manager;
+        std::array<const PackReader*,7> original;
+    };
+    TerrainPacks MapPacks()const{return {activity?activity->assetManager:nullptr,
+        {&root,&outdoorA,&outdoorB,&outdoorC,&outdoorA3,&outdoorB3,&outdoorC3}};}
+    static bool CityMap(const std::string& map){
+        return map=="metin2_map_a1"||map=="metin2_map_a3"||map=="metin2_map_b1"||
+               map=="metin2_map_b3"||map=="metin2_map_c1"||map=="metin2_map_c3";
+    }
+    static std::string MapCatalog(const std::string& map,const std::string& group){
+        return CityMap(map)?group+"/manifest.json":"regions/"+group+".json";
+    }
     static m2::world::ResourceReader TerrainReader(const TerrainPacks& packs,std::map<std::string,std::string>& observed,
                                                   const std::atomic_bool* cancelled=nullptr){
         return [packs,&observed,cancelled](const std::string& pack,const std::string& entry,std::vector<std::uint8_t>& bytes,std::string& failure){
@@ -1896,8 +2167,13 @@ struct GameResources::Impl {
             constexpr std::array<std::string_view,7> names{
                 "root.pck","OutdoorA1.pck","OutdoorB1.pck","OutdoorC1.pck","OutdoorA3.pck","OutdoorB3.pck","OutdoorC3.pck"};
             const auto found=std::find(names.begin(),names.end(),pack);
-            if(found==names.end()){failure="Mapa fuera de esta fase del port";return false;}
-            if(!packs[found-names.begin()]->Read(entry,bytes,&failure))return false;
+            if(pack=="regions"||(pack=="root.pck"&&entry=="atlasinfo.txt")){
+                const auto path=pack=="regions"?"regions/"+entry:std::string("regions/atlas.txt");
+                if(!ReadAssetBytes(packs.manager,path,bytes,failure,4*1024*1024,cancelled))return false;
+            }else{
+                if(found==names.end()){failure="Mapa fuera de esta fase del port";return false;}
+                if(!packs.original[found-names.begin()]->Read(entry,bytes,&failure))return false;
+            }
             if(cancelled&&cancelled->load(std::memory_order_relaxed))return false;
             observed[pack+":"+entry]="{\"entry\":"+Quote(entry)+",\"pack\":"+Quote(pack)+",\"resource_bytes\":"+
                 std::to_string(bytes.size())+",\"resource_sha256\":"+Quote(Hash(bytes.data(),bytes.size()))+"}";
@@ -1916,7 +2192,7 @@ struct GameResources::Impl {
     static bool ReadTerrainMaterials(AAssetManager* manager,const std::string& map,TerrainEnvironment& result,
                                      std::string& failure,const std::atomic_bool* cancelled){
         std::vector<std::uint8_t> bytes;
-        if(!ReadAssetBytes(manager,"terrain-materials/manifest.json",bytes,failure,1024*1024,cancelled))return false;
+        if(!ReadAssetBytes(manager,MapCatalog(map,"terrain-materials"),bytes,failure,1024*1024,cancelled))return false;
         rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2terrain-materials-v1"||!d.HasMember("maps")||!d["maps"].IsObject()||!d["maps"].HasMember(map.c_str())||!d["maps"][map.c_str()].IsArray()||d["maps"][map.c_str()].Empty()||d["maps"][map.c_str()].Size()>32){failure="Catálogo de materiales de terreno incompatible";return false;}
         result.materialsSha=Hash(bytes.data(),bytes.size());
@@ -1941,10 +2217,18 @@ struct GameResources::Impl {
         if(!ReadAssetBytes(manager,"skybox/"+map+".m2sky",bytes,failure,1112,cancelled)||
            !m2::world::DecodeSkyEnvironment(bytes.data(),bytes.size(),sky,failure)||
            !SkyView::PrepareGeometry(std::move(sky),result.sky,failure)||
-           !ReadAssetBytes(manager,"skybox/clouds_zone01.tga",bytes,failure,1024*1024,cancelled)||
+           !ReadAssetBytes(manager,CityMap(map)?"skybox/clouds_zone01.tga":"skybox/"+map+".cloud",bytes,failure,1024*1024,cancelled)||
            !m2::assets::DecodeTexture(bytes.data(),bytes.size(),result.clouds,failure,4*1024*1024,cancelled)||
            !ReadAssetBytes(manager,"fog/manifest.json",bytes,failure,65536,cancelled))return false;
         result.fogSha=Hash(bytes.data(),bytes.size());
+        if(result.sky.environment.textured){
+            for(unsigned i=0;i<result.sky.faces.size();++i){
+                m2::assets::DecodedTexture face;
+                if(!ReadAssetBytes(manager,"skybox/"+map+".face"+std::to_string(i)+".dds",bytes,failure,524416,cancelled)||
+                   !m2::assets::DecodeTexture(bytes.data(),bytes.size(),face,failure,4*1024*1024,cancelled)||
+                   !result.sky.SetFace(i,face,failure))return false;
+            }
+        }
         return ReadAssetBytes(manager,"fog/"+map+".m2fog",bytes,failure,36,cancelled)&&
             m2::world::DecodeFogEnvironment(bytes.data(),bytes.size(),result.fog,failure);
     }
@@ -1954,6 +2238,7 @@ struct GameResources::Impl {
         if(progress==SkyView::LoadProgress::Failed)return MapInstallProgress::Failed;
         const auto& map=terrainScene.Center().mapName;
         terrainMaterialsSha=std::move(result.materialsSha);
+        result.sky.faces={};
         skySha=std::move(result.skySha);skyMap=map;skyStarted=std::chrono::steady_clock::now();
         fogSha=std::move(result.fogSha);fogMap=map;fogEnvironment=result.fog;
         return MapInstallProgress::Complete;
@@ -1970,7 +2255,7 @@ struct GameResources::Impl {
     static bool ReadBuildings(AAssetManager* manager,const std::string& map,PreparedBuildings& result,
                               std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
-        if(!ReadAssetBytes(manager,"world-objects/manifest.json",bytes,failure,4*1024*1024,cancelled))return false;
+        if(!ReadAssetBytes(manager,MapCatalog(map,"world-objects"),bytes,failure,4*1024*1024,cancelled))return false;
         result.manifestSha=Hash(bytes.data(),bytes.size());
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
@@ -1983,11 +2268,12 @@ struct GameResources::Impl {
         }
         const auto& scene=catalog["maps"][map.c_str()];
         if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||
-           scene["models"].Empty()||scene["models"].Size()>512){
+           scene["models"].Size()>512){
             failure="Escena de edificios incompatible";
             return false;
         }
-        if(!ReadAssetBytes(manager,"world-collision/manifest.json",bytes,failure,1024*1024,cancelled))return false;
+        if(scene["models"].Empty())return !CityMap(map);
+        if(!ReadAssetBytes(manager,MapCatalog(map,"world-collision"),bytes,failure,1024*1024,cancelled))return false;
         rapidjson::Document collision;
         collision.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(collision.HasParseError()||!collision.IsObject()||!collision.HasMember("world_manifest_sha256")||
@@ -2036,6 +2322,11 @@ struct GameResources::Impl {
             result.collision.Build(objects,attributes,failure,cancelled);
     }
     MapInstallProgress StepBuildings(PreparedBuildings& prepared){
+        if(prepared.meshes.empty()){
+            objectView.Destroy();worldCollision.Clear();objectsMap=terrainScene.Center().mapName;
+            objectsSha=std::move(prepared.manifestSha);collisionSha.clear();
+            return MapInstallProgress::Complete;
+        }
         if(!prepared.started){
             if(!objectView.Begin(terrainError))return MapInstallProgress::Failed;
             if(!objectView.SetLighting(backgroundLight)){
@@ -2057,12 +2348,23 @@ struct GameResources::Impl {
     }
     template<class View,class Prepared>
     MapInstallProgress UploadMapMeshes(View& view,Prepared& prepared){
-        constexpr unsigned MaxMeshesPerFrame=4;
+        // Let small meshes share a loading frame, never a recovery frame.
+        // Both limits apply to the entire batch including the texture pass.
+        const bool fastEntry=terrainEntryUpload&&!terrainEntryUpload->target.recoveryRevision;
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(4);
+        const unsigned maxMeshes=fastEntry?12u:4u;
         m2mapgl::TransferBudget budget{StreamedTransferBytesPerTurn,8};
         auto progress=view.StepTextures(prepared.images,budget,terrainError);
         if(progress==m2mapgl::Progress::Complete){
-            for(unsigned count=0;count<MaxMeshesPerFrame&&budget.bytes&&budget.operations&&
-                                 prepared.uploaded<prepared.meshes.size();++count){
+            unsigned extensions=0;
+            for(unsigned count=0;count<maxMeshes&&budget.bytes&&prepared.uploaded<prepared.meshes.size();++count){
+                if(!budget.operations){
+                    if(!fastEntry||extensions==2||std::chrono::steady_clock::now()>=deadline||
+                       streamingPaused.load(std::memory_order_relaxed))break;
+                    budget.operations=8;
+                    ++extensions;
+                    ++terrainEntryExtraBatches;
+                }
                 auto& mesh=prepared.meshes[prepared.uploaded];
                 progress=view.StepMesh(mesh,budget,terrainError);
                 if(progress!=m2mapgl::Progress::Complete)break;
@@ -2085,7 +2387,7 @@ struct GameResources::Impl {
     static bool ReadTrees(AAssetManager* manager,const std::string& map,PreparedTrees& result,
                           std::string& failure,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
-        if(!ReadAssetBytes(manager,"world-trees/manifest.json",bytes,failure,2*1024*1024,cancelled))return false;
+        if(!ReadAssetBytes(manager,MapCatalog(map,"world-trees"),bytes,failure,2*1024*1024,cancelled))return false;
         result.manifestSha=Hash(bytes.data(),bytes.size());
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
@@ -2097,10 +2399,11 @@ struct GameResources::Impl {
         }
         const auto& scene=catalog["maps"][map.c_str()];
         if(!scene.IsObject()||!scene.HasMember("models")||!scene["models"].IsArray()||
-           scene["models"].Empty()||scene["models"].Size()>128){
+           scene["models"].Size()>128){
             failure="Escena de árboles incompatible";
             return false;
         }
+        if(scene["models"].Empty())return !CityMap(map);
         const auto readTexture=[manager,cancelled](const std::string& name,std::vector<std::uint8_t>& data,std::string& error){
             return ReadAssetBytes(manager,"world-trees/"+name,data,error,16*1024*1024,cancelled);
         };
@@ -2128,6 +2431,11 @@ struct GameResources::Impl {
             result.collision.Build(objects,attributes,failure,cancelled);
     }
     MapInstallProgress StepTrees(PreparedTrees& prepared){
+        if(prepared.meshes.empty()){
+            treeView.Destroy();treeCollision.Clear();treesMap=terrainScene.Center().mapName;
+            treesSha=std::move(prepared.manifestSha);
+            return MapInstallProgress::Complete;
+        }
         if(!prepared.started){
             if(!treeView.Begin(terrainError))return MapInstallProgress::Failed;
             prepared.started=true;
@@ -2151,18 +2459,20 @@ struct GameResources::Impl {
         actorView.Destroy();ResetDarkSummonModels();ResetPlayerModels();ClearGroundView();
         streamActorModels=recoveringRequiredActors=false;unavailableActorModels.clear();actorModelRetries.clear();
         actorAssets.clear();actorRaces.clear();actorManifestSha.clear();
+        riderDraws=horseDraws=petDraws=lastPetRace=0;rideClip.clear();
+        remoteRiderDraws=remoteMountedGearDraws=mountedGearDraws=remoteHorseRace=remoteRideMask=0;
         targetLabels.clear();targetLabelsSha.clear();
         actorDefenseSpheres.clear();playerDefenseSpheres={};
     }
     void ClearTerrainResources(bool keepScene=false){
-        dynamicShadow.Destroy();dynamicShadowSha.clear();
+        shadowReusable=false;dynamicShadow.Destroy();dynamicShadowSha.clear();
         actorShadowCells.clear();actorShadowSha.clear();actorShadowMap.clear();
         actorShadowLocalTint={1,1,1};actorShadowTintedDraws=0;
         waterView.Destroy();waterAnimation.Reset();waterSha.clear();waterMap.clear();waterFogSplit=19200;
         treeView.Destroy();treesSha.clear();treesMap.clear();treeCollision.Clear();
         objectView.Destroy();objectsSha.clear();objectsMap.clear();worldCollision.Clear();collisionSha.clear();
         fogEnvironment={};fogSha.clear();fogMap.clear();backgroundLight={};characterLight={};
-        skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
+        portalGlow.Destroy();terrainCameraLift=0;skyView.Destroy();skySha.clear();skyMap.clear();skyStarted={};
         terrainView.Destroy();
         if(!keepScene)terrainScene.Clear();
         terrainMaterialsSha.clear();terrainShadowSha.clear();terrainShadowMap.clear();
@@ -2212,6 +2522,7 @@ struct GameResources::Impl {
     std::optional<TerrainEntryJob> terrainEntryJob;
     std::optional<TerrainEntryUpload> terrainEntryUpload;
     std::size_t terrainMapMeshPeakBytes=0,terrainCellPeakTransferBytes=0,waterPeakTransferBytes=0;
+    std::uint64_t terrainEntryTurns=0,terrainEntryExtraBatches=0;
     std::uint64_t terrainEntryCpuUs=0,terrainEntryPublishUs=0,terrainEntryUploadPeakUs=0,terrainEntryInstallPeakUs=0;
     const char* TerrainEntryStageName()const{
         if(!terrainEntryUpload)return terrainEntryJob?"preparing":"idle";
@@ -2261,11 +2572,11 @@ struct GameResources::Impl {
         return result;
     }
     static TerrainEntryResult PrepareTerrainEntry(AAssetManager* manager,const TerrainPacks& packs,
-                                                  std::int32_t x,std::int32_t y,const std::atomic_bool& cancelled){
+                                                  std::int32_t x,std::int32_t y,const std::atomic_bool& cancelled,bool upperTower){
         const auto started=std::chrono::steady_clock::now();
         TerrainEntryResult result;
         const auto read=TerrainReader(packs,result.resources,&cancelled);
-        result.ready=result.scene.Load(read,x,y,result.failure,&cancelled)&&
+        result.ready=result.scene.Load(read,x,y,result.failure,&cancelled,upperTower)&&
             ReadTerrainEntryResources(manager,result.scene.Center().mapName,result.scene.Cells(),result,cancelled)&&
             ReadActorCatalog(manager,result.scene.Center().mapName,result.actorCatalog,result.actorFailure,cancelled)&&
             ReadGroundCatalog(manager,result.groundCatalog,result.failure,cancelled)&&
@@ -2445,12 +2756,17 @@ struct GameResources::Impl {
             }
             records.merge(upload.prepared.resources);
             terrainEntryUpload.reset();
+            ReleaseLoadingPages();
             terrainAttempted=true;
             const auto& terrain=terrainScene.Center();
             const auto& world=game.World();
             const auto size=m2::world::MapTerrain::CellSize;
             localPosition=lastTarget={terrain.cellX*size+terrain.spawnX,terrain.cellY*size+terrain.spawnY};
-            localHeight=terrain.spawnHeight;seenPositionUpdates=world.positionUpdates;
+            // The static floor is already installed. Resolve it before the first
+            // frame, just as we do when the player takes a step.
+            localHeight=terrain.spawnHeight;
+            worldCollision.Height(localPosition.x,-localPosition.y,localHeight);
+            seenPositionUpdates=world.positionUpdates;
             modelRace=world.race;
             localBodyMode=LocalBodyMode::EnterWorld;
             WorldReport();GameReport();Report();
@@ -2475,8 +2791,12 @@ struct GameResources::Impl {
             return;
         }
         if(terrainEntryUpload){
-            if(!terrainEntryUpload->target.Matches(world,terrainScene))CancelTerrainEntry();
-            else if(terrainEntryUpload->stage==TerrainEntryStage::Cells)StepTerrainEntryCells();
+            if(!terrainEntryUpload->target.Matches(world,terrainScene)){
+                CancelTerrainEntry();
+                return;
+            }
+            ++terrainEntryTurns;
+            if(terrainEntryUpload->stage==TerrainEntryStage::Cells)StepTerrainEntryCells();
             else AdvanceTerrainInstall();
             return;
         }
@@ -2509,6 +2829,7 @@ struct GameResources::Impl {
         }
         if(OutstandingModelPreparations()>=MaxOutstandingModelPreparations)return;
         try{
+            terrainEntryTurns=terrainEntryExtraBatches=0;
             terrainEntryCpuUs=terrainEntryPublishUs=terrainEntryUploadPeakUs=terrainEntryInstallPeakUs=terrainMapMeshPeakBytes=terrainCellPeakTransferBytes=waterPeakTransferBytes=0;
             auto cancelled=std::make_shared<std::atomic_bool>(false);
             auto* manager=activity?activity->assetManager:nullptr;
@@ -2528,8 +2849,8 @@ struct GameResources::Impl {
                         return PrepareTerrainRecovery(manager,map,cells,*cancelled);
                     });
             }else{
-                result=std::async(std::launch::async,[manager,packs=MapPacks(),x=world.x,y=world.y,cancelled]{
-                    return PrepareTerrainEntry(manager,packs,x,y,*cancelled);
+                result=std::async(std::launch::async,[manager,packs=MapPacks(),x=world.x,y=world.y,cancelled,upperTower=towerTransfer]{
+                    return PrepareTerrainEntry(manager,packs,x,y,*cancelled,upperTower);
                 });
             }
             terrainEntryJob.emplace(TerrainEntryJob{target,std::move(cancelled),std::move(result)});
@@ -2579,6 +2900,8 @@ struct GameResources::Impl {
             gamePort=config["game_port"].GetUint();
         }
         endpoint={config["host"].GetString(),static_cast<std::uint16_t>(config["auth_port"].GetUint())};
+        secondChannel=gamePort==11011 && config.HasMember("second_channel") &&
+                      config["second_channel"].IsBool() && config["second_channel"].GetBool();
         gameEndpoint={endpoint.address,static_cast<std::uint16_t>(gamePort)};
         game.EnableWorldTransfers(gamePort==11011?std::vector<std::uint16_t>{11011,11012,11013,11991}:
                                                   std::vector<std::uint16_t>{static_cast<std::uint16_t>(gamePort)});
@@ -2604,7 +2927,14 @@ struct GameResources::Impl {
         acceptEdits=true;editing=field;authMessage.clear();quickLoginFocus=0;
         m2::input::Show(activity,field,field==m2::input::Field::Username?username:password,field==m2::input::Field::Password,field==m2::input::Field::Username?19:16);
     }
+    bool pauseHandled=false;
     void CancelEntry(bool background) {
+        // Java posts BACKGROUND before NativeActivity reports APP_CMD_PAUSE.
+        // Either can arrive first on the render thread. Cancel the session once.
+        if(background && streamingPaused.load(std::memory_order_relaxed)){
+            if(pauseHandled && page!=3 && page!=4 && !game.Connected() && !auth.Busy())return;
+            pauseHandled=true;
+        }
         entryPhase=EntryPhase::Idle;rosterPreviews.clear();slotButtons={};selectionError.clear();
         ResetCharacterCreation();
         CloseWorldMenu();
@@ -2619,11 +2949,41 @@ struct GameResources::Impl {
         m2::input::Clear(activity);authMessage.clear();AuthReport();GameReport();WorldReport();Report();
     }
     void Pump() {
+        if(!streamingPaused.load(std::memory_order_relaxed))pauseHandled=false;
         bool changed=false;
         for(auto& event:m2::input::Drain()) {
             switch(event.type) {
             case m2::input::EventType::Changed:
-                if(event.field==m2::input::Field::Chat){if(chatOpen&&editing==event.field)chatDraft=event.text;break;}
+                if(event.field==m2::input::Field::QuestAnswer){
+                    if(EditingQuest()&&QuestInputActive()){questDraft=event.text;questFeedback.clear();changed=true;}
+                    Erase(event.text);break;
+                }
+                if(event.field>=m2::input::Field::Yang){
+                    if(editing==event.field&&tradeTab){
+                        if(event.field==m2::input::Field::StorageKey){Erase(storageKey);storageKey=event.text;}
+                        else if(event.field==m2::input::Field::Yang)yangDraft=event.text;
+                        else shopTitle=event.text;
+                        marketConfirm.clear();changed=true;
+                    }
+                    if(event.field==m2::input::Field::StorageKey)Erase(event.text);
+                    break;
+                }
+                if(event.field==m2::input::Field::GuildName){
+                    if(editing==event.field&&game.Social().canFound){guildDraft=event.text;foundConfirm.clear();changed=true;}
+                    break;
+                }
+                if(event.field==m2::input::Field::WhisperPeer||event.field==m2::input::Field::WhisperBody){
+                    if(privateOpen&&editing==event.field){
+                        if(event.field==m2::input::Field::WhisperPeer)privatePeer=event.text;
+                        else privateBody=event.text;
+                        changed=true;
+                    }
+                    break;
+                }
+                if(event.field==m2::input::Field::Chat){
+                    if(chatOpen&&!privateOpen&&editing==event.field){chatDraft=event.text;changed=true;}
+                    break;
+                }
                 if(event.field==m2::input::Field::InventorySearch){
                     if(inventoryOpen&&EditingInventorySearch()){SetInventorySearch(event.text);changed=true;WorldReport();}
                     break;
@@ -2638,11 +2998,16 @@ struct GameResources::Impl {
                 ++editRevisions;changed=true;break;
             case m2::input::EventType::Next:if(page==2)BeginEdit(m2::input::Field::Password);break;
             case m2::input::EventType::Done:
-                if(event.field==m2::input::Field::Chat)SendChat();
+                if(event.field==m2::input::Field::QuestAnswer){
+                    if(EditingQuest()){FinishQuestEdit();changed=true;}
+                    break;
+                }
+                if(event.field==m2::input::Field::WhisperBody&&editing==event.field)SendPrivate();
+                else if(event.field==m2::input::Field::Chat&&!privateOpen&&editing==event.field)SendChat();
                 else if((event.field==m2::input::Field::Username||event.field==m2::input::Field::Password)&&page==2)StartAuth();
                 break;
             case m2::input::EventType::Hidden:
-                if(event.field==editing){editing=m2::input::Field::None;if(event.field==m2::input::Field::InventorySearch)WorldReport();}
+                if(event.field==editing){editing=m2::input::Field::None;if(event.field==m2::input::Field::InventorySearch)WorldReport();ReadPrivate();}
                 changed=true;break;
             case m2::input::EventType::Insets:CancelChatGesture();imeVisible=event.imeVisible;imeBottom=event.imeVisible?event.imeBottomPx:0;changed=true;break;
             case m2::input::EventType::SystemInsets:
@@ -2676,6 +3041,11 @@ struct GameResources::Impl {
         SyncDamageFeedback();
         SyncTargetDefeatFeedback();
         if(chatOpen&&!WorldToolbarAvailable())CloseChat();
+        if(SyncParty())changed=true;
+        if(SyncPrivate())changed=true;
+        if(SyncSocial())changed=true;
+        SyncCommerce(changed);
+        SyncField(changed);
         if(SyncChat())changed=true;
         if(settingsOpen&&(page!=4||game.GetState()!=m2::net::GameState::World||WorldActionModal()||NpcModal()))
             CloseSettings();
@@ -2693,7 +3063,10 @@ struct GameResources::Impl {
             const bool resumeQuest=questTravel&&travel.phase==m2::net::QuestRoutePhase::Resuming&&
                 IsShinsooQuestPortal(travel.map,travel.goalMap)&&
                 m2::world::MapTerrain::SupportsPosition(reader,transfer.x,transfer.y,travel.goalMap);
+            const bool upperTower=terrainScene.Ready()&&terrainScene.Center().mapName=="metin2_map_deviltower1"
+                &&m2::net::TowerLanding(transfer.x,transfer.y);
             ResetWorld(resumeQuest,supported);
+            towerTransfer=upperTower;
             if(!resumeQuest)game.StopQuestRoute();
             if(supported){
                 qaTerrainControls=m2::input::TestInputEnabled();
@@ -2752,6 +3125,12 @@ struct GameResources::Impl {
             observedWorldPackets=game.World().packetsReceived;
             worldPacketReportPending=true;
         }
+        if(fieldOpen&&fieldTab==4){
+            const int room=TowerFloor();
+            if(room!=reportedTowerRoom){
+                reportedTowerRoom=room;fieldConfirm.clear();fieldNotice.clear();changed=true;
+            }
+        }else reportedTowerRoom=-1;
         if(changed)Report();
     }
 
@@ -2794,12 +3173,9 @@ struct GameResources::Impl {
         return bytes;
     }
     Texture Upload(d3dlite::Device& dev,const DecodedTexture& decoded) {
-        std::vector<std::uint32_t> argb(decoded.rgba.size()/4);
-        for(std::size_t i=0;i<argb.size();++i) {
-            const auto* p=decoded.rgba.data()+4*i;
-            argb[i]=(std::uint32_t(p[3])<<24)|(std::uint32_t(p[0])<<16)|(std::uint32_t(p[1])<<8)|p[2];
-        }
-        Texture out{dev.CreateTextureA8R8G8B8(decoded.width,decoded.height,argb.data()),decoded.width,decoded.height};
+        if(decoded.rgba.size()!=std::uint64_t(decoded.width)*decoded.height*4)
+            throw std::runtime_error("Textura RGBA incompleta");
+        Texture out{dev.CreateTextureRGBA(decoded.width,decoded.height,decoded.rgba.data()),decoded.width,decoded.height};
         if(!out.id)throw std::runtime_error("No se pudo subir la textura a GLES");
         return out;
     }
@@ -2853,6 +3229,33 @@ struct GameResources::Impl {
         }
         FT_Done_Face(face);FT_Done_FreeType(library);font=Upload(dev,atlas);
     }
+    // A batch only spans adjacent quads of one texture. Keep the original
+    // triangle-strip diagonal and draw order (in particular, text shadows).
+    struct QuadBatch {
+        const Impl& ui;
+        d3dlite::Device& dev;
+        unsigned texture;
+        Vertex vertices[6*32];
+        unsigned count=0;
+        QuadBatch(const Impl& owner,d3dlite::Device& device,const Texture& image)
+            :ui(owner),dev(device),texture(image.id){}
+        void Flush(){
+            if(!count)return;
+            dev.SetTexture(0,texture);
+            dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLELIST,count/3,vertices,sizeof(Vertex));
+            count=0;
+        }
+        void Add(const Sprite& sprite,Rect dest,std::uint32_t color=0xffffffff){
+            if(count==std::size(vertices))Flush();
+            if(ui.uiOpacity<1.f)color=(color&0x00ffffff)|(std::uint32_t(float(color>>24)*ui.uiOpacity)<<24);
+            const float x=ui.originX+dest.x*ui.scale,y=ui.originY+dest.y*ui.scale;
+            const float w=dest.w*ui.scale,h=dest.h*ui.scale;
+            auto* v=vertices+count;
+            v[0]={x,y,0,1,color,sprite.l,sprite.t};v[1]={x+w,y,0,1,color,sprite.r,sprite.t};
+            v[2]={x,y+h,0,1,color,sprite.l,sprite.b};v[3]=v[2];v[4]=v[1];
+            v[5]={x+w,y+h,0,1,color,sprite.r,sprite.b};count+=6;
+        }
+    };
     void Blit(d3dlite::Device& dev,const Sprite& sprite,Rect dest,std::uint32_t color=0xffffffff) const {
         if(uiOpacity<1.f)color=(color&0x00ffffff)|(std::uint32_t(float(color>>24)*uiOpacity)<<24);
         const float x=originX+dest.x*scale,y=originY+dest.y*scale,w=dest.w*scale,h=dest.h*scale;
@@ -2860,6 +3263,7 @@ struct GameResources::Impl {
                              {x,y+h,0,1,color,sprite.l,sprite.b},{x+w,y+h,0,1,color,sprite.r,sprite.b}};
         dev.SetTexture(0,sprite.texture.id);dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLESTRIP,2,quad,sizeof(Vertex));
     }
+    #include "JadeUi.inc"
     // A missing sprite is logged once and skipped instead of aborting the game.
     const Sprite* FindSprite(const std::string& key)const{
         const auto found=sprites.find(key);
@@ -2867,7 +3271,11 @@ struct GameResources::Impl {
         if(missingSprites.insert(key).second)__android_log_print(ANDROID_LOG_ERROR,"M2Assets","missing UI sprite: %s",key.c_str());
         return nullptr;
     }
-    void DrawSprite(d3dlite::Device& dev,const std::string& key,Rect r,std::uint32_t color=0xffffffff) const { if(const auto* s=FindSprite(key))Blit(dev,*s,r,color); }
+    void DrawSprite(d3dlite::Device& dev,const std::string& key,Rect r,std::uint32_t color=0xffffffff) const { if(key=="button"||key=="button_over"||key=="button_down"){
+        EnamelBar(dev,r,key=="button"?Enamel::Bronze:key=="button_over"?Enamel::Active:Enamel::Red,color);
+        return;
+    }
+    if(const auto* s=FindSprite(key))Blit(dev,*s,r,color); }
     void Background(d3dlite::Device& dev,const std::string& key) const {
         const auto& image=sprites.at(key);
         const float w=static_cast<float>(width),h=static_cast<float>(height);
@@ -2878,29 +3286,35 @@ struct GameResources::Impl {
     void Tile(d3dlite::Device& dev,const std::string& key,Rect r,float tileW,float tileH) const {
         const auto* found=FindSprite(key);if(!found)return;
         const auto& original=*found;
+        QuadBatch tiles(*this,dev,original.texture);
         for(float y=0;y<r.h;y+=tileH)for(float x=0;x<r.w;x+=tileW) {
             const float w=std::min(tileW,r.w-x),h=std::min(tileH,r.h-y);
             Sprite piece=original;
             piece.r=piece.l+(original.r-original.l)*w/tileW;
             piece.b=piece.t+(original.b-original.t)*h/tileH;
-            Blit(dev,piece,{r.x+x,r.y+y,w,h});
+            tiles.Add(piece,{r.x+x,r.y+y,w,h});
         }
+        tiles.Flush();
     }
     float TextWidth(const std::string& text,float fontScale=1) const {
         float width=0;for(unsigned c:Codepoints(text))width+=glyphs[c].advance*fontScale;return width;
     }
     void Text(d3dlite::Device& dev,const std::string& text,float center,float baseline,float fontScale=1,std::uint32_t color=0xffffe9bc) const {
-        const float textWidth=TextWidth(text,fontScale);
+        const auto codes=Codepoints(text);
+        float textWidth=0;
+        for(unsigned c:codes)textWidth+=glyphs[c].advance*fontScale;
+        QuadBatch letters(*this,dev,font);
         float x=center-textWidth/2;
-        for(unsigned c:Codepoints(text)) {
+        for(unsigned c:codes) {
             const auto& g=glyphs[c];
             if(g.w && g.h) {
                 Sprite glyph{font,float(g.x)/font.w,float(g.y)/font.h,float(g.x+g.w)/font.w,float(g.y+g.h)/font.h};
                 const Rect r{x+g.left*fontScale,baseline-g.top*fontScale,g.w*fontScale,g.h*fontScale};
-                Blit(dev,glyph,{r.x+1,r.y+1,r.w,r.h},color&0xff000000);Blit(dev,glyph,r,color);
+                letters.Add(glyph,{r.x+1,r.y+1,r.w,r.h},color&0xff000000);letters.Add(glyph,r,color);
             }
             x+=g.advance*fontScale;
         }
+        letters.Flush();
     }
     static Rect LoginTransform(Rect r) {return {512+(r.x-512)*2,400+(r.y-411.5f)*2,r.w*2,r.h*2};}
     void LoginNode(d3dlite::Device& dev,const PythonUiNode& node,Rect parent) {
@@ -2946,14 +3360,24 @@ struct GameResources::Impl {
     }
     void DrawLogin(d3dlite::Device& dev) const {
         const auto offset=LoginOffset();
+        const auto board=LoginRect(login.front().rect);
+        JadePanel(dev,{board.x-10,board.y-13,board.w+20,board.h+18});
+        Blit(dev,Jade(0,440,440,100),{board.x+board.w/2-162,board.y-50,324,74});
         for(const auto& node:login) {
             const bool isConnect=node.name=="LoginButton";
-            if(!node.sprite.empty()) {
-                const auto& key=((exitPressed && node.name=="LoginExitButton") || (connectPressed && isConnect)) && !node.down.empty()?node.down:node.sprite;
-                Blit(dev,sprites.at(key),LoginRect(node.rect),isConnect && !CanConnect()?0xff777777:0xffffffff);
+            const bool button=isConnect||node.name=="LoginExitButton";
+            if(button){
+                const bool pressed=isConnect?connectPressed:exitPressed;
+                EnamelBar(dev,LoginRect(node.rect),pressed?Enamel::Red:isConnect?Enamel::Active:Enamel::Bronze,
+                          isConnect&&!CanConnect()?0xffa5a5a5:0xffffffff);
             }
-            if(!node.text.empty())Text(dev,node.text,node.textCenter,node.baseline+offset,1.1f,isConnect && !CanConnect()?0xff999999:0xffdadada);
+            if(!node.text.empty())Text(dev,node.text,node.textCenter,node.baseline+offset,button?1.02f:.94f,
+                                       isConnect&&!CanConnect()?0xffbdb9aa:button?0xfffff0ca:0xfff6d69c);
             if(node.type=="editline") {
+                const bool active=(node.name=="ID_EditLine"&&editing==m2::input::Field::Username)||
+                                  (node.name=="Password_EditLine"&&editing==m2::input::Field::Password);
+                const Rect field=LoginRect(node.rect);
+                EnamelBar(dev,{field.x-6,field.y-1,field.w+12,field.h+2},active?Enamel::Focus:Enamel::Field);
                 std::string value=node.name=="ID_EditLine"?username:std::string(Codepoints(password).size(),'*');
                 const auto rect=LoginRect(node.rect);const float available=rect.w-8;
                 while(!value.empty() && TextWidth(value,1.05f)>available){std::size_t end=1;while(end<value.size() && (static_cast<unsigned char>(value[end])&0xc0)==0x80)++end;value.erase(0,end);}
@@ -3017,14 +3441,11 @@ struct GameResources::Impl {
         return keys[job%4];
     }
     void OriginalButton(d3dlite::Device& dev,const char* size,Rect r,const std::string& label,bool pressed,bool enabled=true)const{
-        const auto* sprite=FindSprite(std::string(size)+"_button_"+(pressed?"03":"01"));
-        if(!sprite){PillButton(dev,r,label,pressed,false,enabled);return;}
-        Blit(dev,*sprite,r,enabled?0xffffffff:0xff6e6e6e);
-        ButtonLabel(dev,r,label,.66f,enabled?0xfff3e6cc:0xff8f8a80);
+        (void)size;
+        PillButton(dev,r,label,false,pressed,enabled);
     }
-    void ParamSlot(d3dlite::Device& dev,const char* which,Rect r,const std::string& value)const{
-        if(const auto* slot=FindSprite(std::string("param_slot_")+which))Blit(dev,*slot,r);
-        else UiField(dev,r,false);
+    void ParamSlot(d3dlite::Device& dev,const char*,Rect r,const std::string& value)const{
+        UiField(dev,r,false);
         float size=.62f;const float w=TextWidth(value,size);if(w>r.w-8)size*=(r.w-8)/w;
         Text(dev,value,r.x+r.w/2,r.y+r.h/2+8.5f*size,size,0xfff3e6cc);
     }
@@ -3076,7 +3497,7 @@ struct GameResources::Impl {
         selectStart=at(14,249,180,25);
         selectExit=at(105,284,88,21);
         const bool canCreate=roster&&FreeCreationSlot()>=0;
-        if(character)PillButton(dev,selectStart,"Entrar",selectStartPressed,false,roster);
+        if(character)PillButton(dev,selectStart,"Entrar",selectStartPressed,true,roster);
         else PillButton(dev,selectStart,canCreate?"Crear personaje":"Sin espacio",selectStartPressed,false,canCreate);
         OriginalButton(dev,"large",selectExit,"Salir",selectExitPressed);
         if(roster){
@@ -3089,7 +3510,20 @@ struct GameResources::Impl {
     bool WorldTransferView()const{
         return game.WorldTransfer().pending||game.Code().rfind("WORLD_TRANSFER_",0)==0;
     }
+    // QA-only wall times on the render thread. No GPU fences or player data.
+    using FrameClock=std::chrono::steady_clock;
+    FrameClock::time_point frameStart{},previousFrameStart{};
     void DrawWorld(d3dlite::Device& dev) {
+        const bool profile=qaTerrainControls&&game.GetState()==m2::net::GameState::World;
+        auto mark=frameStart;
+        const auto stage=[&]()->long long{
+            if(!profile)return 0;
+            const auto now=FrameClock::now();
+            const auto us=std::chrono::duration_cast<std::chrono::microseconds>(now-mark).count();
+            mark=now;
+            return us;
+        };
+        const auto updateUs=stage();
         questMarkerVisible=lootMarkerVisible=false;
         if(WorldTransferView()){
             ResetFlameStrikeCamera();
@@ -3104,8 +3538,21 @@ struct GameResources::Impl {
             return;
         }
         terrainView.SetFog(fogEnvironment);actorView.SetFog(fogEnvironment);darkSummonView.SetFog(fogEnvironment);playerView.SetFog(fogEnvironment);remoteGearView.SetFog(fogEnvironment);groundView.SetFog(fogEnvironment);
-        auto eye=camera.EyeOffset();float eyeGround=0;
-        if(WorldHeight(localPosition.x+eye[0],localPosition.y-eye[1],eyeGround))eye[2]=std::max(eye[2],eyeGround-localHeight-80+120);
+        FrameFlagBase();
+        const auto cameraNow=std::chrono::steady_clock::now();
+        const float cameraDelta=cameraFrame.time_since_epoch().count()?std::clamp(std::chrono::duration<float>(cameraNow-cameraFrame).count(),0.f,.1f):0.f;
+        cameraFrame=cameraNow;
+        auto eye=camera.EyeOffset();
+        terrainCameraLift=m2::input::GroundClearance(std::hypot(eye[0],eye[1]),eye[2],terrainCameraLift,cameraDelta,
+            [&](float t,float& relative){
+                if(!terrainScene.Height(localPosition.x+eye[0]*t,localPosition.y-eye[1]*t,relative))return false;
+                relative-=localHeight;
+                return true;
+            });
+        eye[2]+=terrainCameraLift;
+        float eyeGround=0;
+        if(WorldHeight(localPosition.x+eye[0],localPosition.y-eye[1],eyeGround))
+            eye[2]=std::max(eye[2],eyeGround-localHeight+40.f);
         const m2::world::CollisionVec focus{localPosition.x,-localPosition.y,localHeight+80};
         m2::world::CollisionVec desired{focus[0]+eye[0],focus[1]+eye[1],focus[2]+eye[2]};m2::world::CollisionHit cameraHit;
         cameraCollisionFraction=1;cameraCollisionProperty=0;
@@ -3115,14 +3562,11 @@ struct GameResources::Impl {
         if(cameraBlocked){
             cameraCollisionFraction=cameraHit.fraction;cameraCollisionProperty=cameraHit.property;++cameraCollisionFrames;
         }
-        const auto cameraNow=std::chrono::steady_clock::now();
-        const float cameraDelta=cameraFrame.time_since_epoch().count()?std::clamp(std::chrono::duration<float>(cameraNow-cameraFrame).count(),0.f,.1f):0.f;
-        cameraFrame=cameraNow;
         const float cameraScale=camera.ResolveObstruction(cameraCollisionFraction,cameraDelta);
         for(auto& offset:eye)offset*=cameraScale;
         cameraEffectiveDistance=std::sqrt(eye[0]*eye[0]+eye[1]*eye[1]+eye[2]*eye[2]);
         terrainView.SetEyeOffset(eye);
-        frameActorTime=m2::net::GameClient::ActorTimeMs();frameActorSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-modelStarted).count();remoteBowStepBudget=4;
+        frameActorTime=m2::net::GameClient::ActorTimeMs();frameActorSeconds=visualSeconds;remoteBowStepBudget=4;
         auto renderFocus=ActorPosition();
         if(game.GetState()==m2::net::GameState::World&&terrainScene.Ready()){
             const auto wave=SampleFlameStrikeCamera(frameActorTime);
@@ -3132,79 +3576,188 @@ struct GameResources::Impl {
         const m2::world::CollisionVec cameraPosition{
             renderFocus[0]+eye[0],renderFocus[1]+eye[1],renderFocus[2]+80.f+eye[2]};
         terrainView.PrepareCamera(width,height);
+        const auto cameraUs=stage();
         BeginActorFrame();
         const auto ground=CollectGroundItems();
-        UpdateStreamedModels(ground);
+        const auto collectUs=stage();
+        // Uploads and scene passes share a single known EGL entry state.
+        std::optional<m2fxgl::State> worldEntry(std::in_place,width,height);
+        const auto setupUs=stage();
+        UpdateStreamedModels(ground,*worldEntry);
+        const auto streamUs=stage();
         characterView.SetTransitionClock(BowRootClock(std::chrono::steady_clock::now()));
         UpdateBowLocomotion();
-        const auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
+        auto renderPose=LocalCastRenderPose(LocalAttackRenderPose(),frameActorTime);
         const double quickAttackElapsed=modelSeconds-(classSkillMotionEnds-1.5);
         const bool hidden=skillAnimating&&characterView.CurrentAnimation()=="gungsin"&&
             quickAttackElapsed>=.061538&&quickAttackElapsed<.457692;
-        const auto localAnimation=hidden?std::nullopt:characterView.PreparePose(LocalPoseTime());
-        const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation):LocalWeaponFrame{};
-        DrawDynamicShadows(renderPose,localAnimation,localWeapon);
-        if(terrainView.Ready()){
-            terrainView.Draw(width,height);
-            objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment);
-            treeView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,cameraPosition,float(frameActorSeconds));
-            skyView.Draw(terrainView.WorldToClip(),width,height,std::chrono::duration<double>(std::chrono::steady_clock::now()-skyStarted).count());
-        }
-        DrawGroundItems(ground);
-        if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors();else pickCandidates.clear();
-        if(characterView.Ready()) {
-            const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
-            characterView.SetFog(fogEnvironment);
-            actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y);
-            if(localAnimation){
-                CharacterView::DrawPass pass(width,height);
-                characterView.DrawPrepared(*localAnimation,terrainView.WorldToClip(),renderPose.position,renderPose.heading,
-                                           width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr,&pass);
-                if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
-                DrawWeapon(renderPose,localWeapon,pass);
-            }
-            if(characterView.CurrentAnimation().rfind("attack",0)==0)++strikeDraws;
-            DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();DrawLocalLightningShotPrep(renderPose);DrawLocalFireArrowPrep(renderPose);DrawLocalAmbushEffects(renderPose);DrawLocalFlameStrikeEffects(renderPose);
-            DrawLocalFlameSpiritSummon(renderPose);
-            if(localFlameSpirit)DrawFlameSpiritOrbit(*localFlameSpirit,renderPose);
-            DrawDarkProtection(localDarkProtection,renderPose);
-            DrawLocalDarkSummonCast(renderPose);
-            DrawLocalFear(renderPose);
-            DrawLocalDispelAura(renderPose);
-            DrawSpinEffects();DrawPulseEffects();DrawStrikeEffects();DrawStompEffects();DrawSwordShotEffects();
-            const auto* skill=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
-            if(skill&&skill->clip&&characterView.CurrentAnimation()==skill->clip&&characterView.Stats().draws>previousBodyDraws){++offensiveDraws;if(weaponDraws>previousWeaponDraws&&weaponFrame==characterView.Stats().sampledFrame)++offensiveSyncedDraws;}
-            if(strike.Active()&&characterView.CurrentAnimation()==AttackClip(strikeStyle,strike.Step())&&characterView.Stats().draws>previousBodyDraws){
-                comboRenderMask|=1u<<strike.Step();
-                if(weaponDraws>previousWeaponDraws&&weaponFrame==characterView.Stats().sampledFrame)comboSyncMask|=1u<<strike.Step();
+        auto localAnimation=hidden?std::nullopt:characterView.PreparePose(LocalPoseTime());
+        const auto mountKey=MountedKey();
+        std::optional<CharacterView::PreparedPose> horsePose;
+        rideClip.clear();
+        if(localAnimation&&!mountKey.empty()&&actorView.HasModel(mountKey)){
+            const std::string gait=moving?(runMode?"run":"walk"):"idle";
+            const auto& tracks=actorAssets.at(mountKey).saddles;
+            const auto track=tracks.find(gait);
+            m2::model::FrameSample sample;
+            m2::model::Matrix4 seat;
+            if(track!=tracks.end()&&SampleRemoteHandFrame(track->second,frameActorSeconds,true,sample)&&
+               m2::model::SampleAttachment(track->second,sample,0,seat)){
+                const bool swinging=strike.Active()&&m2::input::MountedStyle(strikeStyle)&&
+                    characterView.CurrentAnimation()==AttackClip(strikeStyle,strike.Step());
+                auto rider=swinging?localAnimation:characterView.PrepareAnimation("ride_"+gait,frameActorSeconds,true,nullptr);
+                if(rider)horsePose=actorView.PrepareAnimation(mountKey,gait,frameActorSeconds,true,nullptr);
+                if(horsePose){localAnimation=std::move(rider);renderPose.tilt=seat;rideClip=swinging?characterView.CurrentAnimation():gait;}
             }
         }
-        DrawLocalBodyWarriorEffect();
-        DrawQuickAttackEffects();
-        DrawRollingDaggerEffects();
-        DrawPoisonCloudEffects();
-        DrawRemoteWarriorEffects();
-        DrawDragonSwirls(renderPose);
-        DrawDarkAuras();
-        DrawDarkAuraAim();
-        const auto waterPose=waterAnimation.Update(std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
-        waterView.Draw(terrainView.WorldToClip(),cameraPosition,width,height,fogEnvironment,waterFogSplit,waterPose);
-        objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,true);
+        const auto localWeapon=localAnimation?SampleLocalWeaponFrame(renderPose,*localAnimation,rideClip.rfind("attack_",0)==0?std::string{}:rideClip):LocalWeaponFrame{};
+        const auto poseUs=stage();
+        const auto prepareUs=cameraUs+collectUs+streamUs+poseUs;
+        long long shadowUs=0,terrainUs=0,objectsUs=0,treesUs=0,actorsUs=0,playerUs=0,waterUs=0;
+        long long skyUs=0,groundUs=0,charactersUs=0;
+        {
+            // Each subpass restores the same bindings before the next begins.
+            const auto& entry=*worldEntry;
+            const m2::world::CollisionVec origin{localPosition.x,-localPosition.y,localHeight};
+            const bool canReuse=shadowReusable && origin==lastShadowOrigin && !moving && !skillAnimating &&
+                !strike.Active() && !touchControls.StickHeld() && !touchControls.AttackHeld() &&
+                mountKey.empty() && dynamicShadow.Ready() && dynamicShadow.Texture()!=0;
+            const auto interval=previousFrameStart==FrameClock::time_point{}?0:
+                std::chrono::duration_cast<std::chrono::microseconds>(frameStart-previousFrameStart).count();
+            if(!shadowCadence.Step(interval,canReuse)){
+                DrawDynamicShadows(renderPose,localAnimation,localWeapon,&entry,mountKey,horsePose);
+                lastShadowOrigin=origin;
+            }
+            shadowUs=stage();
+            if(terrainView.Ready()){
+                const bool towerDeck=objectView.Ready()&&objectView.Stats().placements>0&&
+                    terrainScene.Center().mapName=="metin2_map_deviltower1"&&objectsMap==terrainScene.Center().mapName;
+                terrainView.Draw(width,height,&entry,towerDeck);
+                terrainUs=stage();
+                objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,false,&entry);
+                objectsUs=stage();
+                treeView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,cameraPosition,float(frameActorSeconds),&entry);
+                treesUs=stage();
+                skyView.Draw(terrainView.WorldToClip(),width,height,std::chrono::duration<double>(std::chrono::steady_clock::now()-skyStarted).count(),&entry);
+            }
+            skyUs=stage();
+            DrawGroundItems(ground,entry);
+            groundUs=stage();
+            if(game.GetState()==m2::net::GameState::World&&!actorAssets.empty())DrawActors(entry);else pickCandidates.clear();
+            charactersUs=stage();
+            actorsUs=skyUs+groundUs+charactersUs;
+            if(characterView.Ready()) {
+                const auto previousBodyDraws=characterView.Stats().draws,previousWeaponDraws=weaponDraws;
+                characterView.SetFog(fogEnvironment);
+                actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y);
+                if(localAnimation){
+                    CharacterView::DrawPass pass(width,height,&entry);
+                    const bool horseDrawn=horsePose&&actorView.DrawPrepared(mountKey,*horsePose,terrainView.WorldToClip(),
+                        renderPose.position,renderPose.heading,width,height,actorShadowLocalTint,nullptr,&pass);
+                    if(horseDrawn)++horseDraws;
+                    characterView.DrawPrepared(*localAnimation,terrainView.WorldToClip(),renderPose.position,renderPose.heading,
+                                               width,height,actorShadowLocalTint,renderPose.tilt?&*renderPose.tilt:nullptr,&pass);
+                    if(characterView.Stats().draws>previousBodyDraws)CountActorTint(actorShadowLocalTint);
+                    if(horseDrawn&&characterView.Stats().draws>previousBodyDraws)++riderDraws;
+                    const auto gearBefore=weaponDraws;
+                    DrawWeapon(renderPose,localWeapon,pass);
+                    if(horseDrawn&&weaponDraws>gearBefore)++mountedGearDraws;
+                }
+                if(characterView.CurrentAnimation().rfind("attack",0)==0)++strikeDraws;
+                {
+                    m2fxgl::EffectPass preparation(&entry);
+                    DrawLocalDarkStrikePrep(renderPose);DrawLocalSpiritStrikePrep(renderPose);
+                    DrawLocalDarkOrbPrep(renderPose);DrawLocalDispelPrep(renderPose);DrawLocalFlyingTalismanPrep();
+                    DrawLocalLightningShotPrep(renderPose);DrawLocalLightningClawPrep(renderPose);
+                }
+                DrawLocalFireArrowPrep(renderPose);DrawLocalAmbushEffects(renderPose);DrawLocalFlameStrikeEffects(renderPose);
+                DrawLocalFlameSpiritSummon(renderPose);
+                if(localFlameSpirit)DrawFlameSpiritOrbit(*localFlameSpirit,renderPose);
+                DrawDarkProtection(localDarkProtection,renderPose);
+                DrawLocalDarkSummonCast(renderPose);
+                DrawLocalFear(renderPose);
+                DrawLocalDispelAura(renderPose);
+                DrawSpinEffects();DrawPulseEffects();DrawStrikeEffects();DrawStompEffects();DrawSwordShotEffects();
+                const auto* skill=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
+                // Match the motion actually selected by StartOffensiveAnimation.
+                // Non-warrior projectiles use class clips instead of rule.clip.
+                const char* offensiveClip=skill?OriginalClassSkillMotion(skill->id):nullptr;
+                if(!offensiveClip&&skill)offensiveClip=skill->clip;
+                if(offensiveClip&&skillAnimating&&skillAnimation==offensiveClip&&
+                   characterView.CurrentAnimation()==offensiveClip&&characterView.Stats().draws>previousBodyDraws){
+                    ++offensiveDraws;
+                    if(weaponDraws>previousWeaponDraws&&weaponFrame==characterView.Stats().sampledFrame)
+                        ++offensiveSyncedDraws;
+                }
+                if(strike.Active()&&characterView.CurrentAnimation()==AttackClip(strikeStyle,strike.Step())&&characterView.Stats().draws>previousBodyDraws){
+                    comboRenderMask|=1u<<strike.Step();
+                    if(weaponDraws>previousWeaponDraws&&weaponFrame==characterView.Stats().sampledFrame)comboSyncMask|=1u<<strike.Step();
+                }
+            }
+            DrawLocalBodyWarriorEffect();
+            DrawQuickAttackEffects();
+            DrawRollingDaggerEffects();
+            {
+                m2fxgl::EffectPass poison(&entry);
+                DrawPoisonCloudEffects();
+            }
+            DrawDragonShots();
+            DrawDragonRoars();
+            DrawLightningCalls();
+            DrawGuildFlags();
+            DrawRemoteWarriorEffects();
+            DrawDragonSwirls(renderPose);
+            DrawDarkAuras();
+            DrawDarkAuraAim();
+            playerUs=stage();
+            const auto waterPose=waterAnimation.Update(std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()));
+            waterView.Draw(terrainView.WorldToClip(),cameraPosition,width,height,fogEnvironment,waterFogSplit,waterPose,&entry);
+            objectView.Draw(terrainView.WorldToClip(),terrainScene.Cells(),width,height,fogEnvironment,true,&entry);
+            portalGlow.Draw(skyMap,terrainView.WorldToClip(),localPosition.x,localPosition.y,visualSeconds,width,height,&entry);
+            worldEntry.reset();
+            waterUs=stage();
+        }
+        // Check time-sensitive melee events between the 3D scene and HUD.
+        UpdateRenderedStrike("after_scene");
+        const auto strikeUs=stage();
         frameCameraEye=cameraPosition;
+        dev.BeginUiPass();
         DrawWalkMarker(dev,frameCameraEye);
         DrawQuestWaypointMarker(dev,frameCameraEye);
         DrawLootApproachMarker(dev,frameCameraEye);
         DrawCombatTargetMarker(dev,frameCameraEye);
-        if(!camera.Active()){FindWalkTest();FindSeamTest();}
+        dev.EndUiPass();
+        const auto markersUs=stage();
+        // Route probes are only for automated movement tests. An arrival can
+        // start an attack in this frame. Leave both searches pending until idle.
+        if(!camera.Active()&&!strike.Active()&&!bowAttack.Active()&&!touchControls.AttackHeld()){
+            FindWalkTest();
+            FindSeamTest();
+        }
+        const auto routesUs=stage();
         FindTargetTest();
+        const auto targetUs=stage();
+        const auto probesUs=strikeUs+markersUs+routesUs+targetUs;
         float px=0,py=0;
         if(!characterView.Ready() && terrainView.ProjectSpawn(px,py) && scale>0 && px>=0 && px<=1 && py>=0 && py<=1)
             DrawSprite(dev,"world_position",{(px*width-originX)/scale-12,(py*height-originY)/scale-12,24,24});
-        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev,cameraPosition);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights(cameraPosition);DrawFlameSpiritProjectiles(renderPose);DrawExperienceFlights(dev);DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
+        DrawTargetedBasicSlash(dev,renderPose);DrawBasicBowFlight(dev,cameraPosition);DrawClassOffensiveEffect(dev,cameraPosition);DrawRemoteClassProjectiles(dev,cameraPosition);DrawRemoteBasicSwings(dev,cameraPosition);DrawRemoteMeleeSkills(dev);DrawBuffCue(dev);DrawRemoteSkillAuras(dev,cameraPosition);DrawFingerStrikeEffects();PruneAmbushEffects();DrawOriginalClassFlights(cameraPosition);DrawFlameSpiritProjectiles(renderPose);
+        const auto skillsUs=stage();
+        DrawExperienceFlights(dev);
+        const auto experienceUs=stage();
+        // Marker and effect work can span the start of a contact window.
+        // Recheck before opening the exclusive HUD pass, still on the game thread.
+        UpdateRenderedStrike("before_hud");
+        const auto beforeHudUs=stage();
+        const auto effectsUs=skillsUs+experienceUs+beforeHudUs;
+        dev.BeginUiPass(true);
+        DrawDamagePopups(dev);DrawPlayerHud(dev);DrawCompass(dev);
+        visiblePlayers.clear();
         frameActors.clear();
         frameActorRenders.clear();
         DrawTarget(dev);
         DrawCombatNotice(dev);
+        const auto indicatorsUs=stage();
         if(!terrainError.empty()) {
             Board(dev,{242,294,540,130});Text(dev,"No se pudo cargar este mapa",512,342,.85f);
             Text(dev,"Prueba con otra ubicación del personaje",512,385,.61f);
@@ -3225,17 +3778,20 @@ struct GameResources::Impl {
         if(CanRecenterCamera())NpcButton(dev,CameraCenterButton(),"Centrar cámara",cameraCenterPressed);
         DrawQuickPotions(dev);DrawDirectRoute(dev);DrawPinnedQuest(dev);
         if(settingsOpen)DrawSettings(dev);
+        dev.EndUiPass();
+        if(profile){
+            const auto controlsUs=stage();
+            const auto uiUs=effectsUs+indicatorsUs+controlsUs;
+            const long long frameUs=std::chrono::duration_cast<std::chrono::microseconds>(frameStart-previousFrameStart).count();
+            __android_log_print(ANDROID_LOG_INFO,"M2Frame",
+                "frame=%lld update=%lld prepare=%lld setup=%lld shadows=%lld terrain=%lld objects=%lld trees=%lld actors=%lld player=%lld water=%lld probes=%lld ui=%lld effects=%lld indicators=%lld controls=%lld sky=%lld ground_items=%lld characters=%lld"
+                " after_scene=%lld markers=%lld routes=%lld target_test=%lld skills=%lld experience=%lld before_hud=%lld camera=%lld collect=%lld stream=%lld pose=%lld hud_calls=%u hud_batches=%u visual_us=%lld",
+                frameUs,updateUs,prepareUs,setupUs,shadowUs,terrainUs,objectsUs,treesUs,actorsUs,playerUs,waterUs,probesUs,uiUs,effectsUs,indicatorsUs,controlsUs,skyUs,groundUs,charactersUs,
+                strikeUs,markersUs,routesUs,targetUs,skillsUs,experienceUs,beforeHudUs,cameraUs,collectUs,streamUs,poseUs,dev.UiSubmissions(),dev.UiBatches(),static_cast<long long>(visualClock.DeltaUs()));
+        }
     }
-    void ThinBoard(d3dlite::Device& dev,Rect r)const {
-        const Sprite solid{{0,1,1},0,0,1,1};Blit(dev,solid,{r.x+16,r.y+16,r.w-32,r.h-32},0x82000000);
-        Tile(dev,"target_line_top",{r.x+16,r.y,r.w-32,16},16,16);
-        Tile(dev,"target_line_bottom",{r.x+16,r.y+r.h-16,r.w-32,16},16,16);
-        Tile(dev,"target_line_left",{r.x,r.y+16,16,r.h-32},16,16);
-        Tile(dev,"target_line_right",{r.x+r.w-16,r.y+16,16,r.h-32},16,16);
-        DrawSprite(dev,"target_corner_lefttop",{r.x,r.y,16,16});
-        DrawSprite(dev,"target_corner_righttop",{r.x+r.w-16,r.y,16,16});
-        DrawSprite(dev,"target_corner_leftbottom",{r.x,r.y+r.h-16,16,16});
-        DrawSprite(dev,"target_corner_rightbottom",{r.x+r.w-16,r.y+r.h-16,16,16});
+    void ThinBoard(d3dlite::Device& dev,Rect r)const{
+        JadePanel(dev,r,true);
     }
     static const char* CameraDirectionLabel(m2::input::CameraDirection direction){
         switch(direction){
@@ -3313,7 +3869,14 @@ struct GameResources::Impl {
         const auto close=TargetCloseRect();DrawSprite(dev,targetClosePressed?"target_close_down":"target_close",{close.x+10,close.y+10,20,20});
         if(actor->type==1)NpcButton(dev,TalkRect(),pendingNpc?"Acercándose...":"Hablar",talkPressed);
         if(game.World().arenaMode==m2::net::ArenaMode::None&&m2::net::IsPlayerActor(*actor)&&actor->empire==game.World().empire)
-            NpcButton(dev,TargetDuelRect(),TargetDuelLabel(),targetDuelPressed);
+        {
+            const auto box=TargetDuelRect();
+            const bool active=actor->pvpFightWithLocal;
+            if(active||actor->duel==m2::net::DuelState::Requested||game.Target().vid!=actor->vid){
+                const auto status=game.Target().vid!=actor->vid?"Seleccionando...":TargetDuelLabel();
+                Text(dev,status,box.x+box.w/2,box.y+25,.70f,active?0xffffad80:0xffeed39d);
+            }else NpcButton(dev,box,TargetDuelLabel(),targetDuelPressed);
+        }
         if(m2::net::IsCombatTargetType(actor->type)){
             NpcButton(dev,TargetNextRect(),"Siguiente",targetNextPressed);
             NpcButton(dev,TargetLookRect(),"Mirar",targetLookPressed);
@@ -3341,16 +3904,8 @@ struct GameResources::Impl {
             Text(dev,std::to_string(hpPercent)+"%",gauge.x+gauge.w/2,r.y+53,.68f);
         }
     }
-    void Board(d3dlite::Device& dev,Rect r) const {
-        Tile(dev,"board_base",{r.x+16,r.y+16,r.w-32,r.h-32},128,128);
-        Tile(dev,"board_line_top",{r.x+32,r.y,r.w-64,32},128,32);
-        Tile(dev,"board_line_bottom",{r.x+32,r.y+r.h-32,r.w-64,32},128,32);
-        Tile(dev,"board_line_left",{r.x,r.y+32,32,r.h-64},32,128);
-        Tile(dev,"board_line_right",{r.x+r.w-32,r.y+32,32,r.h-64},32,128);
-        DrawSprite(dev,"board_corner_lefttop",{r.x,r.y,32,32});
-        DrawSprite(dev,"board_corner_righttop",{r.x+r.w-32,r.y,32,32});
-        DrawSprite(dev,"board_corner_leftbottom",{r.x,r.y+r.h-32,32,32});
-        DrawSprite(dev,"board_corner_rightbottom",{r.x+r.w-32,r.y+r.h-32,32,32});
+    void Board(d3dlite::Device& dev,Rect r)const{
+        JadePanel(dev,r,false);
     }
 #include "NpcUi.inc"
 #include "InventoryUi.inc"
@@ -3394,13 +3949,13 @@ struct GameResources::Impl {
         FinishModelUpload(kind,started);
         return pending;
     }
-    ActorView::UploadProgress StepStreamedModel(ModelUpload kind,ActorView& view,ActorView::PendingUpload& model,std::string& error){
+    ActorView::UploadProgress StepStreamedModel(ModelUpload kind,ActorView& view,ActorView::PendingUpload& model,std::string& error,const m2fxgl::State* entry=nullptr){
         const auto started=BeginModelUpload(kind);
-        const auto progress=view.StepPreparedUpload(model,StreamedTransferBytesPerTurn,error);
+        const auto progress=view.StepPreparedUpload(model,StreamedTransferBytesPerTurn,error,entry);
         FinishModelUpload(kind,started);
         return progress;
     }
-    void UpdateStreamedModels(const std::vector<GroundCandidate>& ground){
+    void UpdateStreamedModels(const std::vector<GroundCandidate>& ground,const m2fxgl::State& entry){
         modelUploadUsed=false;
         if(streamingPaused.load(std::memory_order_relaxed)||game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto first=nextModelUpload;
@@ -3412,11 +3967,11 @@ struct GameResources::Impl {
                     break;
                 case ModelUpload::Player: LoadVisiblePlayerModel(); break;
                 case ModelUpload::Equipment: LoadVisiblePlayerEquipment(); break;
-                case ModelUpload::Ground: UpdateGroundLoads(ground); break;
+                case ModelUpload::Ground: UpdateGroundLoads(ground,entry); break;
                 case ModelUpload::Summon: UpdateDarkSummonModels(); break;
                 case ModelUpload::LocalWeapon: UpdateLocalWeaponModel(); break;
                 case ModelUpload::LocalBody: UpdateLocalBody(); break;
-                case ModelUpload::Neighbor: AdvanceNeighborUpload(); break;
+                case ModelUpload::Neighbor: AdvanceNeighborUpload(entry); break;
                 case ModelUpload::Count: break;
             }
         }
@@ -3430,8 +3985,33 @@ struct GameResources::Impl {
         if(!cancelled.exchange(true,std::memory_order_relaxed))
             ++modelUploadStats[static_cast<std::size_t>(kind)].preparationCancelled;
     }
+    WorldMemoryPolicy memoryPolicy;
+    std::uint64_t idleEvictions=0,pressureTrims=0;
+    void MaintainModelCaches(){
+        const bool pressure=modelTrimRequested.load(std::memory_order_relaxed);
+        if(!pressure && page!=4)return;
+        const bool busy=!ready || terrainEntryJob || terrainEntryUpload || terrainRecoveryPending ||
+                        recoveringRequiredActors || OutstandingModelPreparations()!=0;
+        if(!memoryPolicy.Due(frameStart,busy,pressure))return;
+        if(pressure){
+            modelTrimRequested.exchange(false,std::memory_order_relaxed);
+            ++pressureTrims;
+            EvictUnusedModels();
+            diagnosticWriter.ReleasePages();
+            return;
+        }
+        auto released=streamActorModels?actorView.TrimColdModel():0;
+        if(!released){
+            released=remoteGearView.TrimColdModel();
+            if(released)PruneRemoteArmorAssets();
+        }
+        if(!released)released=groundView.TrimColdModel();
+        if(released){
+            ++idleEvictions;
+            modelTrimEvictedBytes+=released;
+        }
+    }
     void TrimModelCaches(){
-        ++modelCacheTrims;
         CancelTerrainEntry();
         CancelNeighborLoad();
         CancelLocalWeaponLoad();
@@ -3446,6 +4026,10 @@ struct GameResources::Impl {
         remoteEquipmentUpload.reset();
         groundUpload.reset();
         darkSummonModelUpload.reset();
+        EvictUnusedModels();
+    }
+    void EvictUnusedModels(){
+        ++modelCacheTrims;
         if(eglGetCurrentContext()==EGL_NO_CONTEXT)return;
         if(streamActorModels)modelTrimEvictedBytes+=actorView.TrimUnusedModels();
         modelTrimEvictedBytes+=remoteGearView.TrimUnusedModels();
@@ -3487,6 +4071,8 @@ struct GameResources::Impl {
         std::ostringstream out;
         out<<",\"streamed_model_preparation_limit\":"<<MaxOutstandingModelPreparations
            <<",\"streamed_model_cache_trims\":"<<modelCacheTrims
+           <<",\"streamed_model_idle_evictions\":"<<idleEvictions
+           <<",\"streamed_model_pressure_trims\":"<<pressureTrims
            <<",\"streamed_model_trim_evicted_bytes\":"<<modelTrimEvictedBytes
            <<",\"streamed_model_preparations\":"<<OutstandingModelPreparations()
            <<",\"streamed_model_preparations_peak\":"<<peakModelPreparations
@@ -3515,7 +4101,14 @@ struct GameResources::Impl {
 #include "WorldActionsUi.inc"
 #include "MobileControlsUi.inc"
 #include "PlayerHudUi.inc"
+#include "FieldUi.inc"
 #include "ChatUi.inc"
+#include "PartyUi.inc"
+#include "WhisperUi.inc"
+#include "SocialUi.inc"
+#include "CommerceUi.inc"
+#include "MarketUi.inc"
+#include "MarketDraw.inc"
 #include "DamageUi.inc"
 #include "CharacterUi.inc"
 #include "QuestJournalUi.inc"
@@ -3527,7 +4120,11 @@ struct GameResources::Impl {
 #include "RollingDaggerEffects.inc"
 #include "PoisonCloudEffects.inc"
 #include "EffectUi.inc"
+#include "GuildFlagUi.inc"
 #include "FingerStrikeEffects.inc"
+#include "DragonShotEffects.inc"
+#include "DragonRoarEffects.inc"
+#include "LightningCallEffects.inc"
 #include "AmbushEffects.inc"
 #include "DarkStrikeEffects.inc"
 #include "NinjaBowUi.inc"
@@ -3536,6 +4133,7 @@ struct GameResources::Impl {
 #include "DispelEffects.inc"
 #include "FlyingTalismanEffects.inc"
 #include "LightningShotEffects.inc"
+#include "LightningClawEffects.inc"
 #include "FireArrowEffects.inc"
 #include "DragonSwirl.inc"
 #include "FlameStrikeEffects.inc"
@@ -3581,7 +4179,7 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
     try {
         if(a.directory.empty())throw std::runtime_error("Falta el directorio privado de Android");
         a.LoadConnection();m2::input::ConfigureTestInput(activity);
-        a.Font(dev);a.LoadSettings();a.PrepareExperienceOrb(dev);a.PrepareDamageDigits(dev);a.PrepareHudArt(dev);a.PrepareClickArt(dev);
+        a.Font(dev);a.LoadSettings();a.PrepareExperienceOrb(dev);a.PrepareDamageDigits(dev);a.LoadJade(dev);a.PrepareHudArt(dev);a.PrepareClickArt(dev);
         a.Stage("ETC.pck",a.etc);a.Stage("icon.pck",a.icons);a.Stage("root.pck",a.root);
         a.Stage("uiscript.pck",a.scripts);a.Stage("locale.pck",a.locale);
         a.Stage("OutdoorA1.pck",a.outdoorA);a.Stage("OutdoorB1.pck",a.outdoorB);a.Stage("OutdoorC1.pck",a.outdoorC);a.Stage("OutdoorA3.pck",a.outdoorA3);
@@ -3611,6 +4209,10 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
         if(!a.LoadFingerStrikeEffects())throw std::runtime_error("Efectos de Golpe de dedo incompatibles: "+a.fingerStrikeError);
         if(!a.LoadAmbushEffects())throw std::runtime_error("Efectos de Emboscada incompatibles: "+a.ambushEffectError);
         if(!a.LoadPulseEffects())throw std::runtime_error("Efectos originales de Pulso incompatibles: "+a.pulseEffectError);
+        if(!a.LoadLightningClaw(a.error))throw std::runtime_error("Garra del relámpago incompatible: "+a.error);
+        if(!a.LoadLightningCall(a.error))throw std::runtime_error("Llamada del relámpago incompatible: "+a.error);
+        if(!a.LoadDragonRoar(a.error))throw std::runtime_error("Rugido del Dragón incompatible: "+a.error);
+        if(!a.LoadDragonShot(a.error))throw std::runtime_error("Disparo del Dragón incompatible: "+a.error);
         if(!a.LoadPoisonCloudEffects(a.error))throw std::runtime_error("Efectos de Nube tóxica incompatibles: "+a.error);
         if(!a.LoadRollingDaggerEffects(a.error))throw std::runtime_error("Efectos de Daga rodante incompatibles: "+a.error);
         if(!a.LoadQuickAttackEffects(a.error))throw std::runtime_error("Efectos de Ataque rápido incompatibles: "+a.error);
@@ -3749,6 +4351,8 @@ bool GameResources::Init(d3dlite::Device& dev,ANativeActivity* activity) {
             a.localBodyMode=a.armorKey.empty()?Impl::LocalBodyMode::RecoverBase:Impl::LocalBodyMode::RecoverArmor;
             a.modelError.clear();
         }
+        // Recreating the EGL context rebuilds the same large staging buffers.
+        ReleaseLoadingPages();
         a.ready=true;
         if(a.introStarted==Impl::PresentationClock::time_point{})a.introStarted=Impl::PresentationClock::now();
         __android_log_print(ANDROID_LOG_INFO,"M2Assets","original resources: PASS; packs=%zu resources=%zu; context=%d",a.packs.size(),a.records.size(),a.initializations);
@@ -3771,7 +4375,11 @@ void GameResources::Term() {
     a.JoinActorDecoding();
     a.JoinRemotePlayer();
     a.JoinRemoteEquipment();
-    a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.poisonBeamView.Destroy();a.poisonCloudView.Destroy();a.localPoisonCloud.reset();a.remotePoisonClouds.clear();a.rollView.Destroy();a.localRollTrail.reset();a.remoteRollTrails.clear();a.quickAttackView.Destroy();a.quickAttackEffect.reset();a.remoteQuickAttackEffects.clear();a.bodySkillView.Destroy();a.bodySkillStarted.reset();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close(); }
+    a.camera.CancelGesture();a.groundPressed=a.worldBackPressed=a.settingsButtonPressed=a.targetClosePressed=a.targetNextPressed=a.targetLookPressed=a.targetDuelPressed=a.targetApproachPressed=false;a.spinEffects.Destroy();a.pulseEffects.Destroy();a.fingerStrikeEffects.Destroy();a.ambushEffects.Destroy();a.ResetAmbushEffects();a.darkStrikeEffects.Destroy();a.spiritStrikeView.Destroy();a.darkOrbView.Destroy();a.dispelView.Destroy();a.ResetDispelAuras();a.darkStrikeFlightView.Destroy();a.darkStrikeParticleView.Destroy();a.flyingTalismanEffects.Destroy();a.flyingTalismanFlightView.Destroy();a.flyingTalismanImpactView.Destroy();a.lightningShotEffects.Destroy();a.lightningShotImpactView.Destroy();a.fireArrowEffects.Destroy();a.ninjaArrowView.Destroy();a.arrowImpactView.Destroy();a.repeatedFlightView.Destroy();a.ResetNinjaBow();a.flameStrikeEffects.Destroy();a.dragonSwirlView.Destroy();a.ResetDragonSwirls();a.flameSpiritEffects.Destroy();a.flameSpiritImpactEffects.Destroy();a.flameSpiritSummonEffects.Destroy();a.darkProtectionView.Destroy();a.fearView.Destroy();a.ResetFearEffects();a.darkAuraView.Destroy();a.darkAuraSmoke={};a.darkAuraSurfaces.clear();a.CancelDarkAuraAim();a.poisonBeamView.Destroy();for(auto& view:a.lightningClawViews)view.Destroy();a.lightningJumpVisuals.clear();a.lightningCallView.Destroy();a.lightningCalls.clear();a.dragonRoarView.Destroy();a.localDragonRoar.reset();a.dragonShotView.Destroy();a.localDragonShot.reset();a.dragonDefenders.clear();a.poisonCloudView.Destroy();a.poisonArrowView.Destroy();a.localPoisonCloud.reset();a.remotePoisonClouds.clear();a.rollView.Destroy();a.localRollTrail.reset();a.remoteRollTrails.clear();a.quickAttackView.Destroy();a.quickAttackEffect.reset();a.remoteQuickAttackEffects.clear();a.bodySkillView.Destroy();a.bodySkillStarted.reset();a.ResetGuildFlags();a.strikeEffects.Destroy();a.stompEffects.Destroy();a.swordShotView.Destroy();a.swordShotParticles.Destroy();a.spinEffectPlaying=false;a.rosterPreviews.clear();a.creationPreview.view.Destroy();a.creationPreviewRace=8;a.actorView.Destroy();a.darkSummonView.Destroy();a.ResetPlayerModels();a.weaponView.Destroy();a.characterView.Destroy();a.dynamicShadow.Destroy();a.actorShadowCells.clear();a.actorShadowSha.clear();a.actorShadowMap.clear();a.actorShadowLocalTint={1,1,1};a.actorShadowTintedDraws=0;a.waterView.Destroy();a.treeView.Destroy();a.objectView.Destroy();a.skyView.Destroy();a.terrainView.Destroy();a.ready=false;a.textures.clear();a.sprites.clear();a.font={};a.etc.Close();a.icons.Close();a.root.Close();a.locale.Close();a.scripts.Close();a.outdoorA.Close();a.outdoorB.Close();a.outdoorC.Close();a.outdoorA3.Close();a.outdoorB3.Close();a.outdoorC3.Close();a.playerPc.Close();a.playerPc2.Close();a.npcPack.Close();a.monsterPack.Close();
+    // Full allocator scan only while the surface is gone. Never on a live frame.
+    if(android_get_device_api_level()>=34)mallopt(M_PURGE_ALL,0);
+    else ReleaseLoadingPages();
+}
 void GameResources::Resize(int width,int height,const ARect& content) {
     auto& a=*impl_;if(width<=0 || height<=0)return;
     int l=std::clamp(content.left,0,width),t=std::clamp(content.top,0,height);
@@ -3790,8 +4398,10 @@ void GameResources::Resize(int width,int height,const ARect& content) {
 }
 void GameResources::Draw(d3dlite::Device& dev) {
     auto& a=*impl_;
+    a.previousFrameStart=a.frameStart;
+    a.frameStart=Impl::FrameClock::now();
     a.Pump();
-    if(modelTrimRequested.exchange(false,std::memory_order_relaxed))a.TrimModelCaches();
+    a.MaintainModelCaches();
     a.ReapCancelledActorDecode();
     a.ReapCancelledPlayerModel();
     a.ReapCancelledEquipment();
@@ -3834,11 +4444,11 @@ void GameResources::Draw(d3dlite::Device& dev) {
     if(a.page==0)a.DrawIntro(dev);
     else if(a.page==2){
         const float loginTime=float(Impl::Seconds(a.introStarted));
-        a.BackgroundZoom(dev,"python_background",1.02f+.02f*std::sin(loginTime*.12f));
+        const float shiftY=std::max(a.LoginOffset()*a.scale,-float(a.imeBottom));
+        a.BackgroundZoom(dev,"python_background",1.02f+.02f*std::sin(loginTime*.12f),shiftY);
         a.Vignette(dev,.8f);
         a.DrawEmbers(dev,loginTime,1.f,18);
         a.DrawLogin(dev);
-        a.DrawLoginTitle(dev,226+a.LoginOffset(),2.93f,1);
     }else if(a.page==3){
         a.Background(dev,"selection_background");
         a.DrawSelection(dev);
@@ -3851,7 +4461,7 @@ void GameResources::Draw(d3dlite::Device& dev) {
     a.FlushPeriodicWorldReport();
     dev.SetTexture(0,0);
 }
-void GameResources::Motion(m2::input::TouchAction action,int changedId,const std::vector<m2::input::TouchPoint>& touches) {
+void GameResources::Motion(m2::input::TouchAction action,int changedId,const std::vector<m2::input::TouchPoint>& touches,std::int64_t eventNs) {
     auto& a=*impl_;if(!a.ready||a.scale<=0)return;
     const bool wasMenuOpen=a.WorldMenuOpen();
     a.Pump();if((wasMenuOpen&&!a.WorldMenuOpen())||a.EntryBusy()||a.terrainRecoveryPending)return;
@@ -3875,6 +4485,7 @@ void GameResources::Motion(m2::input::TouchAction action,int changedId,const std
         }
     }
     const auto routed=a.touchControls.Touch(action,changedId,touches,layout);
+    if(!a.touchControls.AttackHeld())a.strike.ReleaseHold();
     if(routed.stickStarted)a.BeginStickInput();
     if(routed.stickReleased)a.SuspendManualMovement();
     if(routed.cameraEvent){
@@ -3891,7 +4502,7 @@ void GameResources::Motion(m2::input::TouchAction action,int changedId,const std
         if(result.finished){a.walkSearchAttempted=a.seamSearchAttempted=false;}
     }
     if(routed.target)a.CycleEnemy();
-    if(routed.attackStarted)a.StartTouchAttack();
+    if(routed.attackStarted)a.StartTouchAttack(eventNs);
     if(routed.skill>=0)a.UseSkillSlot(unsigned(routed.skill));
     if(action!=m2::input::TouchAction::Move){a.WorldReport();a.Report();}
 }
@@ -3904,7 +4515,7 @@ void GameResources::Input(int action,float x,float y) {
     if(a.page==4) {
         if(a.WorldMenuOpen()){a.WorldMenuInput(action,x,y);return;}
         if(a.settingsOpen){a.SettingsInput(action,x,y);return;}
-        if(a.chatOpen||a.chatPressed||(action==AMOTION_EVENT_ACTION_DOWN&&a.WorldToolbarAvailable()&&Inside(a.ChatButton(),x,y))){
+        if(a.chatOpen||a.chatPressed||(action==AMOTION_EVENT_ACTION_DOWN&&a.WorldToolbarAvailable()&&(Inside(a.ChatButton(),x,y)||Inside(a.PartyButton(),x,y)||Inside(a.FieldButton(),x,y)))){
             a.ChatInput(action,x,y);return;
         }
         if(a.WorldTransferView()){
@@ -3948,6 +4559,10 @@ void GameResources::Input(int action,float x,float y) {
         }
         if(action==AMOTION_EVENT_ACTION_DOWN){
             ++a.taps;a.skillMenuPressed=Inside(a.SkillsButtonRect(),x,y);a.settingsButtonPressed=Inside(a.SettingsButtonRect(),x,y);
+            a.duelNoticePressed=0;
+            if(const auto* notice=a.HitDuelNotice(x,y)){
+                a.duelNoticePressed=notice->vid;a.duelNoticeGeneration=notice->generation;a.duelNoticeState=notice->duel;
+            }
             a.cameraCenterPressed=a.CanRecenterCamera()&&Inside(a.CameraCenterButton(),x,y);
             a.directRouteStopPressed=a.HitDirectRoute(x,y);
             a.quickPotionPressed=a.HitQuickPotion(x,y);
@@ -3977,6 +4592,7 @@ void GameResources::Input(int action,float x,float y) {
             if(a.pinnedQuestPressed&&!a.HitPinnedQuestShortcut(x,y))a.pinnedQuestPressed=false;
             if(!Inside(a.SkillsButtonRect(),x,y))a.skillMenuPressed=false;
             if(!Inside(a.SettingsButtonRect(),x,y))a.settingsButtonPressed=false;
+            if(a.duelNoticePressed&&!a.HitDuelNotice(x,y))a.duelNoticePressed=0;
             if(!Inside(a.CameraCenterButton(),x,y))a.cameraCenterPressed=false;
             if(!a.HitDirectRoute(x,y))a.directRouteStopPressed=false;
             if(a.HitQuickPotion(x,y)!=a.quickPotionPressed)a.quickPotionPressed=-1;
@@ -3998,6 +4614,7 @@ void GameResources::Input(int action,float x,float y) {
             else if(a.lootButtonPressed&&Inside(a.LootButtonRect(),x,y))a.ActivateLootButton(a.lootButtonApproach);
             else if(a.inventoryPressed&&Inside(a.InventoryButtonRect(),x,y))a.OpenInventory();
             else if(a.settingsButtonPressed&&Inside(a.SettingsButtonRect(),x,y))a.OpenSettings();
+            else if(a.duelNoticePressed)a.SelectDuelNotice(x,y);
             else if(a.cameraCenterPressed&&a.CanRecenterCamera()&&Inside(a.CameraCenterButton(),x,y))a.RecenterCamera();
             else if(a.directRouteStopPressed&&a.HitDirectRoute(x,y))a.CancelDirectRoute();
             else if(a.quickPotionPressed>=0&&a.quickPotionPressed==a.HitQuickPotion(x,y))a.UseQuickPotion(unsigned(a.quickPotionPressed));
@@ -4082,7 +4699,8 @@ bool GameResources::Key(int key) {
     }
     if(a.WorldMenuOpen()){
         if(key==AKEYCODE_BACK||key==AKEYCODE_BUTTON_B)a.ActivateWorldMenu(1);
-        else if(key==AKEYCODE_DPAD_LEFT||key==AKEYCODE_DPAD_RIGHT||key==AKEYCODE_TAB)a.worldMenuFocus=3-a.worldMenuFocus;
+        else if(key==AKEYCODE_DPAD_LEFT||key==AKEYCODE_DPAD_RIGHT||key==AKEYCODE_TAB)a.worldMenuFocus=a.secondChannel?
+            1+(a.worldMenuFocus+(key==AKEYCODE_DPAD_LEFT?1:0))%3:3-a.worldMenuFocus;
         else if(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER||key==AKEYCODE_BUTTON_A)a.ActivateWorldMenu(a.worldMenuFocus);
         return true;
     }
@@ -4094,7 +4712,8 @@ bool GameResources::Key(int key) {
         a.CancelDarkAuraAim();a.WorldReport();a.Report();return true;
     }
     if(key==AKEYCODE_BACK) {
-        if(a.chatOpen){if(a.editing==m2::input::Field::Chat)m2::input::Hide(a.activity);else a.CloseChat();return true;}
+        if(a.chatOpen){if(a.EditingPrivate()||a.editing==m2::input::Field::Chat)m2::input::Hide(a.activity);else a.CloseChat();return true;}
+        if(a.EditingQuest()){a.FinishQuestEdit();return true;}
         if(a.EditingInventorySearch()){m2::input::Hide(a.activity);return true;}
         if(a.imeVisible || m2::input::KeyboardVisible()){m2::input::Hide(a.activity);a.editing=m2::input::Field::None;return true;}
         if(a.page==4&&a.journalOpen){if(a.journalObjectives)a.BackFromObjectives();else a.CloseJournal(true);return true;}
@@ -4126,10 +4745,15 @@ bool GameResources::Key(int key) {
         if(key==AKEYCODE_N){a.OpenCharacterCreation();return true;}
         if(key==AKEYCODE_DPAD_LEFT || key==AKEYCODE_DPAD_UP){a.StepSelection(-1);return true;}
         if(key==AKEYCODE_DPAD_RIGHT || key==AKEYCODE_DPAD_DOWN || key==AKEYCODE_TAB){a.StepSelection(1);return true;}
-        if(key==AKEYCODE_ENTER || key==AKEYCODE_DPAD_CENTER){a.StartWorld();return true;}
+        if(key==AKEYCODE_ENTER || key==AKEYCODE_DPAD_CENTER || key==AKEYCODE_BUTTON_A){
+            if(a.SelectedCharacter())a.StartWorld();else a.OpenCharacterCreation();
+            return true;
+        }
     }
     if(a.page==4){
         if(a.chatOpen){
+            if(a.partyOpen)return true;
+            if(a.privateOpen){if(key==AKEYCODE_ENTER)a.PrivateAction(a.privatePeer.empty()?21:22);return true;}
             if(key==AKEYCODE_ENTER)a.EditChat();
             else if(a.editing!=m2::input::Field::Chat){
                 if(key==AKEYCODE_H||key==AKEYCODE_BUTTON_Y){a.chatShowTime=!a.chatShowTime;a.Report();}
@@ -4155,7 +4779,7 @@ bool GameResources::Key(int key) {
             if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_DOWN)a.MoveSkillFocus(1);
             else if(key==AKEYCODE_DPAD_UP)a.MoveSkillFocus(-1);
             else if(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER)
-                a.ActivateSkillControl(a.skillFocus==actions?1:a.skillFocus%2?20+a.skillFocus/2:10+a.skillFocus/2);
+                a.ActivateSkillControl(a.CanVisitTeacher()?(a.skillFocus==2?1:30+a.skillFocus):a.skillFocus==actions?1:a.skillFocus%2?20+a.skillFocus/2:10+a.skillFocus/2);
             return true;
         }
         if(a.WorldActionModal()){a.WorldActionKey(key);return true;}
@@ -4184,6 +4808,10 @@ bool GameResources::Key(int key) {
                 return true;
             }
             const auto& d=a.game.NpcInteraction().dialogue;
+            if(d.prompt!=m2::net::QuestPrompt::None&&a.npcPage+1>=a.DialoguePages()){
+                if(d.prompt==m2::net::QuestPrompt::Text&&key==AKEYCODE_DPAD_CENTER)a.ActivateNpc(105);
+                return true;
+            }
             if(key==AKEYCODE_DPAD_DOWN||key==AKEYCODE_TAB){if(!d.choices.empty()){a.npcFocus=(a.npcFocus+1)%d.choices.size();a.npcPage=a.npcFocus/6;}return true;}
             if(key==AKEYCODE_DPAD_UP){if(!d.choices.empty()){a.npcFocus=(a.npcFocus+int(d.choices.size())-1)%d.choices.size();a.npcPage=a.npcFocus/6;}return true;}
             if(key==AKEYCODE_ENTER||key==AKEYCODE_DPAD_CENTER){a.ActivateNpc(d.choices.empty()?102:200+a.npcFocus);return true;}
@@ -4196,6 +4824,9 @@ bool GameResources::Key(int key) {
     }
     if(a.page==2){
         if(a.auth.Busy())return true;
+        if(a.secondChannel&&!a.imeVisible&&(key==AKEYCODE_DPAD_LEFT||key==AKEYCODE_DPAD_RIGHT)){
+            a.SwitchChannel();return true;
+        }
         const int controls=a.savedLogin.empty()?2:4;
         if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_DOWN||key==AKEYCODE_DPAD_UP){
             a.quickLoginFocus=(a.quickLoginFocus+(key==AKEYCODE_DPAD_UP?controls-1:1))%controls;return true;

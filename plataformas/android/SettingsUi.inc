@@ -56,6 +56,7 @@
         camera.SetSensitivity(SettingValue(Setting::Camera)/100.f);
         leftHanded=read("left-handed-controls",0)==1;
         combatHaptics=read("combat-haptics",0)==1;
+        privateChime=read("private-chime",1)!=0;
         tapToMove=read("tap-to-move",1)!=0;
         combatAimAssist=read(CombatAimSettingKey,1)!=0;
         for(unsigned i=0;i<StickRows.size();++i)

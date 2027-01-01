@@ -1,8 +1,7 @@
     bool characterOpen=false,characterMenuPressed=false;
     int characterPressed=-1,characterFocus=-1;
 
-    // One "Personaje" button opens a 700x560 window with two tabs:
-    // Estado (attributes and stats) and Habilidades (skills).
+    // Shared frame for Estado, Habilidades and Misiones.
     Rect CharacterButtonRect()const {return SkillsButtonRect();}
     Rect MenuWindowRect()const {
         const auto safe=HudSafeArea();
@@ -26,13 +25,21 @@
     }
     void DrawMenuTabs(d3dlite::Device& dev,unsigned active,bool pressedState,bool pressedSkills,bool pressedClose,bool pressedQuests=false)const{
         const auto r=MenuWindowRect();
-        const Sprite solid{{0,1,1},0,0,1,1};
         UiPanel(dev,r,20);
-        TabButton(dev,MenuTabRect(0),"Estado",pressedState,active==0,true,.74f);
-        TabButton(dev,MenuTabRect(1),"Habilidades",pressedSkills,active==1,true,.74f);
-        TabButton(dev,MenuTabRect(2),"Misiones",pressedQuests,active==2,true,.74f);
+        const bool pressed[]={pressedState,pressedSkills,pressedQuests};
+        const char* names[]={"Estado","Habilidades","Misiones"};
+        constexpr unsigned marks[]={5,3,6};
+        for(unsigned i=0;i<3;++i){
+            const auto box=MenuTabRect(i);
+            EnamelBar(dev,box,pressed[i]?Enamel::Red:active==i?Enamel::Active:Enamel::Bronze);
+            const float size=.72f;
+            const float x=box.x+(box.w-TextWidth(names[i],size)-38)/2;
+            Insignia(dev,{x,box.y+9,30,30},marks[i]);
+            Text(dev,names[i],x+38+TextWidth(names[i],size)/2,box.y+30,size,
+                 active==i?0xfffff3d0:0xffe9d8b9);
+        }
         RoundButton(dev,MenuCloseRect(),"X",pressedClose);
-        Blit(dev,solid,{r.x+20,r.y+74,r.w-40,1.5f},0x90b39560);
+        Ornament(dev,r.x+r.w/2,r.y+76,496);
     }
     void OpenCharacter() {
         if(skillsOpen)CloseSkills();
@@ -105,59 +112,72 @@
         const auto left=[&](const std::string& text,float x,float baseline,float size,std::uint32_t color=0xffffe9bc){
             Text(dev,text,x+TextWidth(text,size)/2,baseline,size,color);
         };
-        // Identity: portrait, name, class and level, EXP.
-        const Rect portrait{r.x+28,r.y+90,96,96};
-        if(world.race<8)DrawSprite(dev,"face"+std::to_string(world.race),{portrait.x+8,portrait.y+8,80,80});
-        DrawSprite(dev,"character_portrait_frame",portrait);
+        // Identity and experience. The portrait uses the selected race's live art.
+        JadePanel(dev,{r.x+22,r.y+89,314,106},true);
+        const Rect portrait{r.x+31,r.y+96,92,92};
+        Medal(dev,portrait,0);
+        if(world.race<8)ControlDisc(dev,sprites.at("face"+std::to_string(world.race)),
+                                  {portrait.x+15,portrait.y+15,62,62},0xffffffff);
         constexpr std::array<const char*,8> classes{{"Guerrero","Ninja","Sura","Chamán","Guerrera","Ninja","Sura","Chamán"}};
-        left(world.name,r.x+138,r.y+120,std::min(.86f,190.f/std::max(1.f,TextWidth(world.name))),0xfffff0d0);
-        left(std::string(world.race<8?classes[world.race]:"")+" · Nivel "+std::to_string(hud.level),r.x+138,r.y+150,.62f,0xffe5cb9b);
-        if(hudArtReady){
-            const Rect exp{r.x+138,r.y+164,192,18};
-            HudBar(dev,exp,hud.experienceFill,0xffe6b33a);
-            std::ostringstream percent;percent.setf(std::ios::fixed);percent.precision(2);percent<<hud.experienceFill*100;
-            HudValueText(dev,"EXP "+percent.str()+"%",exp,.5f);
-        }
-        // Attributes with large "+" buttons.
+        left(world.name,r.x+131,r.y+121,std::min(.88f,192.f/std::max(1.f,TextWidth(world.name))),0xffffe6ab);
+        left(std::string(world.race<8?classes[world.race]:"")+" · Nivel "+std::to_string(hud.level),r.x+131,r.y+148,.61f,0xffa7e7d2);
+        const Rect exp{r.x+128,r.y+157,194,24};
+        JewelGauge(dev,exp,Resource::Experience,hud.experienceFill);
+        std::ostringstream percent;percent.setf(std::ios::fixed);percent.precision(2);percent<<hud.experienceFill*100;
+        HudValueText(dev,"EXP "+percent.str()+"%",exp,.49f);
+
         const auto available=points[m2::net::UnspentAttributePoint];
-        UiField(dev,{r.x+24,r.y+200,310,34},available>0);
-        Text(dev,"Puntos disponibles: "+std::to_string(available),r.x+179,r.y+224,.62f,available>0?0xffffe2a0:0xffd8cba8);
+        left("Atributos",r.x+29,r.y+228,.73f,0xffffd58f);
+        EnamelBar(dev,{r.x+167,r.y+201,166,36},available>0?Enamel::Active:Enamel::Field);
+        Text(dev,"Puntos libres  "+std::to_string(available),r.x+250,r.y+225,.58f,available>0?0xffffedc3:0xffbcb49f);
         constexpr std::array<const char*,4> attributeLabels{"Vitalidad","Inteligencia","Fuerza","Destreza"};
         constexpr std::array<const char*,4> attributeShort{"VIT","INT","STR","DEX"};
+        constexpr unsigned marks[]={0,1,3,4};
         const bool enabled=game.CanUpgradeAttribute();
         for(int i=0;i<4;++i){
             const auto plus=CharacterControlRect(i);
-            const float rowY=plus.y;
-            UiPanel(dev,{r.x+24,rowY,310,50},10,0xa0080605,0x60b39560);
-            left(attributeLabels[i],r.x+38,rowY+24,.62f,0xfff0e2c4);
-            left(attributeShort[i],r.x+38,rowY+43,.44f,0xffa89a80);
-            const std::string value=std::to_string(points[m2::net::CharacterAttributePoints[i]]);
-            UiField(dev,{r.x+176,rowY+9,84,32},false);
-            Text(dev,value,r.x+218,rowY+33,.72f,0xffffffff);
-            RoundButton(dev,plus,"+",characterPressed==i,enabled,characterFocus==i);
+            const float y=plus.y;
+            EnamelBar(dev,{r.x+24,y,308,50},Enamel::Field);
+            Insignia(dev,{r.x+37,y+9,32,32},marks[i]);
+            left(attributeLabels[i],r.x+78,y+24,.64f,0xfff0e2c4);
+            left(attributeShort[i],r.x+78,y+42,.45f,0xffb7996b);
+            const auto value=std::to_string(points[m2::net::CharacterAttributePoints[i]]);
+            Text(dev,value,r.x+230,y+32,.8f,0xffffe6b0);
+            const bool highlight=enabled&&(characterPressed==i||characterFocus==i);
+            EnamelBar(dev,{plus.x+3,y+5,42,40},highlight?Enamel::Red:enabled?Enamel::Active:Enamel::Bronze,
+                      enabled?0xffffffff:0xff858585);
+            Insignia(dev,{plus.x+11,y+12,26,26},7,enabled?0xffffffff:0xffa7a7a7);
         }
         using m2::net::AttributeUpgrade;
         const auto status=game.AttributeUpgradeState();
         const char* statusText=status==AttributeUpgrade::Pending?"Esperando confirmación...":
-            status==AttributeUpgrade::Unconfirmed?"El servidor no confirmó la mejora":status==AttributeUpgrade::Confirmed?"Punto asignado":"Límite base: 250";
-        left(statusText,r.x+28,r.y+r.h-34,.54f,0xffd8cba8);
-        // Stats card.
-        const Rect card{r.x+352,r.y+90,324,394};
-        UiPanel(dev,card,14,0xc0080605,0x80b39560);
-        Text(dev,"Estado del personaje",card.x+card.w/2,card.y+30,.66f,0xfff5d790);
+            status==AttributeUpgrade::Unconfirmed?"El servidor no confirmó la mejora":status==AttributeUpgrade::Confirmed?"Punto asignado":"Límite base de atributo  250";
+        EnamelBar(dev,{r.x+25,r.y+491,308,37},Enamel::Field);
+        Text(dev,statusText,r.x+178,r.y+516,std::min(.57f,300.f/std::max(1.f,TextWidth(statusText))),0xffe0ceae);
+
+        const Rect card{r.x+350,r.y+89,328,440};
+        JadePanel(dev,card,true);
+        Text(dev,"Estado de combate",card.x+164,card.y+34,.78f,0xffffd28a);
+        Ornament(dev,card.x+164,card.y+50,242);
         const auto joined=[&](unsigned current,unsigned maximum){return std::to_string(points[current])+" / "+std::to_string(points[maximum]);};
-        const std::array<std::pair<const char*,std::string>,9> stats{{
-            {"Vida",joined(5,6)},{"Maná",joined(7,8)},{"Grado de ataque",std::to_string(points[18])},
+        for(unsigned i=0;i<2;++i){
+            const unsigned p=5+i*2;
+            const Rect gauge{card.x+17,card.y+63+i*39.f,294,34};
+            JewelGauge(dev,gauge,i?Resource::Mana:Resource::Life,points[p+1]>0?double(points[p])/points[p+1]:0.);
+            HudValueText(dev,(i?"Maná  ":"Vida  ")+joined(p,p+1),gauge,.62f);
+        }
+        const std::array<std::pair<const char*,std::string>,7> stats{{
+            {"Grado de ataque",std::to_string(points[18])},
             {"Defensa",std::to_string(std::int64_t(points[16])+points[20])},{"Vel. movimiento",std::to_string(points[19])},
             {"Vel. ataque",std::to_string(points[17])},{"Vel. magia",std::to_string(points[21])},
             {"Ataque mágico",std::to_string(points[22])},{"Defensa mágica",std::to_string(points[23])}}};
-        const Sprite solid{{0,1,1},0,0,1,1};
         for(unsigned i=0;i<stats.size();++i){
-            const float y=card.y+46+i*37.f;
-            (void)solid;
-            left(stats[i].first,card.x+20,y+24,.6f,0xffe5cb9b);
-            UiField(dev,{card.x+card.w-142,y+3,124,30},false);
-            Text(dev,stats[i].second,card.x+card.w-80,y+24,.6f,0xfffff4dc);
+            const float y=card.y+145+i*38.f;
+            if(i%2==0)Blit(dev,Jade(560,450,448,84),{card.x+14,y,300,37},0x90ffffff);
+            left(stats[i].first,card.x+29,y+25,.64f,0xffe0d3b9);
+            const auto& value=stats[i].second;
+            const float size=std::min(.7f,85.f/std::max(1.f,TextWidth(value)));
+            Text(dev,value,card.x+297-TextWidth(value,size)/2,y+25,size,0xff9eead4);
         }
     }
     void CharacterDiagnostics(std::ostringstream& json,bool geometry)const {

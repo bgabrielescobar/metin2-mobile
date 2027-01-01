@@ -16,6 +16,7 @@ public:
                             float width,float height,float dragThreshold,bool cameraAllowed);
     void CancelGesture();
     void Reset();
+    void SetInitialYaw(float yaw);
     void RecenterBehind(float heading);
     void LookAlong(float heading);
     void SetSensitivity(float multiplier);

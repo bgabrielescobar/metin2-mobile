@@ -13,6 +13,7 @@ struct SkyEnvironment {
     float cloudHeight=0;
     SkyBand cloudColor;
     std::vector<SkyBand> bands;
+    bool textured=false;
 };
 struct SkyVertex {float x,y,z,r,g,b,u,v;};
 // Portable, bounded derivative of the original SkyBox.cpp diffuse geometry.

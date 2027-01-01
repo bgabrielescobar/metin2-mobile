@@ -9,12 +9,12 @@
         {m2::net::DarkProtectionSkillId,"heuksin"},{m2::net::SpiritStrikeSkillId,"tusok"},
         {m2::net::DarkOrbSkillId,"geomhwan"}
     }};
-    static constexpr std::array<std::pair<unsigned,const char*>,8> NinjaSkillIcons{{
+    static constexpr std::array<std::pair<unsigned,const char*>,10> NinjaSkillIcons{{
         {m2::net::PoisonCloudSkillId,"sangong"},{m2::net::RollingDaggerSkillId,"charyun"},{m2::net::QuickAttackSkillId,"gungsin"},{m2::net::AmbushSkillId,"amseup"},{m2::net::StealthSkillId,"eunhyeong"},
-        {m2::net::RepeatedShotSkillId,"yeonsa"},{m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"}
+        {m2::net::RepeatedShotSkillId,"yeonsa"},{m2::net::ArrowShowerSkillId,"gwangyeok"},{m2::net::FireArrowSkillId,"hwajo"},{m2::net::FeatherWalkSkillId,"gyeonggong"},{m2::net::PoisonArrowSkillId,"gigung"}
     }};
-    static constexpr std::array<std::pair<unsigned,const char*>,8> ShamanSkillIcons{{
-        {m2::net::FlyingTalismanSkillId,"bipabu"},{m2::net::LightningShotSkillId,"noejeon"},
+    static constexpr std::array<std::pair<unsigned,const char*>,12> ShamanSkillIcons{{
+        {m2::net::FlyingTalismanSkillId,"bipabu"},{m2::net::DragonShotSkillId,"yongpa"},{m2::net::DragonRoarSkillId,"paeryong"},{m2::net::LightningShotSkillId,"noejeon"},{m2::net::LightningCallSkillId,"byeorak"},{m2::net::LightningClawSkillId,"pokroe"},
         {m2::net::BlessingSkillId,"hosin"},{m2::net::ReflectSkillId,"boho"},
         {m2::net::DragonAidSkillId,"gicheon"},{m2::net::HealingSkillId,"jeongeop"},
         {m2::net::SwiftSkillId,"kwaesok"},{m2::net::AttackBuffSkillId,"jeungryeok"}
@@ -24,7 +24,8 @@
         for(const auto& [skill,clip]:NinjaSkillIcons)
             if(skill==id)return clip;
         switch(id){
-        case m2::net::FlyingTalismanSkillId:case m2::net::LightningShotSkillId:return "shoot";
+        case m2::net::LightningCallSkillId:case m2::net::DragonRoarSkillId:return "byeorak";
+        case m2::net::LightningClawSkillId:case m2::net::DragonShotSkillId:case m2::net::FlyingTalismanSkillId:case m2::net::LightningShotSkillId:return "shoot";
         case m2::net::ReflectSkillId:case m2::net::AttackBuffSkillId:return "me";
         case m2::net::BlessingSkillId:case m2::net::DragonAidSkillId:
         case m2::net::SwiftSkillId:case m2::net::HealingSkillId:return "target";
@@ -53,6 +54,8 @@
     }
     int skillPressed=0,skillFocus=0;unsigned skillDraws=0,skillRenderMask=0;
     std::string skillMessage,skillAnimation;
+    bool awaitingTrainingResult=false;
+    unsigned trainingConfirmationsBefore=0;
     unsigned buffCueId=0,buffCueConfirmed=0;
     std::uint32_t buffCueStarted=0,buffCueTarget=0,buffCueGeneration=0;
     Rect SkillsButtonRect()const{const auto h=WorldStatusRect();return {h.x+4,h.y+h.h+10,MenuButtonSize,MenuButtonSize+MenuLabelHeight};}
@@ -102,7 +105,84 @@
         return rule&&rule->toggle&&game.SkillEffect(id);
     }
     static bool SkillPlayable(unsigned id){return m2::net::SelfSkill(id)||m2::net::OffensiveSkillRule(id);}
+    // questlib.lua: npc_get_skill_teacher_race. Coordinates are local map units
+    // from each capital's npc.txt. Only the quest running on the server can teach.
+    struct Teacher {unsigned race,x,y;const char* name;const char* map;const char* city;};
+    bool CanVisitTeacher()const{
+        const auto& w=game.World();
+        return !w.skillGroup&&w.race<8&&w.empire>=1&&w.empire<=3&&w.pointsReady&&w.points[1]>=5;
+    }
+    Teacher TeacherFor(unsigned branch)const{
+        static constexpr unsigned xy[3][8][2]={
+            {{622,556},{625,555},{629,554},{633,553},{644,551},{647,550},{651,549},{654,548}},
+            {{623,594},{627,594},{631,595},{635,595},{645,595},{649,595},{653,595},{657,595}},
+            {{444,623},{444,627},{444,631},{444,635},{443,644},{443,648},{443,652},{443,656}}
+        };
+        static constexpr const char* names[]={"Fuerza corporal","Lucha mental","Asesino","A distancia","Armamento","Magia negra","Dragón","Curación"};
+        static constexpr const char* maps[]={"metin2_map_a1","metin2_map_b1","metin2_map_c1"};
+        static constexpr const char* cities[]={"Yongan","Joan","Pyungmoo"};
+        const auto& w=game.World();
+        if(!CanVisitTeacher()||branch>1)return {};
+        const unsigned region=w.empire-1,slot=(w.race%4)*2+branch;
+        return {20300+20*region+slot,xy[region][slot][0],xy[region][slot][1],names[slot],maps[region],cities[region]};
+    }
+    Rect TeacherRect(unsigned branch)const{
+        const auto r=MenuWindowRect();
+        return {r.x+44+branch*314,r.y+284,298,64};
+    }
+    void VisitTeacher(unsigned branch){
+        const auto t=TeacherFor(branch);
+        if(!skillsOpen||!t.race||NpcModal()||DeathModal())return;
+        if(terrainScene.Center().mapName!=t.map){
+            skillMessage=std::string("Busca al maestro en ")+t.city;
+            return;
+        }
+        std::uint32_t vid=0;
+        double best=1e9;
+        for(const auto& pair:game.Actors()){
+            const auto& actor=pair.second;
+            if(actor.type!=1||actor.dead||actor.race!=t.race)continue;
+            const double distance=std::hypot(double(actor.x)-GlobalX(),double(actor.y)-GlobalY());
+            if(distance<best){best=distance;vid=actor.vid;}
+        }
+        if(vid&&actorRaces.count(t.race)){
+            if(game.Target().requestedVid!=vid&&!game.SendTarget(vid)){
+                skillMessage="Espera un momento y vuelve a intentarlo";return;
+            }
+            CloseSkills();
+            SyncTargetView();
+            TalkToNpc();
+            return;
+        }
+        // Outside the server's visibility radius, guide to the plaza only.
+        // Never click an actor based on coordinates or send a dialogue choice.
+        CancelQuestTravel();
+        for(const float delta:{200.f,-200.f,300.f,-300.f}){
+            if(StartRoute({t.x*100.f,t.y*100.f+delta},true)){
+                CloseSkills();
+                movementMessage="Al llegar, vuelve a pulsar el maestro en Habilidades";
+                return;
+            }
+        }
+        skillMessage="Acércate a las coordenadas del maestro e inténtalo de nuevo";
+    }
+    void DrawTeachers(d3dlite::Device& dev,Rect r)const{
+        const float cx=r.x+r.w/2;
+        Text(dev,"Maestros de doctrina",cx,r.y+167,.96f,0xffffdf9e);
+        Ornament(dev,cx,r.y+193,280);
+        Text(dev,"Elige a quién visitar",cx,r.y+230,.73f,0xffc0ead8);
+        for(unsigned branch=0;branch<2;++branch){
+            const auto t=TeacherFor(branch);
+            const auto box=TeacherRect(branch);
+            const float x=box.x+box.w/2;
+            Text(dev,std::string(t.city)+"  ·  "+std::to_string(t.x)+", "+std::to_string(t.y),x,r.y+269,.61f);
+            PillButton(dev,box,t.name,skillPressed==30+int(branch),skillFocus==int(branch),true,.77f);
+        }
+        Text(dev,"Hablar con el maestro no cambia tu doctrina.",cx,r.y+387,.65f);
+        Text(dev,"Confirma tu elección en el diálogo.",cx,r.y+415,.65f);
+    }
     void MoveSkillFocus(int direction){
+        if(CanVisitTeacher()){skillFocus=(skillFocus+direction+3)%3;return;}
         const int close=int(SkillRows())*2;
         do {
             skillFocus=(skillFocus+direction+close+1)%(close+1);
@@ -116,7 +196,7 @@
     void OpenSkills(){
         CancelDarkAuraAim();
         game.CancelOffensiveSkill();CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();
-        characterOpen=false;skillsOpen=true;skillPressed=0;skillFocus=-1;MoveSkillFocus(1);skillMessage.clear();Report();WorldReport();
+        characterOpen=false;skillsOpen=true;skillPressed=0;skillFocus=-1;MoveSkillFocus(1);awaitingTrainingResult=false;skillMessage.clear();Report();WorldReport();
     }
     void CloseSkills(){skillsOpen=false;skillPressed=0;CancelMobileControls();Report();WorldReport();}
     bool UseSkillSlot(unsigned slot){
@@ -183,6 +263,7 @@
         if(Inside(MenuTabRect(0),x,y))return 2;
         if(Inside(MenuTabRect(1),x,y))return 3;
         if(Inside(MenuTabRect(2),x,y))return 4;
+        if(CanVisitTeacher())for(unsigned b=0;b<2;++b)if(Inside(TeacherRect(b),x,y))return 30+int(b);
         for(unsigned i=0;i<SkillRows();++i){
             if(SkillPlayable(SkillId(i))&&Inside(SkillUseRect(i),x,y))return 10+i;
             if(Inside(SkillTrainRect(i),x,y))return 20+i;
@@ -190,14 +271,18 @@
         return 0;
     }
     void ActivateSkillControl(int id){
+        if(id==30||id==31){VisitTeacher(unsigned(id-30));return;}
         if(id==1){CloseSkills();return;}
         if(id==2){CloseSkills();OpenCharacter();return;}
         if(id==3)return;
         if(id==4){CloseSkills();OpenJournal(true);return;}
-        if(id>=10&&id<10+int(SkillRows())){UseSkillSlot(id-10);return;}
+        if(id>=10&&id<10+int(SkillRows())){awaitingTrainingResult=false;UseSkillSlot(id-10);return;}
         if(id>=20&&id<20+int(SkillRows())){const auto skill=SkillId(id-20);
             if(!SkillPlayable(skill))return;
-            skillMessage=game.UpgradeSkill(skill)?"Esperando el aprendizaje del servidor":
+            if(game.Skills().pending)return;
+            trainingConfirmationsBefore=game.Skills().trainingConfirmed;
+            awaitingTrainingResult=game.UpgradeSkill(skill);
+            skillMessage=awaitingTrainingResult?"":
                 game.Skills().levels[skill].master?"Los libros se usan en el cliente de PC":game.World().points[28]<=0?"No tienes puntos de habilidad":"Espera antes de entrenar";
             WorldReport();Report();}
     }
@@ -296,21 +381,36 @@
         if(id==m2::net::HealingSkillId)
             DrawBuffRing(dev,{position[0],position[1],position[2]+42.f+90.f*expand},radius*.58f,8.f,color);
     }
-    void DrawBuffRing(d3dlite::Device& dev,const std::array<float,3>& center,float radius,float thickness,std::uint32_t color)const{
-        constexpr unsigned segments=32;
-        std::array<Vertex,(segments+1)*2> ring{};
-        for(unsigned i=0;i<=segments;++i){
-            const float angle=float(i)*6.283185307f/segments;
-            for(unsigned edge=0;edge<2;++edge){
-                const float r=radius+(edge?thickness:0.f);
-                float x=0,y=0;
-                if(!m2::world::ProjectTerrain(terrainView.WorldToClip(),center[0]+r*std::cos(angle),
-                    center[1]+r*std::sin(angle),center[2],x,y))return;
-                ring[2*i+edge]={x*width,y*height,0,1,edge?color&0x00ffffff:color,0,0};
-            }
-        }
+    mutable m2::effects::AuraBatch<Vertex> auraBatch;
+    bool batchingAuras=false;
+    void FlushAuraRings(d3dlite::Device& dev)const{
+        const auto& vertices=auraBatch.Data();
+        if(vertices.empty())return;
         dev.SetTexture(0,0);
-        dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLESTRIP,segments*2,ring.data(),sizeof(Vertex));
+        dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLESTRIP,static_cast<unsigned>(vertices.size()-2),vertices.data(),sizeof(Vertex));
+        auraBatch.Clear();
+    }
+    bool DrawBuffRing(d3dlite::Device& dev,const std::array<float,3>& center,float radius,float thickness,
+                      std::uint32_t color,unsigned lobes=0,float phase=0)const{
+        const bool added=auraBatch.Ring([&](float dx,float dy,Vertex& v){
+            float x=0,y=0;
+            if(!m2::world::ProjectTerrain(terrainView.WorldToClip(),center[0]+dx,center[1]+dy,center[2],x,y))return false;
+            v={x*width,y*height,0,1,0,0,0};
+            return true;
+        },radius,thickness,color,lobes,phase);
+        if(!batchingAuras)FlushAuraRings(dev);
+        return added;
+    }
+    static unsigned SupportBit(unsigned id){
+        using namespace m2::net;
+        switch(id){
+        case BlessingSkillId:return 1;
+        case ReflectSkillId:return 2;
+        case DragonAidSkillId:return 4;
+        case SwiftSkillId:return 8;
+        case AttackBuffSkillId:return 16;
+        default:return 0;
+        }
     }
     void DrawWeaponAura(d3dlite::Device& dev,const LocalRenderPose& pose,const m2::model::Matrix4& hand,
                         float pulse,std::uint32_t color)const{
@@ -318,24 +418,29 @@
         const float x=pose.position[0]+c*hand[12]-s*hand[13],y=pose.position[1]+s*hand[12]+c*hand[13];
         DrawBuffRing(dev,{x,y,pose.position[2]+hand[14]},18.f+pulse*4.f,7.f,color);
     }
+    struct AuraCandidate {const FrameActor* item;std::uint32_t auras;unsigned buff;float distance;};
+    std::vector<AuraCandidate> auraCandidates;
     void DrawRemoteSkillAuras(d3dlite::Device& dev,const m2::world::CollisionVec& eye){
         using namespace m2::net;
         if(game.GetState()!=GameState::World||!terrainScene.Ready())return;
-        struct AuraCandidate {const FrameActor* item;std::uint32_t auras;unsigned buff;float distance;};
-        std::vector<AuraCandidate> candidates;
-        for(const auto vid:actorVisibleLast){
-            const auto* item=FindFrameActor(vid);
-            if(!item||!item->renderIndex)continue;
+        auto& candidates=auraCandidates;
+        candidates.clear();
+        for(const auto* item:visiblePlayers){
             const auto& actor=*item->actor;
             const auto* buff=ActiveRemoteBuff(actor,frameActorTime);
             const auto auras=(actor.affects[0]||actor.affects[1])?RemoteSkillAuraMask(actor):0u;
-            if(!auras&&!buff)continue;
+            // Casting motion belongs to the caster. These five status flags
+            // belong to the recipient and persist after the animation ends.
+            if(!auras&&(!buff||OriginalClassSkillMotion(buff->id)))continue;
             const auto distance=item->placement->distance;
             if(distance<=1800.f)candidates.push_back({item,auras,buff&&!OriginalClassSkillMotion(buff->id)?buff->id:0u,distance});
         }
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
             return a.distance==b.distance?a.item->actor->vid<b.item->actor->vid:a.distance<b.distance;
         });
+        if(candidates.empty())return;
+        batchingAuras=true;
+        const float pulse=std::sin(float(frameActorSeconds)*4.f);
         unsigned rings=0,pulses=0,casts=0;
         for(const auto& entry:candidates){
             const auto& item=*entry.item;
@@ -357,12 +462,12 @@
                     ++casts;
                 }
             }
-            const float pulse=std::sin(float(frameActorSeconds)*4.f);
             unsigned bodyRings=0;
             for(unsigned i=0;i<RemoteSkillAuras.size();++i){
                 if(!(entry.auras&(std::uint32_t(1)<<i)))continue;
                 const auto id=RemoteSkillAuras[i].skill;
-                if(OriginalClassSkillMotion(id))continue;
+                const unsigned support=SupportBit(id);
+                if(!support&&OriginalClassSkillMotion(id))continue;
                 const auto color=AuraColor(id);
                 const auto started=actor.auraPulseStartedMs[i];
                 if(pulses<16&&(actor.auraPulseMask&(std::uint32_t(1)<<i))&&
@@ -370,7 +475,19 @@
                     DrawBuffPulse(dev,id,pose.position,started);
                     ++pulses;
                 }
-                if(id==4){
+                if(support){
+                    // Broken rotating halo and a narrow counter-rotating rim.
+                    // Use separate heights for stacked enchantments.
+                    const float phase=float(frameActorSeconds)*2.4f+float(actor.vid%13);
+                    const float radius=42.f+3.f*pulse+float(bodyRings%3)*6.f;
+                    const auto& p=pose.position;
+                    const float h=p[2]+18.f+bodyRings*14.f;
+                    if(!DrawBuffRing(dev,{p[0],p[1],h},radius,13.f,0xeb000000u|color,
+                                     support==8?4u:3u,phase))continue;
+                    DrawBuffRing(dev,{p[0],p[1],h+3.f},radius-8.f,5.f,0xa9000000u|color,2,-phase);
+                    remoteSupportMask|=support;
+                    ++bodyRings;
+                }else if(id==4){
                     if(!render.weapon.count)continue;
                     DrawWeaponAura(dev,pose,render.weapon.hands.front(),pulse,0xa0000000|color);
                 }else{
@@ -380,9 +497,15 @@
                     DrawBuffRing(dev,{pose.position[0],pose.position[1],pose.position[2]+height},radius,8.f,0x72000000|color);
                     ++bodyRings;
                 }
-                if(++rings>=32)return;
+                if(++rings>=32)break;
             }
+            if(rings>=32)break;
         }
+        remoteAuraRings=rings;
+        remoteAuraBatches=auraBatch.Data().empty()?0u:1u;
+        batchingAuras=false;
+        FlushAuraRings(dev);
+        candidates.clear();
     }
     std::string SkillIconKey(unsigned id)const{
         auto key="skill_"+std::to_string(id);
@@ -420,14 +543,22 @@
         const auto& points=game.World().points;
         if(hudArtReady){
             const Rect mana{r.x+24,r.y+90,320,24};
-            HudBar(dev,mana,points[8]>0?double(points[7])/points[8]:0.,0xff2f6fe0);
+            JewelGauge(dev,mana,Resource::Mana,points[8]>0?double(points[7])/points[8]:0.);
             HudValueText(dev,"Maná "+std::to_string(points[7])+" / "+std::to_string(points[8]),mana,.56f);
         }
         const bool spare=points[28]>0;
         UiField(dev,{r.x+r.w-224,r.y+86,200,32},spare);
         Text(dev,"Puntos de habilidad: "+std::to_string(points[28]),r.x+r.w-124,r.y+108,.56f,spare?0xffffe2a0:0xffd8cba8);
-        if(!SkillRows())Text(dev,game.World().skillGroup?"Las habilidades de esta doctrina siguen en preparación":
-            "Elige tu doctrina con el maestro en el cliente de PC",r.x+r.w/2,r.y+300,.62f);
+        if(CanVisitTeacher())DrawTeachers(dev,r);
+        else if(!SkillRows()){
+            const float cx=r.x+r.w/2;
+            Medal(dev,{cx-37,r.y+154,74,74},0);
+            Insignia(dev,{cx-21,r.y+170,42,42},3);
+            Text(dev,game.World().skillGroup?"Habilidades en preparación":"Elige una doctrina",cx,r.y+264,.96f,0xffffd995);
+            Text(dev,game.World().skillGroup?"Tu doctrina todavía no está disponible en móvil.":
+                 "Alcanza el nivel 5 para visitar a los maestros de tu clase.",cx,r.y+301,.65f);
+            Ornament(dev,cx,r.y+328,290);
+        }
         else for(unsigned i=0;i<SkillRows();++i){
             const auto id=SkillId(i);const float y=SkillRowY(i),h=SkillRowHeight();
             const auto l=game.Skills().levels[id];
@@ -441,7 +572,14 @@
             const float tx=r.x+48+icon;
             const auto* description=ShamanSupportDescription(id);
             const bool playable=SkillPlayable(id),compact=h<50;
-            left(SkillName(id),tx,y+h/2-(description?16:compact?3:4),compact?.58f:.66f,0xfffff0d0);
+            const auto* offensive=m2::net::OffensiveSkillRule(id);
+            std::string title=SkillName(id);
+            if(offensive&&offensive->delivery==m2::net::OffensiveDelivery::Projectile){
+                const double range=m2::net::SkillTargetRange(game.World(),offensive->castRange);
+                title+=offensive->arrows?" · Flecha":" · Proyectil";
+                if(range>0)title+=" · "+std::to_string(int(std::round(range/100.)))+" m";
+            }
+            left(title,tx,y+h/2-(description?16:compact?3:4),std::min(compact?.58f:.66f,(r.w-tx+r.x-340)/std::max(1.f,TextWidth(title))),0xfffff0d0);
             const auto* effect=game.SkillEffect(id);
             const std::string cost=toggle&&effect?"Maná/s "+std::to_string(effect->manaPerSecond):
                 "Maná "+std::to_string(SkillManaCost(id,l.level));
@@ -454,12 +592,32 @@
                 PillButton(dev,SkillUseRect(i),toggle?"Desactivar":"Usar",skillPressed==10+int(i),skillFocus==int(i)*2,l.level>0&&!game.Skills().pending);
             PillButton(dev,SkillTrainRect(i),l.master?"Libros (PC)":"Mejorar +1",skillPressed==20+int(i),skillFocus==int(i)*2+1,!l.master&&spare);
         }
-        Text(dev,game.Skills().pending?"Esperando al servidor...":skillMessage,r.x+r.w/2,r.y+r.h-22,.56f,0xffffcf9a);
+        const auto& server=game.Skills();
+        if(awaitingTrainingResult&&!server.pending){
+            skillMessage=server.trainingConfirmed>trainingConfirmationsBefore?
+                "Habilidad mejorada":"Mejora sin confirmar";
+            awaitingTrainingResult=false;
+        }
+        Text(dev,server.pending?"Esperando al servidor...":skillMessage,r.x+r.w/2,r.y+r.h-22,.56f,0xffffcf9a);
     }
     void SkillDiagnostics(std::ostringstream& out,bool geometry)const{
         if(geometry){const auto button=SkillsButtonRect();out<<",\"skills_button\":["<<originX+button.x*scale<<','<<originY+button.y*scale<<','<<button.w*scale<<','<<button.h*scale<<']';
             for(unsigned i=0;i<m2::input::MaxSkillShortcuts;++i){for(const auto& row:std::vector<std::pair<std::string,Rect>>{{"skill_touch",SkillTouchRect(i)},{"skill_use",SkillUseRect(i)},{"skill_train",SkillTrainRect(i)}}){const auto r=row.second;out<<",\""<<row.first<<i<<"\":["<<originX+r.x*scale<<','<<originY+r.y*scale<<','<<r.w*scale<<','<<r.h*scale<<']';}}
+            const auto emit=[&](const std::string& key,Rect box){
+                out<<",\""<<key<<"\":["<<originX+box.x*scale<<','<<originY+box.y*scale<<','<<box.w*scale<<','<<box.h*scale<<']';
+            };
+            for(int i=0;i<2;++i)emit("skill_teacher"+std::to_string(i),TeacherRect(i));
+            for(int i=0;i<6;++i)emit("npc_choice"+std::to_string(i),DialogueChoiceRect(i));
+            emit("npc_continue",NpcNextRect());
             const auto r=SkillsCloseRect();out<<",\"skills_close\":["<<originX+r.x*scale<<','<<originY+r.y*scale<<','<<r.w*scale<<','<<r.h*scale<<']';return;}
+        out<<",\"doctrine_slots\":[";
+        for(unsigned i=0;i<SkillRows();++i){
+            const auto id=SkillId(i);
+            if(i)out<<',';
+            out<<"{\"id\":"<<id<<",\"level\":"<<unsigned(game.Skills().levels[id].level)
+               <<",\"cooldown_ms\":"<<game.SkillCooldownMs(id)<<'}';
+        }
+        out<<']';
         const auto& s=game.Skills();out<<",\"skills_ready\":"<<(s.ready?"true":"false")<<",\"skills_open\":"<<(skillsOpen?"true":"false")<<",\"skill_group\":"<<unsigned(game.World().skillGroup)
             <<",\"skill_pending\":"<<(s.pending?"true":"false")<<",\"skill_queued\":"<<s.usesQueued<<",\"skill_sent\":"<<s.usesSent<<",\"skill_motion_sent\":"<<s.motionsSent
             <<",\"skill_confirmed\":"<<s.confirmed<<",\"skill_mana_changes\":"<<s.manaChanges<<",\"skill_timeouts\":"<<s.timeouts<<",\"skill_train_queued\":"<<s.trainingQueued

@@ -26,6 +26,7 @@ inline constexpr HomingEffectProfile DispelFlightProfile(unsigned grade){
     return {grade==3?1500.f:1000.f,100.f,3.141592654f,3.,10000.f,true,.001f,true,10.f};
 }
 
+inline constexpr HomingEffectProfile LightningClawProfile{3000.f,0.f,0.f,3.34,10000.f,true};
 inline constexpr HomingEffectProfile NinjaArrowFlightProfile{4000.f,0.f,3.141592654f,2500./4000.+1./60.,2500.f,true,0.f,true,20.f,.18};
 
 // Presentation only. The server resolves the shot independently.
@@ -41,6 +42,7 @@ public:
         profile_=profile;
         speed_=profile.initialSpeed;
         distanceTraveled_=0.f;
+        remainingRange_=profile.range;
         age_=0.;
         impacted_=false;
         trail_.clear();
@@ -55,32 +57,47 @@ public:
         if(!std::isfinite(elapsed))return;
         while(flying_&&age_+Step<=elapsed){
             if(age_>=profile_.maxAge){flying_=false;break;}
-            const auto difference=Minus(target,position_);
-            if(!profile_.desktopIntegration&&Length(difference)<=profile_.impactRadius){Hit(target);break;}
-            const auto aim=Unit(difference);
-            const auto headingDelta=Minus(direction_,aim);
-            if(Dot(aim,aim)>0.f&&Dot(headingDelta,headingDelta)>=profile_.homingDeadZoneSquared)
-                direction_=Turn(direction_,aim,profile_.maxTurn);
-            const float acceleration=profile_.acceleration*float(Step);
-            if(profile_.desktopIntegration&&!profile_.accelerationFollowsHeading){
-                auto velocity=Scaled(direction_,speed_);
-                for(unsigned i=0;i<3;++i)velocity[i]+=launchDirection_[i]*acceleration;
-                speed_=Length(velocity);
-                direction_=Unit(velocity);
-            }else speed_+=acceleration;
-            const float distance=speed_*float(Step);
-            distanceTraveled_+=distance;
-            if(profile_.range>0.f&&distanceTraveled_>profile_.range){flying_=false;break;}
-            const auto projection=std::clamp(Dot(difference,direction_),0.f,distance);
-            const auto nearest=Minus(difference,Scaled(direction_,projection));
-            if(Length(nearest)<=profile_.impactRadius){
-                if(profile_.desktopIntegration){
-                    for(unsigned i=0;i<3;++i)position_[i]+=direction_[i]*distance;
+            if(profile_.desktopIntegration&&profile_.maxTurn==0.f&&profile_.acceleration==0.f){
+                // Fixed velocity, live collision. Skip per-step steering and normalization.
+                const auto previous=position_;
+                const auto movement=Scaled(Scaled(direction_,speed_),float(Step));
+                for(unsigned i=0;i<3;++i)position_[i]+=movement[i];
+                // PC subtracts the step length before testing contact. Adding
+                // distances instead can yield a spurious hit on the last step.
+                remainingRange_-=std::sqrt(Dot(movement,movement));
+                if(profile_.range>0.f&&remainingRange_<0.f){flying_=false;break;}
+                if(SegmentDistanceSquared(position_,previous,target)<profile_.impactRadius*profile_.impactRadius){
                     Hit(position_);
-                }else Hit(target);
-                break;
+                    break;
+                }
+            }else{
+                const auto difference=Minus(target,position_);
+                if(!profile_.desktopIntegration&&Length(difference)<=profile_.impactRadius){Hit(target);break;}
+                const auto aim=Unit(difference);
+                const auto headingDelta=Minus(direction_,aim);
+                if(Dot(aim,aim)>0.f&&Dot(headingDelta,headingDelta)>=profile_.homingDeadZoneSquared)
+                    direction_=Turn(direction_,aim,profile_.maxTurn);
+                const float acceleration=profile_.acceleration*float(Step);
+                if(profile_.desktopIntegration&&!profile_.accelerationFollowsHeading){
+                    auto velocity=Scaled(direction_,speed_);
+                    for(unsigned i=0;i<3;++i)velocity[i]+=launchDirection_[i]*acceleration;
+                    speed_=Length(velocity);
+                    direction_=Unit(velocity);
+                }else speed_+=acceleration;
+                const float distance=speed_*float(Step);
+                distanceTraveled_+=distance;
+                if(profile_.range>0.f&&distanceTraveled_>profile_.range){flying_=false;break;}
+                const auto projection=std::clamp(Dot(difference,direction_),0.f,distance);
+                const auto nearest=Minus(difference,Scaled(direction_,projection));
+                if(Length(nearest)<=profile_.impactRadius){
+                    if(profile_.desktopIntegration){
+                        for(unsigned i=0;i<3;++i)position_[i]+=direction_[i]*distance;
+                        Hit(position_);
+                    }else Hit(target);
+                    break;
+                }
+                for(unsigned i=0;i<3;++i)position_[i]+=direction_[i]*distance;
             }
-            for(unsigned i=0;i<3;++i)position_[i]+=direction_[i]*distance;
             age_+=Step;
             trail_.push_back(position_);
             if(trail_.size()>1+unsigned(profile_.trailLength/Step+1e-6))trail_.pop_front();
@@ -105,7 +122,7 @@ private:
     Position position_{},direction_{},launchDirection_{};
     std::deque<Position> trail_;
     HomingEffectProfile profile_{};
-    float speed_=0,distanceTraveled_=0;
+    float speed_=0,distanceTraveled_=0,remainingRange_=0;
     double age_=0;
     bool flying_=false,impacted_=false;
 
@@ -117,6 +134,18 @@ private:
     static float Dot(Position a,Position b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
     static Position Cross(Position a,Position b){
         return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
+    }
+    // Match EterLib/GrpMath.h, including the endpoints in world coordinates.
+    static float SegmentDistanceSquared(Position a,Position b,Position target){
+        const auto segment=Minus(b,a),delta=Minus(target,a);
+        const float projection=Dot(delta,segment),length2=Dot(segment,segment);
+        if(projection<=0.f)return Dot(delta,delta);
+        if(projection>=length2){
+            const auto end=Minus(target,b);
+            return Dot(end,end);
+        }
+        const auto normal=Cross(delta,segment);
+        return Dot(normal,normal)/length2;
     }
     static Position Unit(Position value){
         const float length=Length(value);

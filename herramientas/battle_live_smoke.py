@@ -22,6 +22,25 @@ def combat(raw):
     return out
 
 class BattlePhone(inv.InventoryPhone):
+    def select_nearby_enemy(self,selected,timeout):
+        # The actor picked before opening the chest may have wandered away.
+        # Clear that selection, then use the normal nearest-enemy control.
+        BASE_WORLD_PHONE.clear_target(self,selected,timeout)
+        cleared=combat(self.state('world-state.json'))
+        self.tap('touch_target')
+        deadline=time.monotonic()+min(timeout,15)
+        while time.monotonic()<deadline:
+            current=combat(self.state('world-state.json'))
+            self.target_session_unchanged(current,cleared)
+            if (current['target_requests']>cleared['target_requests'] and
+                    current['target_updates']>cleared['target_updates'] and
+                    current['target_kind']=='enemy' and current['target_server_confirmed'] and
+                    current['target_hp_known'] and current['target_hp_percent']>0 and current['combat_ready']):
+                return current
+            time.sleep(.1)
+        raise world.SmokeError('BATTLE_NEARBY_ENEMY_NOT_CONFIRMED')
+
+
     def exercise_target(self,initial,fixture,timeout):
         if fixture['expected_kind']=='npc':return npc.NpcPhone.exercise_target(self,initial,fixture,timeout)
         selected=BASE_WORLD_PHONE.exercise_target(self,initial,fixture,timeout)
@@ -40,11 +59,25 @@ class BattlePhone(inv.InventoryPhone):
             if before['combat_ready'] and not raw.get('inventory_open'):break
             time.sleep(.1)
         else:raise world.SmokeError('BATTLE_NOT_READY')
+        before=self.select_nearby_enemy(selected,timeout)
         if before['combat_attacks_sent'] or before['combat_damage_packets'] or before['combat_starts']:raise world.SmokeError('BATTLE_NOT_FRESH')
-        self.capture_npc('combate-antes');self.tap('world_attack');deadline=time.monotonic()+15;captured=False
+        self.capture_npc('combate-antes')
+        self.tap('touch_attack')
+        started=time.monotonic();deadline=started+15;captured=False
+        samples=[];last_sample=None
         while time.monotonic()<deadline:
             raw=self.state('world-state.json');current=combat(raw)
             self.failure_diagnostics={'combat':{k:v for k,v in current.items() if k.startswith('combat_') or k in ('state','target_selected','target_hp_percent','walking','movement_motion')}}
+            # ADB observations are not GPU frame timings. Only record changing
+            # counters and elapsed host time, never raw account or actor data.
+            sample={key:raw[key] for key in ('combat_active','combat_approaching','combat_starts',
+                    'combat_attack_draws','combat_attacks_queued','combat_attacks_sent','combat_target_damage_packets',
+                    'animation_frame','weapon_frame','character_draws','touch_attack_clicks')
+                    if type(raw.get(key)) in (bool,int)}
+            if sample!=last_sample and len(samples)<100:
+                samples.append(dict(elapsed_ms=round((time.monotonic()-started)*1000),**sample))
+                last_sample=sample
+            self.failure_diagnostics['attack_samples']=samples
             if current['state']!='world':raise world.SmokeError('BATTLE_WORLD_LOST')
             if current['combat_active'] and current['combat_attack_draws']>0 and raw.get('animation_frame',0)>0 and raw.get('weapon_frame')==raw.get('animation_frame') and not captured:
                 self.capture_npc('combate-golpe');captured=True
@@ -56,11 +89,11 @@ class BattlePhone(inv.InventoryPhone):
         if not captured or current['combat_starts']!=1 or current['combat_attacks_queued']!=1:raise world.SmokeError('BATTLE_ANIMATION_OR_SINGLE_HIT_MISSING')
         self.capture_npc('combate-despues')
         result=world.safe_target_state(raw);result.update(animation_verified=selected['animation_verified'],actor_test=selected['actor_test'],target_test=selected['target_test'])
-        result['combat_test']=dict(single_press_single_attack=True,original_sword_animation_rendered=True,weapon_body_frames_synchronized=True,
+        result['combat_test']=dict(nearby_enemy_confirmed_after_equipping=True,single_press_single_attack=True,original_sword_animation_rendered=True,weapon_body_frames_synchronized=True,
             real_target_damage_received=True,hp_change_from_server=True,initial_target_hp=before['target_hp_percent'],final_target_hp=current['target_hp_percent'] if current['target_hp_known'] else None,
             selected_enemy_deaths=current['combat_enemy_deaths'],attacks_sent=current['combat_attacks_sent'],target_damage_packets=current['combat_target_damage_packets'],
             own_damage_packets=current['combat_own_damage_packets'],attack_draws=current['combat_attack_draws'],player_hp=current['combat_hp'],
-            equipped_items=[15,11205],reentry_verified=False)
+            equipped_items=[15,11205],reentry_verified=False,attack_samples=samples)
         self.failure_diagnostics={};return result
 
     def clear_target(self,result,timeout):

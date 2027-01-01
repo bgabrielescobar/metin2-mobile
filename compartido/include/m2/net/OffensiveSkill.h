@@ -3,6 +3,8 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <vector>
+#include <cstdint>
 namespace m2::net {
 // Original palbang Event02: stationary spherical hit process. The original
 // weapon sweep is not implemented; the circular event is bounded separately.
@@ -23,7 +25,7 @@ struct OffensiveHitArea {
     constexpr bool Active(double seconds)const{return window>0&&seconds>=impact&&seconds<=End();}
     constexpr double End()const{return impact+window;}
 };
-enum class OffensiveDelivery { TypedHit,SelfArea,Projectile,SelectedHit,Charge };
+enum class OffensiveDelivery { TypedHit,SelfArea,TargetArea,Projectile,SelectedHit,Charge };
 struct OffensiveRule {
     unsigned id,motionIndex,group,maxVictims,manaBase,manaScale,recoveryMs;
     const char* name;
@@ -46,17 +48,38 @@ inline constexpr unsigned PulseSkillId=16,StrikeSkillId=17,StompSkillId=18,Sword
 inline constexpr double StompImpact=1.240876;
 inline constexpr double SwordShotRelease=.677859;
 inline constexpr double DarkStrikeRelease=.738462,DarkStrikeDuration=1.466667;
+inline constexpr unsigned DragonShotSkillId=92,DragonRoarSkillId=93;
+inline constexpr double DragonShotRelease=1.069343;
+inline constexpr unsigned DragonShotAreaLimit=5;
 inline constexpr double FlyingTalismanDuration=1.5;
 inline constexpr std::array<double,SkillMotionGrades> FlyingTalismanRelease{1.098540,1.098540,1.098540,1.094891};
 inline constexpr double LightningShotDuration=1.5;
 inline constexpr std::array<double,SkillMotionGrades> LightningShotRelease{1.076642,1.076642,1.076642,1.069343};
 inline constexpr double FireArrowRelease=1.318735,FireArrowDuration=2.;
 inline constexpr unsigned AmbushSkillId=31,QuickAttackSkillId=32,RollingDaggerSkillId=33,PoisonCloudSkillId=35,FireArrowSkillId=48,FingerStrikeSkillId=61,
-    DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106;
+    DarkStrikeSkillId=76,FlyingTalismanSkillId=91,LightningShotSkillId=106,LightningCallSkillId=107,LightningClawSkillId=108;
+inline constexpr double LightningClawRelease=1.087591;
+inline constexpr double LightningCallStart(unsigned grade){return grade?.321979:.326034;}
 inline constexpr unsigned FlameStrikeSkillId=77,SpiritStrikeSkillId=80,DarkOrbSkillId=81;
 inline constexpr unsigned DragonSwirlSkillId=62;
 inline constexpr unsigned DispelSkillId=66;
-inline constexpr unsigned RepeatedShotSkillId=46;
+inline constexpr unsigned RepeatedShotSkillId=46,ArrowShowerSkillId=47,PoisonArrowSkillId=50;
+inline constexpr double PoisonArrowRelease(unsigned race,unsigned grade){
+    constexpr double times[2][4]={{1.372263,1.304136,1.411192,1.304136},
+                                  {1.236010,1.240876,1.318735,1.279805}};
+    return times[race==5][grade];
+}
+inline constexpr double ArrowShowerRelease=1.45;
+inline constexpr unsigned ArrowShowerLimit=8;
+inline constexpr unsigned ArrowShowerCount(unsigned level){
+    return level&&level<SkillPower.size()?std::min(ArrowShowerLimit,2u+6u*SkillPower[level]/100u):0u;
+}
+inline bool InArrowShowerFan(double aimX,double aimY,double dx,double dy){
+    const double distance=std::hypot(dx,dy);
+    if(!distance||(!aimX&&!aimY))return false;
+    const auto halfAngle=(40.-.02*std::min(1000.,distance))*3.141592653589793/180.;
+    return dx*aimX+dy*aimY>=distance*std::hypot(aimX,aimY)*std::cos(halfAngle);
+}
 inline constexpr double RepeatedShotLoopStart=1.250608,RepeatedShotLoopEnd=1.425791;
 inline constexpr double RepeatedShotRelease=1.377129;
 inline constexpr double RepeatedShotSpan=RepeatedShotLoopEnd-RepeatedShotLoopStart;
@@ -82,7 +105,7 @@ struct NinjaCastMotion {
 inline constexpr std::array<NinjaCastMotion,6> NinjaCastMotions{{
     {QuickAttackSkillId,2,"gungsin","gungsin",1.5}, {RollingDaggerSkillId,3,"charyun","charyun",1.4},
     {PoisonCloudSkillId,5,"sangong","sangong",1.5}, {RepeatedShotSkillId,16,"gwangyeok","yeonsa",2.},
-    {47,17,"gwangyeok","gwangyeok",2.}, {50,20,"dokgigung","dokgigung",2.}
+    {ArrowShowerSkillId,17,"gwangyeok","gwangyeok",2.}, {PoisonArrowSkillId,20,"dokgigung","dokgigung",2.}
 }};
 inline const NinjaCastMotion* NinjaCastForSkill(unsigned skill){
     for(const auto& cast:NinjaCastMotions)if(cast.skill==skill)return &cast;
@@ -131,7 +154,7 @@ inline bool FingerStrikeTouches(const SkillContactPoint& impact,const SkillConta
     return distanceSquared<=radius*radius;
 }
 inline constexpr unsigned ThreeWayCut=1,WarriorCharge=5;
-inline constexpr std::array<OffensiveRule,22> OffensiveRules{{
+inline constexpr std::array<OffensiveRule,28> OffensiveRules{{
     {WarriorCharge,5,1,4,60,120,800,"Rociada","tanhwan",.8,0,170,{},12000,OffensiveDelivery::Charge},
     {ThreeWayCut,1,1,6,40,100,1334,"Corte de tres maneras","samyeon",1.333333,0,200,
      {{{.162206,.2,120,200},{.434712,.2,120,200},{.849959,.2,170,200}}},12000},
@@ -155,6 +178,10 @@ inline constexpr std::array<OffensiveRule,22> OffensiveRules{{
      {{{.638686,1.5-.638686,0,0}}},25000,OffensiveDelivery::Projectile,1},
     {RepeatedShotSkillId,16,2,1,40,130,2000,"Disparo repetido",nullptr,2.,0,2500,
      {{{RepeatedShotRelease,RepeatedShotSpan,0,0}}},15000,OffensiveDelivery::Projectile,1,true},
+    {ArrowShowerSkillId,17,2,ArrowShowerLimit,30,130,2000,"Lluvia de flechas",nullptr,2.,0,2500,
+     {{{ArrowShowerRelease,.25,0,0}}},18000,OffensiveDelivery::Projectile,1,true},
+    {PoisonArrowSkillId,20,2,1,40,160,2000,"Flecha venenosa",nullptr,2.,0,2500,
+     {{{PoisonArrowRelease(1,0),.25,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FireArrowSkillId,18,2,1,50,130,2000,"Flecha de fuego",nullptr,FireArrowDuration,0,2500,
      {{{FireArrowRelease,FireArrowDuration-FireArrowRelease,0,0}}},25000,OffensiveDelivery::Projectile,1,true},
     {FingerStrikeSkillId,1,1,FingerStrikeMaxVictims,30,140,1534,"Golpe de dedo",nullptr,FingerStrikeDuration,0,170,
@@ -165,8 +192,16 @@ inline constexpr std::array<OffensiveRule,22> OffensiveRules{{
      {{{DispelRelease,DispelDuration-DispelRelease,0,0}}},12000,OffensiveDelivery::Projectile,2},
     {DarkStrikeSkillId,16,2,1,30,140,1467,"Golpe oscuro",nullptr,DarkStrikeDuration,0,1500,
      {{{DarkStrikeRelease,.52,0,0}}},7000,OffensiveDelivery::Projectile,2},
+    {DragonRoarSkillId,3,1,15,50,160,1667,"Rugido del Dragón",nullptr,1.666667,0,0,
+     {{{.563666,.2,0,0},{1.528792,.2,0,0}}},20000,OffensiveDelivery::SelfArea,3},
+    {DragonShotSkillId,2,1,10,50,160,1500,"Disparo del Dragón",nullptr,1.5,0,0,
+     {{{1.193431,.2,200,200},{1.445256,.2,200,600}}},8000,OffensiveDelivery::SelectedHit,3},
     {FlyingTalismanSkillId,1,1,1,30,160,1500,"Talismán volador",nullptr,FlyingTalismanDuration,0,1800,
      {{{FlyingTalismanRelease[0],FlyingTalismanDuration-FlyingTalismanRelease[0],0,0}}},7000,OffensiveDelivery::Projectile,3},
+    {LightningClawSkillId,18,2,7,40,180,1500,"Garra del relámpago",nullptr,1.5,0,2500,
+     {{{LightningClawRelease,1.5-LightningClawRelease,0,0}}},10000,OffensiveDelivery::Projectile,3},
+    {LightningCallSkillId,17,2,15,50,150,1667,"Llamada del relámpago",nullptr,1.666667,0,1500,
+     {{{LightningCallStart(0),.2,400,0}}},15000,OffensiveDelivery::TargetArea,3},
     {LightningShotSkillId,16,2,1,30,150,1500,"Tiro relámpago",nullptr,LightningShotDuration,0,1800,
      {{{LightningShotRelease[0],LightningShotDuration-LightningShotRelease[0],0,0}}},7000,OffensiveDelivery::Projectile,3},
     {FlameStrikeSkillId,17,2,15,60,140,1500,"Golpe de Llama",nullptr,1.5,0,0,
@@ -183,19 +218,25 @@ inline const OffensiveRule* OffensiveSkillRule(unsigned id){
 inline constexpr bool OffensiveRequiresWeapon(const OffensiveRule& rule){
     return rule.delivery!=OffensiveDelivery::SelfArea&&rule.id!=DispelSkillId&&rule.id!=PoisonCloudSkillId;
 }
-inline constexpr bool AimsAtCast(unsigned id){return id==DispelSkillId||id==PoisonCloudSkillId||id==RepeatedShotSkillId;}
+inline constexpr bool AimsAtCast(unsigned id){return id==LightningClawSkillId||id==LightningCallSkillId||id==DispelSkillId||id==PoisonCloudSkillId||id==RepeatedShotSkillId;}
 inline constexpr double OffensiveFirstImpact(const OffensiveRule& rule,unsigned grade,unsigned race=0){
+    if(rule.id==PoisonArrowSkillId)return PoisonArrowRelease(race,grade);
     if(rule.id==PoisonCloudSkillId){
         constexpr std::array<double,4> release{.638686,.554745,.562044,.562044};
         return grade==0&&race==5?.656934:release[grade];
     }
     if(rule.id==ThreeWayCut&&grade)return .139497;
+    if(rule.id==DragonRoarSkillId&&grade)return .567721;
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade];
     if(rule.id==FlyingTalismanSkillId)return FlyingTalismanRelease[grade];
+    if(rule.id==LightningCallSkillId)return LightningCallStart(grade);
     if(rule.id==LightningShotSkillId)return LightningShotRelease[grade];
     return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]:rule.FirstImpact();
 }
-inline constexpr double OffensiveLastImpactEnd(const OffensiveRule& rule,unsigned grade){
+inline constexpr double OffensiveLastImpactEnd(const OffensiveRule& rule,unsigned grade,unsigned race=0){
+    if(rule.id==PoisonArrowSkillId)return PoisonArrowRelease(race,grade)+rule.areas.front().window;
+    if(rule.id==LightningCallSkillId)return LightningCallStart(grade)+rule.areas.front().window;
+    if(rule.id==DragonRoarSkillId&&grade)return .567721+.2;
     if(rule.id==DragonSwirlSkillId)return DragonSwirlImpact[grade]+.2;
     return rule.id==FingerStrikeSkillId?FingerStrikeImpact[grade]+FingerStrikeHitWindow:rule.LastImpactEnd();
 }
@@ -211,7 +252,13 @@ inline const OffensiveRule* OffensiveSkillForMotion(unsigned job,unsigned index)
 inline unsigned OffensiveMana(const OffensiveRule& rule,unsigned level){
     return level<=40?rule.manaBase+rule.manaScale*SkillPower[level]/100:0;
 }
+struct RemoteFlyTarget {
+    std::uint32_t target=0,targetGeneration=0;
+    std::int32_t x=0,y=0;
+    bool valid=false;
+};
 struct GameOffensiveSkill {
+    std::vector<RemoteFlyTarget> fan{};
     unsigned id=0;
     bool active=false,manaObserved=false,windowClosed=false;
     unsigned castsQueued=0,castsSent=0,motionsSent=0,hitsQueued=0,hitsSent=0;

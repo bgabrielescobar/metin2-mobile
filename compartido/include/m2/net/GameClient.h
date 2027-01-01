@@ -1,16 +1,21 @@
 #pragma once
+#include <m2/net/Tower.h>
+#include <m2/net/Professions.h>
 #include <array>
 #include <cstdint>
 #include <cstddef>
 #include <ctime>
 #include <deque>
+#include <vector>
 #include <memory>
+#include <limits>
 #include <map>
 #include <string>
 #include <m2/input/SwordCombo.h>
 #include <m2/net/NpcInteraction.h>
 #include <m2/net/QuestRoute.h>
 #include <m2/net/Inventory.h>
+#include <m2/net/Workshop.h>
 #include <m2/net/WorldActions.h>
 #include <m2/net/Skills.h>
 #include <m2/net/OffensiveSkill.h>
@@ -47,9 +52,104 @@ struct GameCharacter {
 };
 
 enum class ArenaMode { None, CannotAttack, Fighting };
+struct GuildMate {
+    std::string name;
+    unsigned grade=0,level=0;
+    bool online=false;
+};
+struct ShopListing {
+    ItemPosition pos;
+    InventoryItem item;
+    unsigned price=0,height=1;
+};
+struct MarketState {
+    std::map<unsigned,InventoryItem> stored;
+    std::map<std::uint32_t,std::string> signs;
+    unsigned capacity=0,revision=0;
+    bool password=false,wrong=false;
+};
+struct TradeState {
+    std::array<std::vector<unsigned>,2> order;
+    std::map<unsigned,unsigned> heights;
+    std::map<unsigned,unsigned> sources;
+    std::uint32_t peer=0;
+    std::uint64_t revision=0;
+    std::string name;
+    std::array<std::map<unsigned,InventoryItem>,2> items;
+    std::array<unsigned,2> gold{};
+    std::array<bool,2> accepted{};
+    bool waiting=false,unsupported=false;
+};
+enum class GuildWarPhase : unsigned { Sent=1, Received=3, Waiting=4, Active=6 };
+struct GuildWarStatus {
+    GuildWarPhase phase=GuildWarPhase::Sent;
+    unsigned type=0;
+    std::int32_t ours=0,theirs=0;
+};
+// Last arena closed by the server in this login. The score alone does not decide the winner.
+struct ArenaResult {
+    std::uint32_t character=0,guild=0,rival=0;
+    unsigned type=0;
+    std::int32_t ours=0,theirs=0;
+    std::string rivalName;
+};
+struct SocialState {
+    std::map<std::uint32_t,std::string> guildNames;
+    std::map<std::uint32_t,GuildWarStatus> wars;
+    std::uint64_t warRevision=0;
+    const GuildWarStatus* ArenaWar(const std::string& map)const{
+        const unsigned type=map=="metin2_map_t4"?2:map=="metin2_map_t3"?1:0;
+        // Field wars take place on ordinary maps, without a private arena.
+        if(map.empty())return nullptr;
+        const GuildWarStatus* match=nullptr;
+        for(const auto& entry:wars){
+            const auto& war=entry.second;
+            if(war.type!=type||war.phase!=GuildWarPhase::Active)continue;
+            if(match)return nullptr;
+            match=&war;
+        }
+        return match;
+    }
+    std::string WarAction(const std::string& command)const;
+    bool canFound=false,leader=false;
+    std::map<std::string,bool> friends;
+    std::deque<std::string> requests;
+    std::map<std::uint32_t,GuildMate> members;
+    std::string guildName,invitedBy;
+    std::uint32_t guildId=0,invitation=0;
+    unsigned level=0,capacity=0;
+};
+struct WhisperLine {
+    std::string peer,text;
+    bool outgoing=false;
+    unsigned type=0;
+    std::uint64_t sequence=0;
+};
+struct PartyMember {
+    std::string name;
+    std::uint32_t vid=0;
+    unsigned role=0,hp=255;
+};
+struct PartyState {
+    std::map<std::uint32_t,PartyMember> members;
+    std::uint32_t self=0,inviter=0,revision=0;
+    unsigned distribution=0;
+    bool Leader()const{
+        const auto it=members.find(self);
+        return it!=members.end()&&it->second.role==1;
+    }
+};
+inline constexpr unsigned WarFlagIndex(std::uint32_t high){
+    return (high&8u)?1u:(high&16u)?2u:(high&32u)?3u:0u;
+}
 struct GameWorld {
     bool mainCharacterReady=false,pointsReady=false;
     std::uint32_t vid=0,mountVnum=0;
+    // AFF_WAR_FLAG1..3 are flags 36..38 (one-based) in the server's affect.h.
+    unsigned carryingWarFlag=0;
+    void SetWarFlag(std::uint32_t highAffects){
+        carryingWarFlag=WarFlagIndex(highAffects);
+    }
     std::uint16_t race=0,appearanceRace=0;
     std::string name;
     std::string music;
@@ -76,7 +176,10 @@ inline double SkillTargetRange(const GameWorld& world,double base){
 inline double OffensiveTargetRange(const GameWorld& world,const OffensiveRule& rule,std::uint16_t race){
     // PC __ProcessEnemySkillTargetRange subtracts 200 from the distance to
     // IS_HUGE_RACE(2493). It does not enlarge the skill's actual hit spheres.
-    return SkillTargetRange(world,rule.castRange)+(race==2493?200.:0.);
+    const double range=SkillTargetRange(world,rule.castRange);
+    // PC skips the approach when the skill table and bow bonus give zero.
+    if(rule.id==DragonShotSkillId&&range==0.)return std::numeric_limits<double>::infinity();
+    return range+(race==2493?200.:0.);
 }
 constexpr std::array<unsigned,4> CharacterAttributePoints{13,15,12,14};
 constexpr unsigned UnspentAttributePoint=26;
@@ -117,11 +220,6 @@ struct RemoteBasicSwing {
     float heading=0;
     std::uint32_t serial=0,weapon=0;
 };
-struct RemoteFlyTarget {
-    std::uint32_t target=0,targetGeneration=0;
-    std::int32_t x=0,y=0;
-    bool valid=false;
-};
 inline constexpr unsigned RemoteBasicSwingStep(unsigned function,unsigned argument){
     if(function==2||(function==3&&argument==13))return 1;
     if(function==3&&argument>=14&&argument<=21)return argument-13;
@@ -135,6 +233,7 @@ struct RemoteSkillMotion {
     unsigned grade=0;
     unsigned motionCount=0;
     RemoteFlyTarget aim{};
+    std::vector<RemoteFlyTarget> fan{};
 };
 struct RemoteSkillAura {unsigned skill,flag,alternate=0;};
 inline constexpr unsigned FearAffectFlag=21,DarkProtectionAffectFlag=26,FlameSpiritAffectFlag=27;
@@ -165,7 +264,7 @@ struct GameActor {
     std::uint32_t guildId=0,level=0,mountVnum=0;
     std::int16_t alignment=0;
     std::string name;
-    bool nameReceived=false,walking=false,dead=false,stunned=false,pvpFightWithLocal=false;
+    bool nameReceived=false,walking=false,dead=false,stunned=false,pvpFightWithLocal=false,guildWarWithLocal=false;
     DuelState duel=DuelState::None;
     // Interpolation uses a local monotonic clock, independent of PING changes.
     // x/y remain the last server coordinates while startX/Y is the sampled
@@ -222,6 +321,14 @@ inline bool IsPlayerActor(const GameActor& actor){
     return actor.type==6&&actor.race<8&&actor.nameReceived&&
         !ActorHasAffect(actor,invisibility)&&!ActorHasAffect(actor,stealth);
 }
+// CInstanceBase::IsAttackableInstance for two players without a duel or a war:
+// a different empire always makes a player hostile, and the killer mark (state
+// bit 3) does it too unless both share a party.
+inline bool IsHostilePlayer(const GameWorld& world,const GameActor& actor,bool companion=false){
+    constexpr std::uint8_t killer=1u<<3;
+    return actor.type==6&&world.vid&&actor.vid&&actor.vid!=world.vid&&
+        ((!companion&&(actor.stateFlags&killer))||(world.empire&&actor.empire&&actor.empire!=world.empire));
+}
 inline bool IsSupportAlly(const GameWorld& world,const GameActor& actor){
     // PC ONLY_FOR_ALLIANCE excludes attackable players. Arena mode takes
     // precedence over empire and ordinary PVP, including during a pause.
@@ -237,6 +344,11 @@ inline std::uint32_t RemoteSkillAuraMask(const GameActor& actor){
         if(ActorHasAffect(actor,aura.flag)||ActorHasAffect(actor,aura.alternate))mask|=std::uint32_t(1)<<i;
     }
     return mask;
+}
+inline bool IsHorseMount(std::uint32_t race){return race>=20101&&race<=20109;}
+inline bool IsBeginnerHorse(std::uint32_t race){return IsHorseMount(race)&&race<=20103;}
+inline std::uint32_t VisibleHorse(const GameActor& actor){
+    return IsPlayerActor(actor)&&!actor.dead&&IsHorseMount(actor.mountVnum)?actor.mountVnum:0;
 }
 inline bool IsSelectableActorType(std::uint8_t type){
     return IsCombatTargetType(type)||type==1;
@@ -287,10 +399,54 @@ struct GameExperienceFlight {
     float x=0,y=0,z=0;
 };
 // GC_CREATE_FLY carries only the original effect type and two actor IDs.
-struct GameFlameSpiritFlight {
+struct GameSkillFlight {
     std::uint64_t sequence=0;
     std::uint32_t receivedMs=0,source=0,target=0,targetGeneration=0;
-    GameActorPose origin;
+    GameActorPose origin,destination;
+};
+using GameFlameSpiritFlight=GameSkillFlight;
+enum class LadderAction { Open, Close, Rank, Roster, Challenge, Join, Leave };
+struct LadderRow {unsigned place=0;bool bot=false;std::uint32_t id=0;unsigned division=1;int points=0,wins=0,losses=0,low=0,high=0;bool locked=false;std::string name;};
+struct LadderFighter {std::string name;unsigned job=0,level=1,tone=0;int skill=0,power=100;};
+struct LadderMatch {std::uint32_t id=0;unsigned kind=0,warmup=0,remaining=0;int score[3]={};std::string rival;};
+struct LadderHud {unsigned kind=0,team=0,lives=0,division=0;int score[3]={},target=0,remaining=0,warmup=0,recover=0;std::string rival;};
+struct LadderState {
+    std::uint32_t guild=0;bool leader=false;unsigned cleared=0,target=0,expected=0;std::uint64_t revision=0;
+    std::vector<LadderRow> rows;std::map<std::uint32_t,std::vector<LadderFighter>> rosters;
+    std::vector<LadderMatch> matches;std::map<std::uint32_t,std::string> titles;LadderHud hud;
+};
+enum class FieldAction { Ride, Feed, SendBack, Sync, Close, Accept, Trial, Return, Claim,
+                         Summon, Hide, Attack, Follow, Skill, Fish, Mine, TogglePetAuto };
+struct FieldState {
+    enum class Fishing { Idle, Waiting, Bite, Success, Failed };
+    struct Pet {
+        int level=0,hp=0,maxHp=0,energy=0,experience=0,next=0,points=0;
+        std::array<int,4> ranks{};
+        int automatic=0;
+    };
+    struct Cost { int gold=0,essence=0,level=0; };
+    static Cost UpgradeCost(int rank){
+        constexpr Cost costs[]={{1000000,1,20},{10000000,2,40},{50000000,4,60},{200000000,8,80}};
+        return rank>=1&&rank<=4?costs[rank-1]:Cost{};
+    }
+    int essence=0;
+    bool CanToggleAuto(unsigned role,unsigned slot)const{
+        return synced&&unlocked&&role<pets.size()&&active==int(role)&&
+               slot>=1&&slot<=3&&pets[role].ranks[slot]>0;
+    }
+    bool CanTrain(unsigned role,unsigned slot,int expected,std::int64_t gold)const{
+        if(!synced||!unlocked||role>=pets.size()||slot>=4)return false;
+        const auto& pet=pets[role];const auto cost=UpgradeCost(expected);
+        return cost.gold&&pet.ranks[slot]==expected&&pet.points>0&&pet.level>=cost.level&&
+            gold>=cost.gold&&essence>=cost.essence;
+    }
+    std::array<Pet,5> pets{};
+    int active=-1,bossMask=0;
+    bool synced=false,unlocked=false,accepted=false;
+    Fishing fishing=Fishing::Idle;
+    std::uint32_t fish=0,ore=0;
+    unsigned swings=0,digSequence=0;
+    std::uint64_t revision=0;
 };
 struct GameChatLine {
     std::uint8_t channel=0;
@@ -303,6 +459,7 @@ struct GameCombat {
     std::uint32_t attacksQueued=0,attacksSent=0;
     std::uint32_t damagePacketsReceived=0,unknownDamagePackets=0,revision=0;
     std::uint32_t ownDamagePackets=0,targetDamagePackets=0,selectedEnemyDeaths=0;
+    std::uint32_t selectedContacts=0,otherContacts=0;
     std::uint32_t ownDeathPackets=0,deathPhases=0;
     std::uint32_t comboMotionsQueued=0,comboMotionsSent=0;
     GameDamage lastDamage;
@@ -330,6 +487,7 @@ public:
     bool UpgradeAttribute(CharacterAttribute attribute);
     AttributeUpgrade AttributeUpgradeState() const;
     const GameQuestJournal& Quests() const;
+    std::uint16_t GuildWarLetter(std::uint32_t rival) const;
     bool OpenQuest(std::uint16_t id,bool details);
     const GameQuestRoute& QuestRoute() const;
     bool ListQuestDestinations(std::uint16_t id);
@@ -381,15 +539,57 @@ public:
     // A combo begun with VID zero swings in place. Resolve its impact even
     // if there is no enemy within range and in front of the actor.
     // A preferred VID takes priority only if still selected and in the sweep.
-    bool ResolveFreeMeleeImpact(std::uint32_t preferredVid=0);
+    bool ResolveFreeMeleeImpact(std::uint32_t preferredVid=0,bool selectOnContact=false);
     bool SyncMeleePosition(std::int32_t x,std::int32_t y,float headingDegrees);
     void CancelMeleeCombo();
     const GameCombat& Combat()const;
     const std::deque<GameDamagePopup>& DamagePopups()const;
     const std::deque<GameExperienceFlight>& ExperienceFlights()const;
     const std::deque<GameFlameSpiritFlight>& FlameSpiritFlights()const;
+    const std::deque<GameSkillFlight>& LightningJumps()const;
+    const FieldState& Field()const;
+    const LadderState& Ladder()const;
+    bool LadderRequest(LadderAction action,std::uint32_t id=0);
+    bool TrainPet(unsigned role,unsigned slot,int expectedRank);
+    bool FieldRequest(FieldAction action,std::uint32_t argument=0);
     bool SendLocalChat(const std::string& text);
     bool RequestDuel(std::uint32_t vid);
+    // A live, in-range actor for a challenge shortcut. Never grants permission to fight.
+    const GameActor* PendingDuel()const;
+    const PartyState& Party()const;
+    bool InviteParty(std::uint32_t vid);
+    bool AnswerParty(std::uint32_t inviter,bool accept);
+    bool LeaveParty();
+    bool SendPartyChat(const std::string& text);
+    bool SendShoutChat(const std::string& text);
+    unsigned ShoutCooldownSeconds()const;
+    bool SendGuildChat(const std::string& text);
+    const SocialState& Social()const;
+    const ArenaResult* LastArenaResult()const;
+    bool RequestFriend(const std::string& peer);
+    bool RemoveFriend(const std::string& peer);
+    bool AnswerFriend(const std::string& peer,bool accept);
+    bool FoundGuild(const std::string& name);
+    bool SendGuildWarCommand(const std::string& command);
+    bool SetGuildGrade(std::uint32_t pid,unsigned grade);
+    const TradeState& Trade()const;
+    bool StartTrade(std::uint32_t vid);
+    bool OfferItem(ItemPosition pos,const InventoryItem& expected,unsigned height=1);
+    bool OfferYang(unsigned amount);
+    const MarketState& Market()const;
+    bool RequestStorage();
+    bool UnlockStorage(const std::string& password);
+    bool CloseStorage();
+    bool MoveStorage(bool deposit,unsigned bag,unsigned slot,const InventoryItem& expected);
+    bool PublishShop(const std::string& title,const std::vector<ShopListing>& items);
+    bool VisitShop(std::uint32_t vid);
+    bool EndShop();
+    bool AcceptTrade(std::uint64_t revision);
+    bool CancelTrade();
+    bool InviteGuild(std::uint32_t vid);
+    bool AnswerGuild(std::uint32_t id,bool accept);
+    bool SendWhisper(const std::string& peer,const std::string& message);
+    const std::deque<WhisperLine>& Whispers()const;
     const std::deque<GameChatLine>& ChatLines()const;
     const GameSkills& Skills()const;
     bool UseSelfSkill(unsigned id,float headingDegrees);
@@ -409,7 +609,7 @@ public:
     // Original circular palbang event: one typed hit per announced enemy,
     // only in its 200 ms source window, within 200 units and at most 12.
     bool PrepareWarriorCharge(std::uint32_t victim);
-    bool BeginOffensiveSkill(unsigned id,std::uint32_t victim,float headingDegrees);
+    bool BeginOffensiveSkill(unsigned id,std::uint32_t victim,float headingDegrees,const std::vector<std::uint32_t>& visible={});
     double OffensiveElapsed()const;
     bool SyncRollingDaggerPosition(std::int32_t x,std::int32_t y,float heading);
     bool SyncQuickAttackWarp(std::uint32_t victim,std::uint32_t generation,std::int32_t x,std::int32_t y,float heading);
@@ -424,14 +624,27 @@ public:
     // Original /restart_here. Confirmation needs CloseRestartWindow, a fresh
     // own ADD with non-dead state and positive server HP, in any packet order.
     bool ReviveHere();
+    // /restart_town requests the server's recall point or the guild base.
+    // A server transfer starts a new world session instead of an in-place revive.
+    bool ReviveAtTown();
     // Dialogues and NPC shop sessions. Item operations below remain server-authoritative.
     bool ClickNpc(std::uint32_t vid);
+    bool GiveTowerKey(unsigned vid,unsigned slot,const InventoryItem& expected);
     bool AnswerDialogue(unsigned answer);
     bool CloseDialogue();
+    bool CancelDialogue();
+    bool SubmitQuestText(std::uint32_t revision,const std::string& text);
+    bool SubmitQuestItem(std::uint32_t revision,unsigned cell,const InventoryItem& expected);
     bool CloseShop();
     const GameNpcInteraction& NpcInteraction()const;
     const GameInventory& Inventory()const;
+    const WorkshopState& Workshop()const;
+    bool AskSmith(unsigned vid,unsigned slot,const InventoryItem&,unsigned scrollSlot=270);
+    bool PrepareCraft(unsigned recipe);
+    bool ConfirmWorkshop(unsigned revision);
+    void CancelWorkshop();
     bool SyncInventory();
+    bool SplitTradeStack(ItemPosition from,ItemPosition to,const InventoryItem& expected,unsigned amount);
     bool MoveItem(ItemPosition from,ItemPosition to);
     // One consumable from the main bag. Caller offers supported prototype
     // types only and holds this complete snapshot across confirmation. Success
@@ -439,6 +652,7 @@ public:
     bool UseItem(ItemPosition,const InventoryItem& expected);
     bool BuyShopItem(unsigned position,std::uint32_t expectedVnum,std::uint32_t expectedPrice);
     bool QuoteSale(ItemPosition);
+    bool QuoteBatchSale(const std::vector<ItemPosition>&);
     bool ConfirmSale(std::uint32_t token);
     bool SortInventory();
     bool ExpandInventory(unsigned expectedRank);

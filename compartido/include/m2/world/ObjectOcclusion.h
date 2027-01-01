@@ -18,6 +18,9 @@ public:
     bool Submitted(std::size_t index,const Matrix& camera);
     void Cancel(std::size_t index);
     bool Complete(std::size_t index,bool anySamples);
+    bool Waiting(std::size_t index)const{
+        return index<states_.size()&&states_[index].pending;
+    }
     std::size_t Pending()const;
 private:
     struct State {

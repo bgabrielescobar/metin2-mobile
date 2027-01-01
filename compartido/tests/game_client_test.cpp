@@ -136,9 +136,9 @@ enum class Scenario { FourRoster,EmptyRoster,ThreeRoster,Rejected,BadToken,Wrong
     DuelVisibility,Arena,ArenaSura,ArenaBow,ArenaBadLength,ArenaTruncated,ArenaHealthBoard,SupportRouting,SkillCooldownReset,SkillRange,SkillRangeHuge,SkillRangeLost,SkillRangeAlly,AmbushContact,AmbushContactDuel,AmbushContactExpired,
     WarriorSwordArena,NinjaFireArena,SuraFingerArena,SuraDarkArena,ShamanTalismanArena,SuraDarkArenaClosed,SuraFingerArenaClosed,
     ArenaSpin,ArenaSwirl,ArenaFlame,ArenaSpinClosed,
-    Targets,TargetBadLength,TargetBadHP,TargetTruncated,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
-    NinjaBow,NinjaBowMale,NinjaBowFast,NinjaBowMaleFast,NinjaBowCancel,RemoteBowPackets,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
-    SuraDarkAura,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,NinjaSwordCombo,NinjaSwordComboMale,NinjaDaggerCombo,NinjaDaggerComboMale,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
+    Targets,TargetBadLength,TargetBadHP,TargetTruncated,Party,NpcInteraction,NpcGone,NpcBadScript,NpcBadShop,NpcTruncated,InventoryActions,InventoryDenied,InventoryUse,
+    NinjaBow,NinjaBowMale,NinjaBowFast,NinjaBowMaleFast,NinjaBowCancel,RemoteBowPackets,Combat,StoneCombat,CombatBadLength,CombatTruncated,Combo,TwoHandCombo,FreeCombo,AssistedFreeCombo,AcquireFreeCombo,Skills,TwoHandSkills,NinjaStealth,NinjaFeatherWalk,SuraArmor,ShamanBlessing,ShamanSwift,ShamanReflect,ShamanDragonAid,ShamanAttackBuff,ShamanHeal,ShamanHealFull,ShamanAllyBuff,ShamanAllyHeal,SuraBlade,SuraProtection,SuraFlameSpirit,SuraDarkSummon,NinjaAmbush,NinjaFireArrow,SuraFinger,SuraDark,SuraSpirit,SuraOrb,SuraFlameStrike,ShamanTalisman,ShamanLightning,Offensive,TwoHandOffensive,SpiritPulse,MentalStrike,MentalStomp,MentalSwordShot,WorldActions,WorldActionsTown,GroundBadLength,GroundBadOwner,GroundBadVid,GroundTruncated,GroundCapacity,Attributes,QuestJournal,
+    SuraDarkAura,ShamanDragonRoar,SuraDragonSwirl,SuraFear,SuraDispel,SuraDispelDuel,SuraWeaponCombo,SuraMagicCombo,NinjaSwordCombo,NinjaSwordComboMale,NinjaDaggerCombo,NinjaDaggerComboMale,Duel,DuelSura,DuelBow,WarriorSwordDuel,NinjaFireDuel,SuraDarkDuel,SuraSpiritDuel,SuraOrbDuel,ShamanTalismanDuel,ShamanLightningDuel,SuraDarkDuelClosed,NinjaFireDuelClosed,NinjaAmbushDuel,SuraFingerDuel,NinjaAmbushDuelClosed,SuraFingerDuelClosed,DuelSpin,DuelPulse,DuelStrike,DuelStomp,DuelSwirl,DuelFlame,DuelSpinClosed,DuelPulseClosed,DuelStrikeClosed,TransferOrigin,TransferOtherHost,TransferDestination,QuestPortalOrigin,QuestPortalDestination,
     SelectionSource,SelectionOtherHost };
 void EncryptedSend(Socket socket,ServerCipher& cipher,Bytes bytes){cipher.Apply(bytes,true);Fragment(socket,bytes);}
 void AwaitClose(Socket socket){unsigned char byte=0;const int amount=recv(socket,reinterpret_cast<char*>(&byte),1,0);Check(amount==0,"client sent unexpected create/select/enter-world data or did not close");}
@@ -207,7 +207,18 @@ void ActorProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
         Bytes batch;batch.reserve(38*(GameClient::MaxActors+1));
         for(unsigned i=0;i<=GameClient::MaxActors;++i){auto bytes=AddActorBytes(10000+i);batch.insert(batch.end(),bytes.begin(),bytes.end());}
         cipher.Apply(batch,true);Send(socket,batch.data(),batch.size());
-        EncryptedSend(socket,cipher,AddActorBytes(10000,103));
+        // A legal, nearly 64 KiB sync followed immediately by a replacement.
+        // Split inside the last record so that both arrive in the same read.
+        auto sync=Frame(0x0304,4+5460*12);
+        for(unsigned i=0;i<5460;++i){
+            Put32(sync,4+i*12,10002);Put32(sync,8+i*12,470000+i);Put32(sync,12+i*12,964000);
+        }
+        const auto next=AddActorBytes(10000,103);
+        sync.insert(sync.end(),next.begin(),next.end());
+        cipher.Apply(sync,true);
+        Send(socket,sync.data(),65521);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        Send(socket,sync.data()+65521,sync.size()-65521);
         EncryptedSend(socket,cipher,ActorIdBytes(0x0208,10001));EncryptedSend(socket,cipher,AddActorBytes(99999));
         ActorBarrier(socket,cipher,1);AwaitClose(socket);return;
     }
@@ -335,10 +346,10 @@ void InventoryProtocol(Socket s,ServerCipher& c,bool denied){
     EncryptedSend(s,c,InventoryDel(0));ActorBarrier(s,c,2);EncryptedSend(s,c,InventorySet(274,19));ActorBarrier(s,c,3);
     Check(EncryptedReceive(s,c,8)==Bytes({2,10,8,0,137,19,0,0}),"inventory test opens NPC normally");auto shop=Frame(0x0810,2209);Put32(shop,5,5001);Put32(shop,9,14000);Put32(shop,13,500);shop[17]=1;EncryptedSend(s,c,shop);ActorBarrier(s,c,4);
     Check(EncryptedReceive(s,c,7)==Bytes({1,8,7,0,1,1,0}),"BUY keeps original count then position order");InventoryGold(s,c,9500);ActorBarrier(s,c,5);
-    EncryptedSend(s,c,InventorySet(1,14000));ActorBarrier(s,c,6);
-    InventoryCommand(s,c,"/vender quote 1:14000:1;");InventoryChat(s,c,"SellBatchPreview 91 1 1 100 0");ActorBarrier(s,c,7);
+    EncryptedSend(s,c,InventorySet(1,14000));EncryptedSend(s,c,InventorySet(46,27001,3));ActorBarrier(s,c,6);
+    InventoryCommand(s,c,"/vender quote 1:14000:1,46:27001:3;");InventoryChat(s,c,"SellBatchPreview 91 2 4 100 0");ActorBarrier(s,c,7);
     InventoryCommand(s,c,"/vender confirm 91");EncryptedSend(s,c,InventoryDel(1));InventoryGold(s,c,9600);ActorBarrier(s,c,8);
-    InventoryChat(s,c,"SellBatchResult 1 56656e7461204f4b");ActorBarrier(s,c,9);
+    EncryptedSend(s,c,InventoryDel(46));InventoryChat(s,c,"SellBatchResult 1 56656e7461204f4b");ActorBarrier(s,c,9);
     InventoryCommand(s,c,"/inventario buy 0");InventoryChat(s,c,"InventoryState 1 110 270 9 25000 1");InventoryGold(s,c,4600);InventoryChat(s,c,"InventoryResult 1 4f4b");ActorBarrier(s,c,10);
     InventoryCommand(s,c,"/inventario sort");InventoryChat(s,c,"InventoryResult 1 4f4b");ActorBarrier(s,c,11);
     Check(EncryptedReceive(s,c,5)==Bytes({1,8,5,0,0}),"commerce test ends shop");auto end=Frame(0x0810,5);end[4]=1;EncryptedSend(s,c,end);ActorBarrier(s,c,12);AwaitClose(s);
@@ -431,7 +442,14 @@ void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0,unsigned
     const bool shamanSupport=(id>=94&&id<=96)||(id>=109&&id<=111);
     unsigned baseMotion=shamanSupport?id-90:id;
     if(id==31||id==61||id==91)baseMotion=1;
-    else if(id==48)baseMotion=18;
+    else if(id==QuickAttackSkillId||id==92)baseMotion=2;
+    else if(id==RollingDaggerSkillId)baseMotion=3;
+    else if(id==PoisonCloudSkillId)baseMotion=5;
+    else if(id==RepeatedShotSkillId)baseMotion=16;
+    else if(id==DragonRoarSkillId)baseMotion=3;
+    else if(id==47||id==LightningCallSkillId)baseMotion=17;
+    else if(id==50)baseMotion=20;
+    else if(id==48||id==LightningClawSkillId)baseMotion=18;
     else if(id==76||id==106)baseMotion=16;
     else if(id>=77&&id<=DarkSummonSkillId)baseMotion=id-60;
     else if(id==34)baseMotion=4;
@@ -442,10 +460,10 @@ void ExpectSkill(Socket s,ServerCipher& c,unsigned id,unsigned target=0,unsigned
     else if(id==65)baseMotion=5;
     else if(id==DispelSkillId)baseMotion=6;
     const auto m=EncryptedReceive(s,c,19);
-    Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==0&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");
+    Check(m[0]==1&&m[1]==3&&m[4]==(0x80|baseMotion)&&m[5]==(id==RepeatedShotSkillId?2:0)&&m[6]==18&&Get32(m,7)==469300&&Get32(m,11)==964200,"original standing skill motion/position");
     if(aimX){
         auto aim=ActorIdBytes(0x0404,target,16);Put32(aim,8,aimX);Put32(aim,12,964200);
-        Check(EncryptedReceive(s,c,16)==aim,"Dispel advertises the target before casting");
+        Check(EncryptedReceive(s,c,16)==aim,"Skill advertises the target before casting");
     }
     const auto p=EncryptedReceive(s,c,12);
     Check(p[0]==2&&p[1]==4&&p[2]==12&&Get32(p,4)==id&&Get32(p,8)==target,"skill request has correct target");
@@ -561,11 +579,11 @@ void MentalStompProtocol(Socket s,ServerCipher& c){
     SkillPoint(s,c,7,943);ActorBarrier(s,c,4);
     AwaitClose(s);
 }
-void SuraAreaProtocol(Socket s,ServerCipher& c,unsigned id){
+void ClassAreaProtocol(Socket s,ServerCipher& c,unsigned id){
     EncryptedSend(s,c,SkillLevels(10,id,1));
     SkillPoint(s,c,7,200);SkillPoint(s,c,21,100);ActorBarrier(s,c,1);
     ExpectSkill(s,c,id);
-    SkillPoint(s,c,7,id==DragonSwirlSkillId?143:133);ActorBarrier(s,c,2);
+    SkillPoint(s,c,7,id==DragonRoarSkillId?142:id==DragonSwirlSkillId?143:133);ActorBarrier(s,c,2);
     AwaitClose(s);
 }
 void MentalSwordShotProtocol(Socket s,ServerCipher& c){
@@ -604,8 +622,8 @@ void MentalSwordShotProtocol(Socket s,ServerCipher& c){
         EncryptedSend(s,c,observer);
         EncryptedSend(s,c,AdditionalBytes(6040+grade,"DispelCaster",12));
     }
-    constexpr unsigned meleeRaces[]{1,6,4};
-    for(unsigned i=0;i<3;++i){
+    constexpr unsigned meleeRaces[]{1,6,4,3,7,3,7};
+    for(unsigned i=0;i<7;++i){
         auto observer=AddActorBytes(6020+i,meleeRaces[i],6);
         Put32(observer,30,0);Put32(observer,34,0);
         EncryptedSend(s,c,observer);
@@ -662,6 +680,8 @@ void MentalSwordShotProtocol(Socket s,ServerCipher& c){
     EncryptedSend(s,c,ActorMoveBytes(6022,469900,964200,0,0x80|26));
     EncryptedSend(s,c,ActorMoveBytes(6020,469900,964200,0,0));
     flyTarget(6020,5002,470400);
+    for(unsigned grade=0;grade<4;++grade)
+        EncryptedSend(s,c,ActorMoveBytes(6023+grade,469900,964200,0,0x80|(3+25*grade)));
     constexpr unsigned warriorMotions[]{2,41,67,93,2};
     for(unsigned i=0;i<5;++i)EncryptedSend(s,c,ActorMoveBytes(6030+i,470000+i*10,964200,0,0x80|warriorMotions[i]));
     auto idle=ActorMoveBytes(6030,470500,964200,0,0);
@@ -735,7 +755,7 @@ void ComboProtocol(Socket socket,ServerCipher& cipher,bool twoHand,bool sura,boo
     }
     auto damage=ActorIdBytes(0x0410,5002,13);Put32(damage,9,100);EncryptedSend(socket,cipher,damage);EncryptedSend(socket,cipher,TargetBytes(5002,20));ActorBarrier(socket,cipher,3);AwaitClose(socket);
 }
-void FreeComboProtocol(Socket s,ServerCipher& c,bool assisted){
+void FreeComboProtocol(Socket s,ServerCipher& c,bool assisted,bool acquire){
     const auto actor=[&](unsigned vid,unsigned x,unsigned y,unsigned type=0){
         auto p=AddActorBytes(vid,101,type);Put32(p,12,x);Put32(p,16,y);EncryptedSend(s,c,p);
     };
@@ -759,6 +779,10 @@ void FreeComboProtocol(Socket s,ServerCipher& c,bool assisted){
         EncryptedSend(s,c,TargetBytes(5007,80));ActorBarrier(s,c,2);
     }
     swing(1,18,469324,469360);
+    if(acquire){
+        Check(EncryptedReceive(s,c,8)==ActorIdBytes(0x0a01,5006),"select only the nearest actual contact after a miss");
+        EncryptedSend(s,c,TargetBytes(5006,80));
+    }
     const auto hit=EncryptedReceive(s,c,11);
     Check(hit[0]==1&&hit[1]==4&&hit[4]==0&&Get32(hit,5)==(assisted?5007u:5006u),
           "the assisted swing prefers its eligible selection while the free swing uses the nearest actor");
@@ -789,11 +813,18 @@ void WorldActionsProtocol(Socket socket,ServerCipher& cipher,Scenario scenario){
     EncryptedSend(socket,cipher,itemGet);ActorBarrier(socket,cipher,4);
     pickup(7004);InventoryGold(socket,cipher,12);ActorBarrier(socket,cipher,5);EncryptedSend(socket,cipher,ActorIdBytes(0x0516,7004));ActorBarrier(socket,cipher,6);
     pickup(7005);EncryptedSend(socket,cipher,ActorIdBytes(0x0516,7005));ActorBarrier(socket,cipher,7);
-    EncryptedSend(socket,cipher,add(7005,27004));ActorBarrier(socket,cipher,8);
+    EncryptedSend(socket,cipher,add(7005,27004));
+    EncryptedSend(socket,cipher,AddActorBytes(5002,101,0));ActorBarrier(socket,cipher,8);
+    ExpectTarget(socket,cipher,5002);EncryptedSend(socket,cipher,TargetBytes(5002,80));
     auto hp=ActorIdBytes(0x0215,9001,17);hp[8]=5;EncryptedSend(socket,cipher,hp);TPacketGCPhase deadPhase{GC::PHASE,sizeof(deadPhase),6};EncryptedSend(socket,cipher,Encode(deadPhase));EncryptedSend(socket,cipher,ActorIdBytes(0x0217,9001));ActorBarrier(socket,cipher,9);
-    InventoryCommand(socket,cipher,"/restart_here");InventoryChat(socket,cipher,"CloseRestartWindow");TPacketGCPhase phase{GC::PHASE,sizeof(phase),5};EncryptedSend(socket,cipher,Encode(phase));ActorBarrier(socket,cipher,10);
-    auto own=AddActorBytes(9001,4,6);Put32(own,12,469300);Put32(own,16,964200);EncryptedSend(socket,cipher,own);ActorBarrier(socket,cipher,11);
-    Put32(hp,13,50);EncryptedSend(socket,cipher,hp);ActorBarrier(socket,cipher,12);AwaitClose(socket);
+    InventoryCommand(socket,cipher,scenario==Scenario::WorldActionsTown?"/restart_town":"/restart_here");InventoryChat(socket,cipher,"CloseRestartWindow");TPacketGCPhase phase{GC::PHASE,sizeof(phase),5};EncryptedSend(socket,cipher,Encode(phase));ActorBarrier(socket,cipher,10);
+    auto own=AddActorBytes(9001,4,6);
+    Put32(own,12,scenario==Scenario::WorldActionsTown?462600:469300);
+    Put32(own,16,scenario==Scenario::WorldActionsTown?953800:964200);
+    EncryptedSend(socket,cipher,own);ActorBarrier(socket,cipher,11);
+    Put32(hp,13,50);EncryptedSend(socket,cipher,hp);
+    ExpectTarget(socket,cipher,0);EncryptedSend(socket,cipher,TargetBytes(0,0));ActorBarrier(socket,cipher,12);
+    ExpectTarget(socket,cipher,5002);EncryptedSend(socket,cipher,TargetBytes(5002,75));AwaitClose(socket);
 }
 constexpr std::array<unsigned,4> TestAttributePoints{13,15,12,14};
 void AttributeProtocol(Socket socket,ServerCipher& cipher){
@@ -840,6 +871,15 @@ void QuestJournalProtocol(Socket socket,ServerCipher& cipher){
     EncryptedSend(socket,cipher,ScriptBytes("[QUESTBUTTON idx;20|name;Carta nueva][DONE]",0));
     ActorBarrier(socket,cipher,2);
     Check(EncryptedReceive(socket,cipher,5)==Bytes({1,9,5,0,254}),"quest uses standard next answer");
+    EncryptedSend(socket,cipher,ScriptBytes("Nombre[INPUT]"));
+    auto answer=Frame(0x0904,69);
+    std::memcpy(answer.data()+4,"Pe\xc3\xb1" "a",5);
+    Check(EncryptedReceive(socket,cipher,69)==answer,"zero padded UTF-8 quest answer");
+    EncryptedSend(socket,cipher,InventorySet(12,28001,2));
+    EncryptedSend(socket,cipher,ScriptBytes("Elige una piedra[SELECT_ITEM]"));
+    Check(EncryptedReceive(socket,cipher,8)==Bytes({3,9,8,0,12,0,0,0}),"select exact PC inventory cell");
+    EncryptedSend(socket,cipher,ScriptBytes("Otra pregunta[INPUT]"));
+    Check(EncryptedReceive(socket,cipher,4)==Bytes({6,9,4,0}),"cancel without answering");
     EncryptedSend(socket,cipher,ScriptBytes("Lee los detalles en el diario[DONE]"));
     ActorBarrier(socket,cipher,3);
 
@@ -1411,6 +1451,10 @@ void DuelAreaProtocol(Socket s,ServerCipher& c,const DuelAreaCase& entry){
     pvp[12]=0;EncryptedSend(s,c,entry.arena?ArenaBytes({}):pvp);ActorBarrier(s,c,5);
     AwaitClose(s);
 }
+void ExpectDuelBowMotion(Socket s,ServerCipher& c){
+    const auto motion=EncryptedReceive(s,c,19);
+    Check(motion[0]==1&&motion[1]==3&&motion[4]==3&&motion[5]==14&&motion[6]==18,"Bow attack motion before release");
+}
 void DuelProtocol(Socket s,ServerCipher& c,bool bow){
     auto player=AddActorBytes(5002,2,6);
     Put32(player,12,469450);Put32(player,16,964200);
@@ -1439,6 +1483,7 @@ void DuelProtocol(Socket s,ServerCipher& c,bool bow){
         if(bow){
             const auto aim=EncryptedReceive(s,c,16);
             Check(aim[0]==4&&aim[1]==4&&Get32(aim,4)==5002,"Duel bow aim preserves the rival VID");
+            ExpectDuelBowMotion(s,c);
             Check(EncryptedReceive(s,c,5)==Bytes({3,4,5,0,0}),"Duel basic bow uses the original SHOOT packet");
         }else{
             auto hit=Frame(0x0401,11);Put32(hit,5,5002);
@@ -1501,6 +1546,30 @@ void DuelVisibilityProtocol(Socket s,ServerCipher& c){
         EncryptedSend(s,c,ActorIdBytes(0x0208,5002));pvp(0,true);
         spawn(5002,true);ActorBarrier(s,c,++stage);
     }
+    // Guild list can arrive before INFO and before the rival is visible.
+    auto wars=Frame(0x0730,21);wars[4]=17;Put32(wars,5,77);Put32(wars,9,99);
+    Put32(wars,13,88);Put32(wars,17,55);EncryptedSend(s,c,wars);
+    spawn(5002);ActorBarrier(s,c,++stage);
+    ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,0));ActorBarrier(s,c,++stage);
+    auto guild=Frame(0x0730,40);guild[4]=8;Put16(guild,7,40);Put32(guild,9,55);
+    Put32(guild,13,101);guild[21]=8;guild[22]='G';EncryptedSend(s,c,guild);ActorBarrier(s,c,++stage);
+    auto hit=Frame(0x0401,11);Put32(hit,5,5002);
+    Check(EncryptedReceive(s,c,11)==hit,"Guild war sends the normal attack");
+    auto update=ActorIdBytes(0x0209,5002,38);Put32(update,27,55);EncryptedSend(s,c,update);ActorBarrier(s,c,++stage);
+    Put32(update,27,88);EncryptedSend(s,c,update);ActorBarrier(s,c,++stage);
+    auto malformed=Frame(0x0730,14);malformed[4]=18;Put32(malformed,5,55);Put32(malformed,9,88);
+    EncryptedSend(s,c,malformed);ActorBarrier(s,c,++stage);
+    auto endWar=Frame(0x0730,13);endWar[4]=18;Put32(endWar,5,55);Put32(endWar,9,88);
+    EncryptedSend(s,c,endWar);ActorBarrier(s,c,++stage);
+    EncryptedSend(s,c,wars);pvp(2,true);EncryptedSend(s,c,endWar);ActorBarrier(s,c,++stage);
+    pvp(0,true);ActorBarrier(s,c,++stage);
+    // A killer of the own empire and a raider of another one, without duel or war.
+    auto stranger=AdditionalBytes(5002,"Raider",25);Put32(stranger,82,0);Put32(stranger,93,0);EncryptedSend(s,c,stranger);
+    auto mark=ActorIdBytes(0x0209,5002,38);mark[18]=1u<<3;EncryptedSend(s,c,mark);ActorBarrier(s,c,++stage);
+    mark[18]=0;EncryptedSend(s,c,mark);ActorBarrier(s,c,++stage);
+    stranger[81]=3;EncryptedSend(s,c,stranger);ActorBarrier(s,c,++stage);
+    auto defence=Frame(0x0401,11);Put32(defence,5,5002);
+    Check(EncryptedReceive(s,c,11)==defence,"A player can strike back at a raider of another empire");
     // Cache a fight while its opponent is absent, then close the world.
     pvp(2,true,5003);EncryptedSend(s,c,ActorIdBytes(0x0208,5003));ActorBarrier(s,c,++stage);
     AwaitClose(s);
@@ -1523,6 +1592,7 @@ void ArenaProtocol(Socket s,ServerCipher& c,bool bow){
     if(bow){
         const auto aim=EncryptedReceive(s,c,16);
         Check(aim[0]==4&&aim[1]==4&&Get32(aim,4)==5002,"Arena basic bow targets the assigned rival");
+        ExpectDuelBowMotion(s,c);
         Check(EncryptedReceive(s,c,5)==Bytes({3,4,5,0,0}),"Arena basic bow uses original SHOOT");
     }else{
         auto hit=Frame(0x0401,11);Put32(hit,5,5002);
@@ -1542,8 +1612,8 @@ void SkillCooldownResetProtocol(Socket s,ServerCipher& c,unsigned id){
     const unsigned job=self?self->job:attack->job;
     auto mob=AddActorBytes(5002,101,0);Put32(mob,12,469450);Put32(mob,16,964200);
     EncryptedSend(s,c,mob);
-    EncryptedSend(s,c,InventorySet(274,id==FireArrowSkillId?2000:job==1?1000:job==3?7000:15));
-    if(id==FireArrowSkillId)EncryptedSend(s,c,InventorySet(279,8000));
+    EncryptedSend(s,c,InventorySet(274,attack&&attack->arrows?2000:job==1?1000:job==3?7000:15));
+    if(attack&&attack->arrows)EncryptedSend(s,c,InventorySet(279,8000,20));
     EncryptedSend(s,c,SkillLevels(10,id,1));SkillPoint(s,c,7,10000);SkillPoint(s,c,21,100);
     ActorBarrier(s,c,1);
     ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,80));ActorBarrier(s,c,2);
@@ -1555,7 +1625,7 @@ void SkillCooldownResetProtocol(Socket s,ServerCipher& c,unsigned id){
             Check(motion[4]==(0x80|23)&&motion[6]==18,"Reset fixture preserves Dark Aura's PC motion");
             InventoryCommand(s,c,"/aim 83 469300 964600");
         }else ExpectSkill(s,c,id,self?(self->explicitSelfTarget?9001:0):
-            attack->delivery==OffensiveDelivery::SelfArea?0:5002,id==DispelSkillId?469450:0);
+            attack->delivery==OffensiveDelivery::SelfArea?0:5002,AimsAtCast(id)?469450:0);
     };
     receive();
     if(self){
@@ -1577,28 +1647,115 @@ void SkillRangeProtocol(Socket s,ServerCipher& c,Scenario scenario,unsigned id){
     const bool ally=scenario==Scenario::SkillRangeAlly,huge=scenario==Scenario::SkillRangeHuge,lost=scenario==Scenario::SkillRangeLost;
     const unsigned base=self?self->allyRange:unsigned(attack->castRange);
     const unsigned edge=base+200+(huge?200:0);
+    if(id==DragonShotSkillId){
+        for(unsigned vid=5003;vid<=5012;++vid){
+            auto mob=AddActorBytes(vid,101,0);
+            Put32(mob,12,469300+(vid<5007?200:600));Put32(mob,16,964200);
+            Put32(mob,30,0);Put32(mob,34,0);EncryptedSend(s,c,mob);
+        }
+    }
     auto victim=AddActorBytes(5002,ally?3:huge?2493:101,ally?6:0);
     Put32(victim,12,469300+base+10);Put32(victim,16,964200);Put32(victim,30,0);Put32(victim,34,0);
     EncryptedSend(s,c,victim);
     if(ally){auto extra=AdditionalBytes(5002,"RangeAlly",50);Put32(extra,93,0);EncryptedSend(s,c,extra);}
     const unsigned job=self?self->job:attack->job;
-    EncryptedSend(s,c,InventorySet(274,id==FireArrowSkillId?2000:job==1?1000:job==3?7000:15));
-    if(id==FireArrowSkillId)EncryptedSend(s,c,InventorySet(279,8000));
+    EncryptedSend(s,c,InventorySet(274,attack&&attack->arrows?2000:job==1?1000:job==3?7000:15));
+    if(attack&&attack->arrows)EncryptedSend(s,c,InventorySet(279,8000,20));
     EncryptedSend(s,c,SkillLevels(10,id,1));SkillPoint(s,c,7,1000);SkillPoint(s,c,21,100);
+    if(id==ArrowShowerSkillId&&!huge){
+        for(unsigned vid=5100;vid<=5103;++vid){
+            auto mob=AddActorBytes(vid,101,0);
+            Put32(mob,12,469300+(vid==5100?600:vid==5101?300:100));
+            Put32(mob,16,964200+(vid==5102?500:0));Put32(mob,30,0);Put32(mob,34,0);
+            EncryptedSend(s,c,mob);
+        }
+    }
     ActorBarrier(s,c,1);
     ExpectTarget(s,c,5002);EncryptedSend(s,c,TargetBytes(5002,ally?0:80));ActorBarrier(s,c,2);
     SkillPoint(s,c,34,2);ActorBarrier(s,c,3);
     EncryptedSend(s,c,ActorMoveBytes(5002,469300+edge,964200,0,0));ActorBarrier(s,c,4);
-    EncryptedSend(s,c,ActorMoveBytes(5002,469300+edge-1,964200,0,0));ActorBarrier(s,c,5);
-    ExpectSkill(s,c,id,5002,id==DispelSkillId?469300+edge-1:0);
+    EncryptedSend(s,c,ActorMoveBytes(5002,469300+edge-1,964200,0,0));
+    if(id==LightningCallSkillId||id==LightningClawSkillId){
+        for(unsigned i=0;i<8;++i){
+            const unsigned vid=5400+i;
+            auto remote=AddActorBytes(vid,i%2?3:7,6);
+            Put32(remote,30,0);Put32(remote,34,0);EncryptedSend(s,c,remote);
+            EncryptedSend(s,c,AdditionalBytes(vid,"Thunder",50));
+            const auto motion=ActorMoveBytes(vid,469800,964200,0,0x80|((id==LightningCallSkillId?17:18)+25*(i%4)));
+            auto aim=ActorIdBytes(0x0411,vid,20);
+            Put32(aim,8,5002);Put32(aim,12,469300+edge-1);Put32(aim,16,964200);
+            EncryptedSend(s,c,i<4?aim:motion);
+            EncryptedSend(s,c,i<4?motion:aim);
+        }
+    }
+    if(id==PoisonArrowSkillId){
+        for(unsigned i=0;i<8;++i){
+            const unsigned vid=5300+i;
+            auto ninja=AddActorBytes(vid,i<4?1:5,6);
+            Put32(ninja,30,0);Put32(ninja,34,0);EncryptedSend(s,c,ninja);
+            auto info=AdditionalBytes(vid,"NinjaPoison",50);Put32(info,93,0);EncryptedSend(s,c,info);
+            EncryptedSend(s,c,ActorMoveBytes(vid,469800,964200,0,0x80|(20+25*(i%4))));
+            auto aim=ActorIdBytes(0x0411,vid,20);
+            Put32(aim,8,5002);Put32(aim,12,469300+edge-1);Put32(aim,16,964200);
+            EncryptedSend(s,c,aim);
+            if(lost)EncryptedSend(s,c,ActorMoveBytes(vid,469700,964200,300,1));
+        }
+    }
+    if(id==ArrowShowerSkillId&&!huge){
+        for(unsigned vid:{5200u,5201u}){
+            auto ninja=AddActorBytes(vid,1,6);
+            Put32(ninja,30,0);Put32(ninja,34,0);EncryptedSend(s,c,ninja);
+            auto info=AdditionalBytes(vid,"NinjaFan",50);Put32(info,93,0);EncryptedSend(s,c,info);
+            const auto announce=[&](unsigned header,unsigned target){
+                auto packet=ActorIdBytes(header,vid,20);Put32(packet,8,target);
+                Put32(packet,12,469600);Put32(packet,16,964200);EncryptedSend(s,c,packet);
+            };
+            auto motion=ActorMoveBytes(vid,469300,964200,0,0x80|17);
+            if(vid==5200)EncryptedSend(s,c,motion);
+            announce(0x0412,5101);announce(0x0412,5101);announce(0x0411,5002);
+            if(vid==5201)EncryptedSend(s,c,motion);
+            announce(0x0412,0);announce(0x0412,5002);
+        }
+    }
+    ActorBarrier(s,c,5);
+    ExpectSkill(s,c,id,5002,AimsAtCast(id)?469300+edge-1:0);
     SkillPoint(s,c,7,1000-(self?SkillMana(*self,1):OffensiveMana(*attack,1)));
     if(lost)SkillPoint(s,c,34,0);
     ActorBarrier(s,c,6);
+    if(id==LightningCallSkillId){
+        auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);
+        EncryptedSend(s,c,damage);
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    }
+    if(id==DragonShotSkillId&&!lost){
+        auto aim=ActorIdBytes(0x0404,5002,16);
+        Put32(aim,8,469300+edge-1);Put32(aim,12,964200);
+        Check(EncryptedReceive(s,c,16)==aim,"Dragon Shot primary aim");
+        auto shot=Frame(0x0403,5);shot[4]=id;
+        Check(EncryptedReceive(s,c,5)==shot,"Single Dragon Shot launch");
+        for(unsigned vid=5002;vid<=5011;++vid){
+            auto hit=Frame(0x0401,11);hit[4]=id;Put32(hit,5,vid);
+            Check(EncryptedReceive(s,c,11)==hit,"Dragon Shot contacts in two waves");
+        }
+    }
     if(attack&&!lost&&attack->delivery==OffensiveDelivery::Projectile){
-        if(id!=DispelSkillId){auto aim=ActorIdBytes(0x0404,5002,16);Put32(aim,8,469300+edge-1);Put32(aim,12,964200);
+        if(!AimsAtCast(id)){auto aim=ActorIdBytes(0x0404,5002,16);Put32(aim,8,469300+edge-1);Put32(aim,12,964200);
             Check(EncryptedReceive(s,c,16)==aim,"Bonus range projectile preserves target coordinates");}
-        auto shot=Frame(0x0403,5);shot[4]=id;Check(EncryptedReceive(s,c,5)==shot,"Bonus range launches the original skill projectile");
+        if(id==ArrowShowerSkillId){
+            const auto extra=EncryptedReceive(s,c,16);
+            Check(extra[0]==5&&extra[1]==4&&Get32(extra,4)==(huge?0u:5101u),"Closest visible enemy or empty position");
+            if(!huge)Check(Get32(extra,8)==469600&&Get32(extra,12)==964200,"Additional fly target coordinates");
+        }
+        auto shot=Frame(0x0403,5);shot[4]=id;for(unsigned i=0;i<(id==RepeatedShotSkillId?2u:1u);++i)
+            Check(EncryptedReceive(s,c,5)==shot,"Bonus range launches the original skill projectile");
         auto damage=ActorIdBytes(0x0410,5002,13);damage[8]=1;Put32(damage,9,120);EncryptedSend(s,c,damage);
+    }
+    if(id==LightningClawSkillId&&!lost){
+        const auto jump=[&](unsigned from,unsigned to){
+            auto fly=Frame(0x0413,13);fly[4]=14;Put32(fly,5,from);Put32(fly,9,to);EncryptedSend(s,c,fly);
+        };
+        jump(5002,5002);jump(5002,99999);jump(0,5002);
+        jump(5002,5400);jump(5400,9001);
     }
     if(lost)std::this_thread::sleep_for(std::chrono::milliseconds(2100));
     ActorBarrier(s,c,7);
@@ -1662,6 +1819,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::NinjaSwordComboMale)Put16(main,8,5);
     if(scenario==Scenario::NinjaDaggerCombo)Put16(main,8,1);
     if(scenario==Scenario::NinjaDaggerComboMale)Put16(main,8,5);
+    if(scenario==Scenario::ShamanDragonRoar){Put16(main,8,3);main[117]=1;}
     if(scenario==Scenario::SuraDragonSwirl)Put16(main,8,2);
     if(scenario==Scenario::SuraMagicCombo){Put16(main,8,6);main[117]=2;}
     if(scenario==Scenario::SupportRouting){
@@ -1681,7 +1839,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(heal||ally){Put16(main,8,7);main[117]=scenario==Scenario::ShamanAllyBuff?1:2;}
     if(scenario==Scenario::NinjaBow||scenario==Scenario::NinjaBowFast||scenario==Scenario::NinjaBowCancel)Put16(main,8,1);
     if(scenario==Scenario::NinjaBowMale||scenario==Scenario::NinjaBowMaleFast)Put16(main,8,5);
-    if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo){
+    if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo||scenario==Scenario::AcquireFreeCombo){
         std::memcpy(main.data()+75,"enter_the_east.mp3",18);
         Put32(main,100,0x3e800000); // 0.25 as an IEEE-754 float.
     }
@@ -1734,6 +1892,165 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::Movement || scenario==Scenario::MovementCancel){MovementProtocol(socket,cipher,scenario);return;}
     if(scenario>=Scenario::Actors && scenario<=Scenario::ActorBadFunction){ActorProtocol(socket,cipher,scenario);return;}
     if(scenario>=Scenario::Targets && scenario<=Scenario::TargetTruncated){TargetProtocol(socket,cipher,scenario);return;}
+    if(scenario==Scenario::Party){
+        auto invite=Frame(0x0710,8);Put32(invite,4,5002);EncryptedSend(socket,cipher,invite);
+        auto decline=Frame(0x0702,9);Put32(decline,4,5002);
+        Check(EncryptedReceive(socket,cipher,9)==decline,"party decline identifies the inviter");
+        auto add=Frame(0x0711,73);Put32(add,4,99);add[8]='A';EncryptedSend(socket,cipher,add);
+        auto link=Frame(0x0714,12);Put32(link,4,99);Put32(link,8,5002);EncryptedSend(socket,cipher,link);
+        auto update=Frame(0x0712,24);Put32(update,4,99);update[8]=1;update[9]=72;EncryptedSend(socket,cipher,update);
+        ActorBarrier(socket,cipher,1);
+        Put16(link,0,0x0715);EncryptedSend(socket,cipher,link);
+        ActorBarrier(socket,cipher,2);
+        const std::string peer="TestPeer",body=u8"¿Hola?";
+        auto sent=Frame(0x0602,70+body.size());
+        std::copy(peer.begin(),peer.end(),sent.begin()+4);
+        std::copy(body.begin(),body.end(),sent.begin()+69);
+        Check(EncryptedReceive(socket,cipher,sent.size())==sent,"private frame has a padded recipient and terminated UTF-8 body");
+        auto reply=Frame(0x0604,70+body.size());
+        std::copy(peer.begin(),peer.end(),reply.begin()+5);
+        std::copy(body.begin(),body.end(),reply.begin()+70);
+        EncryptedSend(socket,cipher,reply);
+        reply.resize(70);Put16(reply,2,70);
+        for(unsigned char code:{1,2,3,4}){reply[4]=code;EncryptedSend(socket,cipher,reply);}
+        {
+        for(const char* line:{"WarState 77 1 0 0 0 1 500","WarRoundsClear","WarRoundName 5 2 Lobos_de_Hierro","WarRoundRow 5 3 77 900000004 40 640 1 2 0","WarRoundRow 6 9 0 0 0 0 0 0 0",
+            "WarRankClear 77 1 15 2","WarRankRow 1 1 4 2 1050 3 1 25 55 0 Lobos_de_Hierro","WarRankRow 2 0 77 2 1000 0 0 9 9 1 Prueba","WarRankRow 3 1 5 2 10 0 0 1 1 0 Sobra",
+            "WarRosterClear 4","WarRosterRow 4 Lyra 1 55 0 60 190","WarRosterRow 4 Mal 9 55 0 60 190","WarRosterRow 8 Nadie 1 55 0 60 190",
+            "WarHUD 3 0 255 4 6 0 15 300 0 0","WarRival 2 Lobos_de_Hierro"})InventoryChat(socket,cipher,line);
+        InventoryChat(socket,cipher,"CombatPetState 1 1 31 2 10 5 123 0 0");
+        InventoryChat(socket,cipher,"CombatPetRow 2 12 0 100 120 200 89 0 2 1 1 1 1 0 0 0 14");
+        InventoryChat(socket,cipher,"CombatPetState 0 0 0 5 0 0 0 0 0");
+        InventoryChat(socket,cipher,"CombatPetRow 2 99 0");
+        InventoryChat(socket,cipher,"CombatPetRow 2 40 0 100 120 200 89 0 2 6 1 1 1 0 0 0 14");
+        auto cast=Frame(0x0b10,10);Put32(cast,5,9001);EncryptedSend(socket,cipher,cast);
+        cast[4]=2;EncryptedSend(socket,cipher,cast);
+        cast[4]=4;Put32(cast,5,5050);EncryptedSend(socket,cipher,cast);
+        auto vein=AddActorBytes(7070,20047,1);
+        Put32(vein,12,469400);Put32(vein,16,964200);EncryptedSend(socket,cipher,vein);
+        auto dig=Frame(0x0308,13);Put32(dig,4,9001);Put32(dig,8,7070);dig[12]=7;EncryptedSend(socket,cipher,dig);
+        const std::string skill="/companeros skill 3";
+        auto useSkill=Frame(0x0601,6+skill.size());std::copy(skill.begin(),skill.end(),useSkill.begin()+5);
+        Check(EncryptedReceive(socket,cipher,useSkill.size())==useSkill,"companion skill command");
+        const std::string toggle="/companeros auto 2";
+        auto autoPacket=Frame(0x0601,6+toggle.size());std::copy(toggle.begin(),toggle.end(),autoPacket.begin()+5);
+        Check(EncryptedReceive(socket,cipher,autoPacket.size())==autoPacket,"toggle pet skill");
+        InventoryChat(socket,cipher,"CombatPetRow 2 12 0 100 120 200 89 0 2 1 1 1 1 0 0 0 10");
+        Check(EncryptedReceive(socket,cipher,8)==ActorIdBytes(0x0a02,7070),"mine nearby vein");
+        Check(EncryptedReceive(socket,cipher,5)==Bytes({1,11,5,0,71}),"cast with heading");
+        const std::string ride="/ride";
+        auto mount=Frame(0x0601,6+ride.size());std::copy(ride.begin(),ride.end(),mount.begin()+5);
+        Check(EncryptedReceive(socket,cipher,mount.size())==mount,"mount toggle");
+        auto list=Frame(0x0741,15);list[5]=1;list[6]=8;
+        std::copy(peer.begin(),peer.end(),list.begin()+7);EncryptedSend(socket,cipher,list);
+        list[6]=9;EncryptedSend(socket,cipher,list);
+        std::string request="messenger_auth FriendB";
+        auto cmd=Frame(0x0603,10+request.size());cmd[4]=5;
+        std::copy(request.begin(),request.end(),cmd.begin()+10);EncryptedSend(socket,cipher,cmd);
+        auto invite=Frame(0x0730,21);invite[4]=14;Put32(invite,5,55);invite[9]='G';
+        EncryptedSend(socket,cipher,invite);
+        const std::string answer="/messenger_auth n FriendB";
+        auto auth=Frame(0x0601,6+answer.size());std::copy(answer.begin(),answer.end(),auth.begin()+5);
+        Check(EncryptedReceive(socket,cipher,auth.size())==auth,"friend refusal command");
+        auto accept=Frame(0x0720,10);accept[4]=11;Put32(accept,5,55);accept[9]=1;
+        Check(EncryptedReceive(socket,cipher,10)==accept,"guild acceptance");
+        auto info=Frame(0x0730,40);info[4]=8;Put16(info,7,40);Put32(info,9,55);Put32(info,13,101);info[21]=8;info[22]='G';
+        EncryptedSend(socket,cipher,info);
+        auto member=Frame(0x0730,84);member[4]=2;Put32(member,5,900);member[9]=3;Put16(member,12,301);member[18]=1;
+        std::copy(peer.begin(),peer.end(),member.begin()+19);EncryptedSend(socket,cipher,member);
+        auto login=Frame(0x0730,9);Put32(login,5,900);EncryptedSend(socket,cipher,login);
+        auto visitor=AddActorBytes(5050,0,6,true);Put32(visitor,112,0);Put32(visitor,103,0);Put32(visitor,107,0);
+        EncryptedSend(socket,cipher,visitor);
+        Check(EncryptedReceive(socket,cipher,8)==ActorIdBytes(0x0a01,5050),"select visitor");
+        EncryptedSend(socket,cipher,TargetBytes(5050,0));
+        auto outgoing=Frame(0x0720,9);Put32(outgoing,5,5050);
+        Check(EncryptedReceive(socket,cipher,9)==outgoing,"guild invite uses selected VID");
+        login[4]=1;EncryptedSend(socket,cipher,login);
+        auto grade=Frame(0x0720,10);grade[4]=8;Put32(grade,5,900);grade[9]=14;
+        Check(EncryptedReceive(socket,cipher,10)==grade,"leader changes grade");
+        auto named=Frame(0x0730,21);named[4]=16;Put32(named,5,88);std::memcpy(named.data()+9,"Rival",5);
+        EncryptedSend(socket,cipher,named);
+        auto war=Frame(0x0730,15);war[4]=15;Put32(war,5,55);Put32(war,9,88);war[13]=1;war[14]=3;
+        EncryptedSend(socket,cipher,war);
+        Put16(grade,0,0x0730);grade[4]=11;EncryptedSend(socket,cipher,grade);
+        const std::string guildText="HolaGremio";
+        auto guildWire=Frame(0x0601,guildText.size()+6);
+        guildWire[4]=4;
+        std::memcpy(guildWire.data()+5,guildText.data(),guildText.size());
+        Check(EncryptedReceive(socket,cipher,guildWire.size())==guildWire,"guild text on channel 4 only");
+        auto guildEcho=Frame(0x0603,guildText.size()+11);
+        guildEcho[4]=4;
+        std::memcpy(guildEcho.data()+10,guildText.data(),guildText.size());
+        EncryptedSend(socket,cipher,guildEcho);
+        const std::string acceptWar="/war Rival 1";
+        auto warRequest=Frame(0x0601,acceptWar.size()+6);std::memcpy(warRequest.data()+5,acceptWar.data(),acceptWar.size());
+        Check(EncryptedReceive(socket,cipher,warRequest.size())==warRequest,"leader accepts matching war");
+        auto carrier=ActorIdBytes(0x0209,9001,38);
+        Put32(carrier,23,1u<<3);EncryptedSend(socket,cipher,carrier);
+        war[14]=4;EncryptedSend(socket,cipher,war);
+        Put32(war,5,88);Put32(war,9,55);war[14]=6;EncryptedSend(socket,cipher,war);
+        auto score=Frame(0x0730,17);score[4]=19;Put32(score,5,88);Put32(score,9,55);Put32(score,13,7);
+        EncryptedSend(socket,cipher,score);EncryptedSend(socket,cipher,score);
+        EncryptedSend(socket,cipher,war);
+        Put32(score,5,55);Put32(score,9,88);Put32(score,13,12);EncryptedSend(socket,cipher,score);
+        Put32(score,5,77);Put32(score,13,99);EncryptedSend(socket,cipher,score);
+        EncryptedSend(socket,cipher,ScriptBytes("[QUESTBUTTON idx;219|name;Pedir permiso para entrar ][DONE]",0));
+        auto start=Frame(0x0508,13);Put32(start,5,5050);
+        Check(EncryptedReceive(socket,cipher,13)==start,"start exchange");
+        Put32(carrier,23,1u<<2);EncryptedSend(socket,cipher,carrier);
+        Put32(score,5,55);Put32(score,13,100);EncryptedSend(socket,cipher,score);
+        war[14]=7;EncryptedSend(socket,cipher,war);
+        Put32(score,13,99);EncryptedSend(socket,cipher,score);
+        // An invitation that never becomes active must not replace the completed battle.
+        war[14]=3;EncryptedSend(socket,cipher,war);
+        war[14]=7;EncryptedSend(socket,cipher,war);
+        auto trade=Frame(0x051c,62);Put32(trade,6,5050);EncryptedSend(socket,cipher,trade);
+        trade[4]=1;Put32(trade,6,27001);Put32(trade,13,3);EncryptedSend(socket,cipher,trade);
+        auto agree=Frame(0x0508,13);agree[4]=4;
+        Check(EncryptedReceive(socket,cipher,13)==agree,"accept reviewed exchange");
+        war[13]=0;war[14]=6;EncryptedSend(socket,cipher,war);
+        Put32(score,5,55);Put32(score,9,88);Put32(score,13,40);EncryptedSend(socket,cipher,score);
+        Put32(score,5,88);Put32(score,9,55);Put32(score,13,80);EncryptedSend(socket,cipher,score);
+        war[14]=8;EncryptedSend(socket,cipher,war);
+        Put32(score,13,120);EncryptedSend(socket,cipher,score);
+        trade[4]=5;EncryptedSend(socket,cipher,trade);
+        auto cancel=Frame(0x0508,13);cancel[4]=5;
+        for(int variation=0;variation<3;++variation){
+            auto next=Frame(0x051c,62);Put32(next,6,5050);EncryptedSend(socket,cipher,next);
+            next[4]=1;Put32(next,6,27001);Put32(next,13,3);
+            if(variation==0)Put32(next,17,55);
+            if(variation==1)next[41]=1;
+            EncryptedSend(socket,cipher,next);
+            if(variation==2){Put16(next,11,1);EncryptedSend(socket,cipher,next);EncryptedSend(socket,cipher,next);}
+            Check(EncryptedReceive(socket,cipher,13)==cancel,"unsupported offer can only be cancelled");
+            if(variation==0){war[13]=2;war[14]=6;EncryptedSend(socket,cipher,war);}
+            next[4]=5;EncryptedSend(socket,cipher,next);
+        }
+        auto start2=Frame(0x051c,62);Put32(start2,6,5050);EncryptedSend(socket,cipher,start2);
+        start2[4]=1;Put32(start2,6,27001);Put32(start2,13,2);EncryptedSend(socket,cipher,start2);
+        Put16(start2,11,4);Put32(start2,6,27004);EncryptedSend(socket,cipher,start2);
+        start2[4]=3;Put32(start2,6,200);EncryptedSend(socket,cipher,start2);
+        Check(EncryptedReceive(socket,cipher,13)==cancel,"cancel multi-item trade");
+        Put32(score,5,88);Put32(score,9,55);Put32(score,13,10);EncryptedSend(socket,cipher,score);
+        war[14]=8;EncryptedSend(socket,cipher,war);
+        start2[4]=5;EncryptedSend(socket,cipher,start2);
+        auto storage=Frame(0x0833,5);storage[4]=9;EncryptedSend(socket,cipher,storage);
+        auto stored=Frame(0x0830,66);stored[4]=3;Put16(stored,5,23);Put32(stored,7,27001);stored[11]=4;stored[20]=255;
+        EncryptedSend(socket,cipher,stored);
+        auto checkout=Frame(0x0821,8);checkout[4]=23;checkout[5]=1;Put16(checkout,6,68);
+        Check(EncryptedReceive(socket,cipher,8)==checkout,"storage withdrawal");
+        auto del=Frame(0x0831,7);del[4]=3;Put16(del,5,23);EncryptedSend(socket,cipher,del);
+        auto sign=Frame(0x0811,41);Put32(sign,4,5050);std::memcpy(sign.data()+8,"Tienda",6);EncryptedSend(socket,cipher,sign);
+        auto leave=Frame(0x0730,9);leave[4]=5;Put32(leave,5,101);EncryptedSend(socket,cipher,leave);
+        EncryptedSend(socket,cipher,Frame(0x0731,4));
+        auto found=Frame(0x0721,17);std::memcpy(found.data()+4,"Nuevo",5);
+        Check(EncryptedReceive(socket,cipher,17)==found,"found guild after NPC prompt");
+        auto offline=Frame(0x0741,14);offline[4]=2;offline[5]=8;
+        std::copy(peer.begin(),peer.end(),offline.begin()+6);EncryptedSend(socket,cipher,offline);
+        }
+        ActorBarrier(socket,cipher,3);
+        auto malformed=Frame(0x0712,9);EncryptedSend(socket,cipher,malformed);return;
+    }
     if(scenario>=Scenario::NpcInteraction&&scenario<=Scenario::NpcTruncated){NpcProtocol(socket,cipher,scenario);return;}
     if(scenario==Scenario::InventoryActions||scenario==Scenario::InventoryDenied){InventoryProtocol(socket,cipher,scenario==Scenario::InventoryDenied);return;}
     if(scenario==Scenario::InventoryUse){UseProtocol(socket,cipher);return;}
@@ -1764,8 +2081,9 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     }
     if(area!=DuelAreaCases.end()){DuelAreaProtocol(socket,cipher,*area);return;}
     if(attack!=ClassAttackCases.end()){ClassAttackProtocol(socket,cipher,*attack);return;}
+    if(scenario==Scenario::ShamanDragonRoar){ClassAreaProtocol(socket,cipher,DragonRoarSkillId);return;}
     if(scenario==Scenario::SuraFlameStrike||scenario==Scenario::SuraDragonSwirl){
-        SuraAreaProtocol(socket,cipher,scenario==Scenario::SuraDragonSwirl?DragonSwirlSkillId:FlameStrikeSkillId);return;
+        ClassAreaProtocol(socket,cipher,scenario==Scenario::SuraDragonSwirl?DragonSwirlSkillId:FlameStrikeSkillId);return;
     }
     if(scenario==Scenario::SuraDarkSummon){DarkSummonProtocol(socket,cipher);return;}
     if(scenario==Scenario::SuraDarkAura){DarkAuraProtocol(socket,cipher);return;}
@@ -1792,7 +2110,7 @@ void WorldProtocol(Socket socket,ServerCipher& cipher,Scenario scenario,std::uin
     if(scenario==Scenario::Combo||scenario==Scenario::TwoHandCombo||suraCombo){
         ComboProtocol(socket,cipher,scenario==Scenario::TwoHandCombo,suraCombo);return;
     }
-    if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo){FreeComboProtocol(socket,cipher,scenario==Scenario::AssistedFreeCombo);return;}
+    if(scenario==Scenario::FreeCombo||scenario==Scenario::AssistedFreeCombo||scenario==Scenario::AcquireFreeCombo){FreeComboProtocol(socket,cipher,scenario==Scenario::AssistedFreeCombo,scenario==Scenario::AcquireFreeCombo);return;}
     if(scenario>=Scenario::WorldActions&&scenario<=Scenario::GroundCapacity){WorldActionsProtocol(socket,cipher,scenario);return;}
     AwaitClose(socket);
 }
@@ -1871,7 +2189,17 @@ void Protocol(Socket socket,Scenario scenario,bool fixture=false,std::uint16_t t
 }
 void Wait(GameClient& client){const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(client.Busy() && std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(!client.Busy(),"client poll stalled");}
 void TransferTest(){
-    Server destination([](Socket s){Protocol(s,Scenario::TransferDestination);},"127.0.0.1",0,15);
+    Server destination([](Socket s){
+        // This fixture must wait longer than the simulated 19 s terrain load.
+#ifdef _WIN32
+        DWORD timeout=30000;
+        setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+#else
+        timeval timeout{30,0};
+        setsockopt(s,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+#endif
+        Protocol(s,Scenario::TransferDestination);
+    },"127.0.0.1",0,15);
     Server source([&](Socket s){Protocol(s,Scenario::TransferOrigin,false,destination.port);});
     GameClient client;
     client.EnableWorldTransfers({source.port,destination.port});
@@ -1895,6 +2223,13 @@ void TransferTest(){
     Wait(client);
     Check(client.GetState()==GameState::Loading && client.Secure() && client.World().vid==9003 &&
           client.World().x==88000 && client.World().y==160000 && !client.Actors().count(9002),"fresh authenticated destination MAIN and no origin actors");
+    // Keep the authenticated channel alive while Android prepares a large map.
+    const auto loadedAt=std::chrono::steady_clock::now();
+    while(std::chrono::steady_clock::now()-loadedAt<std::chrono::seconds(19)){
+        client.Poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    Check(t.pending&&client.GetState()==GameState::Loading&&client.Secure(),"slow asset preparation preserves transfer");
     Check(client.EnterWorld(),"destination enter after terrain preparation");
     until([&]{return t.completed==1&&client.PingsAnswered()>=20;});
     Check(!t.pending && client.GetState()==GameState::World,"destination finish and encrypted ping");
@@ -2111,6 +2446,27 @@ void QuestJournalTest(){
           "new background letter does not replace visible quest dialogue");
     Check(client.AnswerDialogue(254),"advance quest dialogue");
     actorPermit.store(2);
+    const auto awaitPrompt=[&](m2::net::QuestPrompt kind){
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        const auto& n=client.NpcInteraction();
+        while(client.Connected()&&(!n.dialogue.visible||n.dialogue.prompt!=kind)&&std::chrono::steady_clock::now()<deadline)client.Poll();
+        Check(n.dialogue.visible&&n.dialogue.prompt==kind,"new quest prompt");
+        return n.revision;
+    };
+    const auto textRev=awaitPrompt(m2::net::QuestPrompt::Text);
+    Check(!client.AnswerDialogue(254)&&!client.CloseDialogue()&&!client.SubmitQuestText(textRev-1,"no")&&
+          !client.SubmitQuestText(textRev,std::string(65,'x'))&&client.SubmitQuestText(textRev,"Pe\xc3\xb1" "a")&&
+          !client.SubmitQuestText(textRev,"duplicate"),"one valid text response");
+    const auto itemRev=awaitPrompt(m2::net::QuestPrompt::Item);
+    const auto* found=m2::net::FindInventoryItem(client.Inventory(),{1,12});
+    Check(found!=nullptr,"quest stone in inventory");
+    auto stale=*found;--stale.count;
+    Check(!client.SubmitQuestItem(itemRev,0,*found)&&!client.SubmitQuestItem(itemRev,274,*found)&&
+          !client.SubmitQuestItem(textRev,12,*found)&&!client.SubmitQuestItem(itemRev,12,stale)&&
+          !client.SubmitQuestText(itemRev,"wrong")&&client.SubmitQuestItem(itemRev,12,*found)&&
+          !client.SubmitQuestItem(itemRev,12,*found),"inventory and dialogue identity");
+    awaitPrompt(m2::net::QuestPrompt::Text);
+    Check(client.CancelDialogue()&&!client.CancelDialogue()&&!client.NpcInteraction().answerPending,"cancel leaves world playable");
     stage(3);
     Check(client.NpcInteraction().dialogue.done&&client.CloseDialogue(),"close final quest page normally");
     Check(!client.OpenQuest(20,true)&&client.OpenQuest(19,true),"only known info entries allow details");
@@ -2268,6 +2624,7 @@ void ActorTest(Scenario scenario){
     }
     if(scenario==Scenario::ActorCapacity){
         Check(client.Actors().size()==GameClient::MaxActors && client.ActorStats().dropped==1,"actor capacity drops extra ADD without disconnecting");
+        Check(client.ActorStats().synced==5460 && client.Actors().at(10002).x==475459,"split sync preserves all records before the next frame");
         Check(client.Actors().at(10000).race==103 && client.ActorStats().replaced==1,"existing actor can be replaced at capacity");
         Check(client.Actors().find(10001)==client.Actors().end() && client.Actors().find(99999)!=client.Actors().end(),"DELETE frees actor capacity");
         actorPermit.store(1);client.Cancel();server.Join();return;
@@ -2301,6 +2658,179 @@ void ActorTest(Scenario scenario){
     actorPermit.store(6);client.Cancel();
     Check(client.Actors().empty() && !client.ActorStats().added && !client.ActorStats().moves,"cancel clears remote names, motions and counters");server.Join();
     Check(!client.Start({"bad",0},"fixture",1) && client.Actors().empty(),"failed restart retains no actors");
+}
+void PartyTest(){
+    actorPermit.store(0);
+    Server server([](Socket s){Protocol(s,Scenario::Party);});
+    GameClient client;
+    Check(!client.InviteParty(5002)&&!client.AnswerParty(5002,true)&&!client.LeaveParty(),"no idle party actions");
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"party login");Wait(client);
+    Check(client.SelectCharacter(0),"party select");Wait(client);
+    Check(client.EnterWorld(),"party enter");Wait(client);
+    auto until=[&](auto ready){
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(!ready()&&client.Connected()&&std::chrono::steady_clock::now()<end){
+            client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        Check(ready(),"party event timeout");
+    };
+    until([&]{return client.Party().inviter==5002;});
+    Check(!client.AnswerParty(5003,true)&&client.AnswerParty(5002,false)&&!client.AnswerParty(5002,true),"reject stale answers");
+    Check(!client.SendShoutChat("  ")&&!client.SendShoutChat(" /war Rival 1")&&
+          !client.SendShoutChat(std::string(385,'a'))&&!client.ShoutCooldownSeconds(),"invalid shout does not consume cooldown");
+    Check(!client.SendGuildChat("hola"),"not a guild member");
+    Check(!client.SendPartyChat("hola"),"never send a party message to the map");
+    until([&]{return client.Party().members.count(99)&&client.Party().members.at(99).hp==72;});
+    const auto& member=client.Party().members.at(99);
+    Check(member.name=="A"&&member.vid==5002&&member.role==1,"party link and leader");
+    actorPermit.store(1);
+    until([&]{return client.Party().members.count(99)&&!client.Party().members.at(99).vid;});
+    Check(client.Party().members.at(99).hp==255,"unlink clears health");
+    actorPermit.store(2);
+    const auto publicCount=client.ChatLines().size();
+    Check(!client.SendWhisper(client.World().name,"hola")&&!client.SendWhisper("","hola")&&
+          !client.SendWhisper("TestPeer","  ")&&!client.SendWhisper("TestPeer","bad\nbody")&&
+          !client.SendWhisper("TestPeer",std::string(255,'a'))&&!client.SendWhisper(std::string(65,'a'),"x"),
+          "invalid private messages do not enter the queue");
+    Check(client.SendWhisper("TestPeer",u8" ¿Hola? ")&&!client.SendWhisper("TestPeer","again"),"private message throttle");
+    // Private messages and public commands share the same 1200 ms throttle.
+    const auto nextCommand=std::chrono::steady_clock::now()+std::chrono::milliseconds(1210);
+    until([&]{return client.Whispers().size()==6;});
+    const auto& messages=client.Whispers();
+    Check(messages[0].outgoing&&!messages[1].outgoing&&messages[1].peer=="TestPeer"&&
+          messages[1].text==u8"¿Hola?"&&messages[0].text==messages[1].text&&client.ChatLines().size()==publicCount,
+          "private history stays out of map and group chat");
+    for(unsigned i=1;i<=4;++i)Check(messages[i+1].type==i&&!messages[i+1].text.empty(),"private status");
+    const auto& social=client.Social();
+    using FAction=m2::net::FieldAction;
+    const auto& field=client.Field();
+    until([&]{return field.ore==7070;});
+    const auto& ladder=client.Ladder();
+    Check(ladder.guild==77&&ladder.leader&&ladder.matches.size()==1&&ladder.matches[0].rival=="Lobos de Hierro"&&ladder.matches[0].warmup==40,"guild match with its rival");
+    Check(ladder.rows.size()==2&&ladder.rows[0].bot&&ladder.rows[0].high==55&&!ladder.rows[1].bot&&ladder.cleared==1,"ladder rows are bounded by the announced count");
+    Check(ladder.rosters.size()==1&&ladder.rosters.at(4).size()==1&&ladder.rosters.at(4)[0].power==190,"roster rejects malformed and unknown guilds");
+    Check(ladder.hud.kind==3&&ladder.hud.score[1]==6&&ladder.hud.rival=="Lobos de Hierro","match score");
+    Check(field.active==2&&field.unlocked&&field.pets[2].level==12&&field.pets[2].energy==89,"pet snapshot and malformed rows");
+    auto training=field;
+    Check(training.essence==5&&training.pets[2].ranks[0]==1&&!training.CanTrain(2,0,1,1000000),"level required");
+    training.pets[2].level=20;
+    Check(training.CanTrain(2,0,1,1000000)&&!training.CanTrain(2,0,1,999999)&&!training.CanTrain(2,0,2,10000000)&&
+          !training.CanTrain(5,0,1,1000000)&&!training.CanTrain(2,4,1,1000000),"cost, stale rank and slot checks");
+    training.essence=0;
+    Check(!training.CanTrain(2,0,1,1000000)&&!training.UpgradeCost(0).gold&&!training.UpgradeCost(5).gold,"essence, locked and max ranks");
+    Check(field.swings==7&&field.fishing==m2::net::FieldState::Fishing::Bite,"own gathering events only");
+    Check(!client.FieldRequest(FAction::Fish,72)&&!client.FieldRequest(FAction::Mine,999)&&
+          !client.FieldRequest(FAction::Skill,4)&&!client.FieldRequest(FAction::Summon,5)&&
+          client.FieldRequest(FAction::Skill,3)&&!client.FieldRequest(FAction::Ride),"field validation and debounce");
+    Check(field.pets[2].automatic==14&&field.CanToggleAuto(2,2)&&!field.CanToggleAuto(1,2)&&
+          !field.CanToggleAuto(2,0)&&!field.CanToggleAuto(2,4)&&!field.CanToggleAuto(5,2),"active pet only");
+    training.pets[2].ranks[1]=0;
+    Check(!training.CanToggleAuto(2,1),"locked skill");
+    std::this_thread::sleep_for(std::chrono::milliseconds(370));
+    Check(!client.FieldRequest(FAction::TogglePetAuto,0)&&!client.FieldRequest(FAction::TogglePetAuto,4)&&
+          client.FieldRequest(FAction::TogglePetAuto,2)&&!client.FieldRequest(FAction::TogglePetAuto,2),"auto debounce");
+    until([&]{return field.pets[2].automatic==10;});
+    for(auto action:{FAction::Mine,FAction::Fish,FAction::Ride}){
+        std::this_thread::sleep_for(std::chrono::milliseconds(370));
+        Check(client.FieldRequest(action,action==FAction::Mine?7070:action==FAction::Fish?71:0),"queue field action");
+        client.Poll();
+    }
+    until([&]{return social.invitation==55;});
+    Check(social.friends.size()==1&&social.friends.at("TestPeer")&&social.requests.size()==1,"friend list and request");
+    Check(!client.RequestFriend("TestPeer")&&!client.RequestFriend("bad name")&&!client.AnswerFriend("Other",true)&&
+          client.AnswerFriend("FriendB",false)&&!client.AnswerFriend("FriendB",false),"answer only pending requests");
+    Check(!client.AnswerGuild(99,true)&&client.AnswerGuild(55,true)&&!client.AnswerGuild(55,true),"guild invitation identity");
+    until([&]{return social.members.count(900)&&social.members.at(900).online;});
+    Check(social.guildName=="G"&&social.level==8&&social.capacity==40&&social.members.at(900).level==301&&
+          social.members.at(900).name=="TestPeer","guild info, roster and presence");
+    until([&]{return client.Actors().count(5050);});
+    Check(!client.InviteGuild(5050)&&client.SendTarget(5050),"guild invitation requires selected player");
+    until([&]{return client.Target().vid==5050;});
+    Check(!client.InviteGuild(5051)&&client.InviteGuild(5050),"invite selected visitor only");
+    until([&]{return !social.members.at(900).online;});
+    Check(!client.FoundGuild("Nuevo")&&!client.SetGuildGrade(900,1)&&!client.SetGuildGrade(901,14)&&client.SetGuildGrade(900,14),"leader grade restrictions");
+    until([&]{return social.members.at(900).grade==14;});
+    Check(social.wars.count(88)&&social.wars.at(88).phase==GuildWarPhase::Received,"incoming war");
+    auto regularMember=social;regularMember.leader=false;
+    Check(regularMember.WarAction("/war Rival 1").empty()&&regularMember.WarAction("/nowar Rival").empty(),"leader required");
+    Check(social.WarAction("/war Otro 0")=="Declarar guerra con Otro"&&
+          social.WarAction("/nowar Rival")=="Rechazar guerra con Rival"&&
+          social.WarAction("/war Rival 1")=="Aceptar guerra con Rival","war command intent");
+    for(const char* invalid:{"/war Rival 2","/war G 1","/war Otro 3","/war Otro 0 x","/nowar Otro","/pvp 123","/war Otro\n 1"})
+        Check(!client.SendGuildWarCommand(invalid),"reject invalid war command");
+    std::this_thread::sleep_until(nextCommand);
+    Check(!client.SendGuildChat("  ")&&!client.SendGuildChat(" /war Rival 1")&&
+          !client.SendGuildChat(std::string(385,'a')),"reject invalid guild text");
+    Check(client.SendGuildChat("  HolaGremio  "),"member sends trimmed text");
+    Check(!client.SendGuildChat("HolaGremio"),"guild rate limit");
+    until([&]{return !client.ChatLines().empty()&&client.ChatLines().back().channel==4&&
+                     client.ChatLines().back().text=="HolaGremio";});
+    std::this_thread::sleep_for(std::chrono::milliseconds(1220));
+    Check(!client.SendLocalChat("/war Rival 1"),"plain chat rejects commands");
+    Check(client.SendGuildWarCommand("/war Rival 1"),"explicit command path");
+    Check(!client.SendGuildWarCommand("/war Rival 1"),"reject immediate duplicate");
+    until([&]{return social.wars.count(88)&&social.wars.at(88).ours==12;});
+    Check(social.wars.size()==1&&social.wars.at(88).theirs==7&&social.wars.at(88).phase==GuildWarPhase::Active&&
+          social.WarAction("/war Otro 0").empty(),"absolute scores, reversed guilds and no second war");
+    until([&]{return client.Quests().entries.count(219);});
+    static_assert(WarFlagIndex(8)==1 && WarFlagIndex(16)==2 && WarFlagIndex(32)==3 && WarFlagIndex(~56u)==0);
+    Check(client.World().carryingWarFlag&&social.ArenaWar("metin2_map_t3")==&social.wars.at(88)&&
+          !social.ArenaWar("metin2_map_a1")&&!social.ArenaWar("metin2_map_t4"),"arena HUD matches map and active type");
+    Check(!client.LastArenaResult(),"active wars are not history");
+    auto fieldWars=social;
+    fieldWars.wars.at(88).type=0;
+    Check(fieldWars.ArenaWar("metin2_map_a1")==&fieldWars.wars.at(88)&&!fieldWars.ArenaWar("")&&
+          !fieldWars.ArenaWar("metin2_map_t3")&&!fieldWars.ArenaWar("metin2_map_t4"),"field scoreboard only outside private arenas");
+    fieldWars.wars[99]=fieldWars.wars.at(88);
+    Check(!fieldWars.ArenaWar("metin2_map_a1"),"ambiguous field match hides the overlay");
+    auto flags=social;
+    flags.wars.at(88).type=2;
+    Check(flags.ArenaWar("metin2_map_t4")->ours==12,"flag score from our perspective");
+    flags.wars[99]=flags.wars.at(88);
+    Check(!flags.ArenaWar("metin2_map_t4"),"no ambiguous flag match");
+    flags.wars[99].phase=GuildWarPhase::Waiting;
+    Check(flags.ArenaWar("metin2_map_t4")==&flags.wars.at(88),"ignore waiting wars");
+    Check(client.GuildWarLetter(88)==219&&!client.GuildWarLetter(77),"entry letter matches the active rival");
+    Check(!client.StartTrade(999)&&client.StartTrade(5050),"trade with selected player");
+    const auto& trade=client.Trade();
+    until([&]{return !trade.items[1].empty();});
+    Check(!client.World().carryingWarFlag&&!social.ArenaWar("metin2_map_t3"),"polymorph is not a flag and ended war hides score");
+    Check(social.wars.empty()&&!client.GuildWarLetter(88),"end clears score, disables entry and ignores late points");
+    const auto* endedArena=client.LastArenaResult();
+    Check(endedArena&&endedArena->guild==55&&endedArena->rival==88&&endedArena->type==1&&
+          endedArena->ours==100&&endedArena->theirs==7,"closed war preserves both scores without late packets");
+    Check(trade.items[1].at(0).count==3&&!client.AcceptTrade(trade.revision-1)&&client.AcceptTrade(trade.revision)&&!client.AcceptTrade(trade.revision),"review changed and duplicate acceptance");
+    for(int variation=0;variation<3;++variation){
+        const auto seen=trade.revision;
+        until([&]{return trade.revision!=seen&&trade.unsupported;});
+        if(variation==0){
+            const auto* fieldResult=client.LastArenaResult();
+            Check(fieldResult&&fieldResult->type==0&&fieldResult->ours==40&&fieldResult->theirs==80,
+                  "closed field score ignores late updates from either side");
+        }
+        Check(!client.AcceptTrade(trade.revision)&&client.CancelTrade(),"block socket, attribute and duplicate cell offers");
+    }
+    until([&]{return trade.gold[1]==200;});
+    Check(!client.LastArenaResult()&&social.wars.at(88).type==2,"rematch clears previous battle");
+    Check(trade.items[1].size()==2&&trade.items[1].at(4).vnum==27004&&!trade.unsupported&&!client.OfferYang(0)&&client.CancelTrade(),"two offers with gold");
+    const auto& market=client.Market();
+    until([&]{return market.stored.count(23);});
+    const auto* endedFlag=client.LastArenaResult();
+    Check(endedFlag&&endedFlag->type==2&&endedFlag->ours==0&&endedFlag->theirs==10,
+          "flag loss replaces old result from local guild perspective");
+    auto item=market.stored.at(23);
+    Check(market.capacity==45&&item.count==4&&!client.MoveStorage(false,68,45,item)&&client.MoveStorage(false,68,23,item),"storage bounds");
+    until([&]{return social.canFound;});
+    Check(!client.LastArenaResult(),"guild departure clears previous arena");
+    Check(market.stored.empty()&&market.signs.at(5050)=="Tienda"&&!client.VisitShop(5050),"sign and exclusive storage");
+    Check(!trade.peer&&!social.guildId&&!client.FoundGuild("bad name")&&client.FoundGuild("Nuevo")&&!client.FoundGuild("Nuevo"),"NPC prompt consumed once");
+    until([&]{return !social.friends.at("TestPeer");});
+    actorPermit.store(3);
+    until([&]{return !client.Connected();});
+    Check(social.friends.empty()&&social.members.empty()&&!social.guildId,"clear social state");
+    Check(client.Whispers().empty(),"logout clears private history");
+    Check(client.Code()=="PROTOCOL_ERROR"&&client.Party().members.empty(),"bad update rejected and roster reset");
+    server.Join();
 }
 void TargetTest(Scenario scenario){
     actorPermit.store(0);Server server([scenario](Socket socket){Protocol(socket,scenario);});GameClient client;
@@ -2408,7 +2938,10 @@ void InventoryActionsTest(bool denied=false){
     Check(!client.BuyShopItem(0,14000,501)&&!client.BuyShopItem(40,14000,500)&&client.BuyShopItem(0,14000,500),"buy rejects stale price and bounds");actorPermit.store(4);stage(5);
     Check(client.Inventory().action.pending&&!FindInventoryItem(client.Inventory(),{1,1}),"gold deduction alone is not purchase confirmation");actorPermit.store(5);stage(6);
     Check(!client.Inventory().action.pending&&FindInventoryItem(client.Inventory(),{1,1})->vnum==14000,"real item and gold confirm purchase");
-    Check(client.QuoteSale({1,1}),"request server price quote");actorPermit.store(6);stage(7);
+    Check(!client.QuoteBatchSale({})&&!client.QuoteBatchSale({{1,1},{1,1}})&&
+          !client.QuoteBatchSale({{1,1},{1,256}})&&!client.QuoteBatchSale({{1,1},{1,45}})&&
+          !client.QuoteBatchSale(std::vector<ItemPosition>(9,{1,1})),"reject invalid batches");
+    Check(client.QuoteBatchSale({{1,1},{1,46}}),"request server price for two stacks");actorPermit.store(6);stage(7);
     Check(client.Inventory().sale.valid&&client.Inventory().sale.total==100&&!client.ConfirmSale(90)&&client.ConfirmSale(91),"only matching explicit quote token commits sale");actorPermit.store(7);stage(8);
     Check(client.Inventory().action.pending,"sale waits for server result as well as item/gold");actorPermit.store(8);stage(9);
     Check(!client.Inventory().action.pending&&!client.Inventory().sale.valid&&client.World().points[11]==9600,"sale is received, token consumed");
@@ -2420,6 +2953,27 @@ void InventoryActionsTest(bool denied=false){
 }
 void ConsumableTest(){
     actorPermit.store(0);Server server([](Socket s){Protocol(s,Scenario::InventoryUse);});GameClient client;
+    GameInventory bag;
+    bag.items[{1,90}].vnum=29110;bag.items[{1,90}].count=1;
+    bag.items[{5,1}].vnum=27800;bag.items[{5,1}].count=1;
+    bag.items[{1,274}].vnum=27590;bag.items[{1,274}].count=1;bag.items[{1,274}].sockets[2]=40;
+    Check(ProfessionKit(bag).baited&&ProfessionKit(bag).bait==270&&ProfessionKit(bag).pick==270,"equipment and inaccessible tools");
+    bag.items[{1,3}].vnum=27802;bag.items[{1,3}].count=7;
+    bag.items[{1,4}].vnum=27800;bag.items[{1,4}].count=12;
+    bag.items[{1,91}].vnum=27801;bag.items[{1,91}].count=10;
+    Check(ProfessionKit(bag).baitTotal==19,"accessible bait stacks only");
+    for(unsigned i=0;i<20;++i)Check(IsRod(27400+10*i),"PC rod catalogue");
+    for(unsigned i=0;i<10;++i)Check(IsPick(29101+i),"PC pick catalogue");
+    for(unsigned i=0;i<3;++i){
+        auto bait=bag;
+        bait.items[{1,3}].vnum=27800+i;
+        Check(ProfessionKit(bait).bait==3&&ProfessionKit(bait).baitTotal==19,"PC bait catalogue");
+    }
+    Check(!IsPick(29100)&&!IsPick(29111)&&!IsRod(27390)&&!IsRod(27600),"tool range boundaries");
+    for(unsigned i=0;i<18;++i)Check(RawOre(i<13?20047+i:30301+i-13)==50601+i,"vein product");
+    for(unsigned v:{0,20046,20060,30300,30306})Check(!RawOre(v),"non-vein");
+    bag.items[{1,8}].vnum=29101;bag.items[{1,8}].count=1;
+    Check(ProfessionKit(bag).baitCount==7&&ProfessionKit(bag).pick==8&&!IsRod(27401)&&!IsVein(20060),"bait and tool limits");
     InventoryItem dummy;dummy.vnum=27001;dummy.count=1;Check(!client.UseItem({1,0},dummy),"USE outside world rejected");
     Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"use fixture start");Wait(client);Check(client.SelectCharacter(0),"use select");Wait(client);Check(client.EnterWorld(),"use enter");Wait(client);
     const auto until=[&](const std::function<bool()>& f){const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(8);while(client.Connected()&&!f()&&std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(f(),"consumable fixture timed out");};
@@ -2512,12 +3066,34 @@ void ManageTest(Scenario scenario){
 }
 }
 #ifndef M2_GAME_FIXTURE_HELPERS_ONLY
-int main(){
+int main(int argc,char** argv){
     try{
+        {
+            GameActor rider{};
+            rider.type=6;rider.race=0;rider.nameReceived=true;
+            for(unsigned mount=20100;mount<=20110;++mount){
+                rider.mountVnum=mount;
+                Check(VisibleHorse(rider)==(mount>20100&&mount<20110?mount:0),"remote horse range");
+                Check(IsBeginnerHorse(mount)==(mount>=20101&&mount<=20103),"beginner horse combat restrictions");
+            }
+            rider.mountVnum=20104;rider.dead=true;
+            Check(!VisibleHorse(rider),"dead player has no horse");
+            rider.dead=false;rider.nameReceived=false;
+            Check(!VisibleHorse(rider),"incomplete actor has no horse");
+            rider.nameReceived=true;rider.affects[0]=1u<<(2-1);
+            Check(!VisibleHorse(rider),"invisible player has no horse");
+            rider.affects[0]=0;rider.type=1;
+            Check(!VisibleHorse(rider),"NPC packet cannot create a rider");
+        }
 #ifdef _WIN32
         WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
         Check(sodium_init()>=0,"sodium initialization");
+        if(argc==2&&std::string(argv[1])=="--party"){
+            PartyTest();
+            std::cout<<"PASS party, guild chat, war and trade\n";
+            return 0;
+        }
         ScenarioTest(Scenario::FourRoster,GameState::Roster,"ROSTER_READY",true);
         ScenarioTest(Scenario::EmptyRoster,GameState::Roster,"ROSTER_READY",true);
         ScenarioTest(Scenario::ThreeRoster,GameState::Roster,"ROSTER_READY",true);
@@ -2536,7 +3112,7 @@ int main(){
         for(const auto scenario:{Scenario::ActorBadAngle,Scenario::ActorBadName,Scenario::ActorBadSync,Scenario::ActorBadSpeedFrame,Scenario::ActorBadAddFrame,Scenario::ActorBadWalk,Scenario::ActorBadFunction})ActorTest(scenario);
         for(const auto scenario:{Scenario::Targets,Scenario::TargetBadLength,Scenario::TargetBadHP,Scenario::TargetTruncated})TargetTest(scenario);
         for(const auto scenario:{Scenario::NpcInteraction,Scenario::NpcGone,Scenario::NpcBadScript,Scenario::NpcBadShop,Scenario::NpcTruncated})NpcTest(scenario);
-        InventoryActionsTest();InventoryActionsTest(true);ConsumableTest();NinjaBowTest();
+        PartyTest();InventoryActionsTest();InventoryActionsTest(true);ConsumableTest();NinjaBowTest();
         ManageTest(Scenario::ManageCreate);ManageTest(Scenario::ManageCreateRejected);ManageTest(Scenario::ManageDelete);ManageTest(Scenario::ManageDeleteRejected);
         {Server server([](Socket socket){Protocol(socket,Scenario::Disconnect);});GameClient client;Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u),"disconnect start");Wait(client);Check(client.GetState()==GameState::Roster,"roster before disconnect");const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(2);while(client.Connected() && std::chrono::steady_clock::now()<end){client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));}Check(client.GetState()==GameState::Failed && client.Code()=="DISCONNECTED","later EOF detected");Check(!client.Empire() && client.Characters()[0].name.empty(),"EOF clears roster");server.Join();}
         {Server server([](Socket){std::this_thread::sleep_for(std::chrono::milliseconds(120));});GameClient client;Check(client.Start({"127.0.0.1",server.port},"phase5fixture",1,40),"timeout start");Wait(client);Check(client.Code()=="TIMEOUT","timeout code");server.Join();}

@@ -16,7 +16,7 @@ struct AnimationClip {
 // and timing. Failed additions/selections preserve the current animation.
 class AnimationSet {
 public:
-    static constexpr std::size_t MaxClips=32;
+    static constexpr std::size_t MaxClips=48;
     explicit AnimationSet(std::size_t poseBudget=DefaultModelByteLimit);
     bool Reset(const ModelData& idle,std::string& error,const std::atomic_bool* cancelled=nullptr);
     bool Add(const std::string& name,const ModelData&,std::string& error,const std::atomic_bool* cancelled=nullptr);

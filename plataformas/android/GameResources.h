@@ -1,6 +1,7 @@
 #pragma once
 #include <android/native_activity.h>
 #include <memory>
+#include <cstdint>
 #include <m2/input/WorldCamera.h>
 
 namespace d3dlite { class Device; }
@@ -18,7 +19,7 @@ public:
     void Resize(int width, int height, const ARect& content);
     void Draw(d3dlite::Device& device);
     void Input(int action, float x, float y);
-    void Motion(m2::input::TouchAction action,int changedId,const std::vector<m2::input::TouchPoint>& touches);
+    void Motion(m2::input::TouchAction action,int changedId,const std::vector<m2::input::TouchPoint>& touches,std::int64_t eventNs);
     bool Key(int key);
     void Pause();
     bool PollingNeeded() const;

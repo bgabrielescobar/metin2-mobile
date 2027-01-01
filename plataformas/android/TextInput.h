@@ -8,7 +8,7 @@
 
 namespace m2::input {
 
-enum class Field : int { None=0, Username=1, Password=2, Chat=3, InventorySearch=4, CharacterName=5 };
+enum class Field : int { None=0, Username=1, Password=2, Chat=3, InventorySearch=4, CharacterName=5, WhisperPeer=6, WhisperBody=7, GuildName=8, Yang=9, ShopTitle=10, StorageKey=11, QuestAnswer=12 };
 enum class EventType : int { Changed=0, Next=1, Done=2, Hidden=3, Insets=4, Background=5, SystemInsets=6 };
 
 struct Event {

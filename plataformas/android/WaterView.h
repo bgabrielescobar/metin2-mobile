@@ -1,4 +1,5 @@
 #pragma once
+namespace m2fxgl {struct State;}
 #include "MapGpuUpload.h"
 #include <m2/world/WaterGeometry.h>
 #include <m2/world/TerrainScene.h>
@@ -27,14 +28,14 @@ public:
                                        m2mapgl::TransferBudget&,std::string&);
     bool PublishInitial(const m2::world::TerrainScene&,std::string&);
     m2mapgl::Progress StepNeighbor(const m2::world::TerrainData&,const m2::world::WaterCell&,
-                                   m2mapgl::TransferBudget&,std::string&);
+                                   m2mapgl::TransferBudget&,std::string&,const m2fxgl::State* entry=nullptr);
     void RetainNeighbors(const m2::world::TerrainScene::PreparedCells&);
     void CancelNeighbors();
     // As with terrain, staged cells stay separate until the scene commits.
     bool PrepareWindow(const m2::world::TerrainScene::CellRefs&,const CellReader&,std::string&,
                        bool fromPrefetch,std::size_t& reusedBytes);
     void PublishWindow(const m2::world::TerrainScene&);
-    bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose);
+    bool Draw(const std::array<float,16>& camera,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment&,float fogSplit,m2::world::WaterPose,const m2fxgl::State* entry=nullptr);
     bool Ready()const;void Destroy();const WaterViewStats& Stats()const;
 private:struct Impl;std::unique_ptr<Impl> impl_;
 };

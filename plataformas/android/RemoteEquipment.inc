@@ -71,8 +71,8 @@
         }
         return armorAppearances.find({actor.race,0});
     }
-    std::string RemoteArmorKey(const std::pair<unsigned,unsigned>& appearance)const{
-        return "armor_"+std::to_string(appearance.first)+"_"+std::to_string(appearance.second);
+    std::string RemoteArmorKey(const std::pair<unsigned,unsigned>& appearance,bool riding)const{
+        return (riding?"rider_armor_":"armor_")+std::to_string(appearance.first)+"_"+std::to_string(appearance.second);
     }
     static std::string WeaponModelKey(const WeaponEntry& weapon){return "weapon_"+weapon.key;}
 
@@ -95,6 +95,12 @@
         const auto job=race%4;
         auto catalog=std::make_shared<RemoteSkillCatalog>();
         auto& clips=*catalog;
+        for(const std::string gait:RemoteLocomotion){
+            RemoteSkillClip clip;
+            std::string error;
+            if(ReadBattleClip(manager,race,"skin-"+gait,"riders",0,clip.bones,clip.hands,error,&cancelled))
+                clips.emplace("ride_"+gait,std::move(clip));
+        }
         const auto load=[&](const char* name,const char* folder,double duration,bool buff){
             if(!name||clips.count(name)||cancelled.load(std::memory_order_relaxed))return;
             RemoteSkillClip clip;
@@ -103,6 +109,13 @@
             clip.buff=buff;
             clips.emplace(name,std::move(clip));
         };
+        for(auto style:MountedStyles){
+            if(m2::input::SupportsSwordCombo(race,style))
+                for(unsigned i=0;i<m2::input::ComboLength(style);++i){
+                    const auto name=AttackClip(style,i);
+                    load(name.c_str(),"mounted",m2::input::SwordComboForRace(race,style)[i].duration,false);
+                }
+        }
         const auto* classFolder=OriginalClassSkillFolder(job);
         if(m2::input::IsNinjaSwordRace(race)){
             for(const auto& cast:m2::net::NinjaCastMotions)
@@ -136,7 +149,7 @@
     }
     static bool ReadRemoteSkinnedModel(AAssetManager* manager,unsigned race,const ArmorAppearance& appearance,
                                       const RemoteSkillCatalog& skills,ActorAsset& asset,ActorView::Clips& clips,
-                                      std::size_t& clipsWithoutBuffs,std::uint64_t budget,
+                                      std::size_t& clipsWithoutBuffs,bool riding,std::uint64_t budget,
                                       const std::atomic_bool& cancelled,std::string& error){
         m2::model::SkinMesh skin;
         if(!ReadArmorMesh(manager,appearance,skin,error,&cancelled))return false;
@@ -172,6 +185,10 @@
             const auto groupStart=clips.size();
             for(const auto& [name,clip]:skills){
                 if(clip.buff!=buffs)continue;
+                // Keep mounted attacks and gaits together. Ground attacks and skills
+                // would otherwise exhaust the per-model budget and discard both sets.
+                const bool horseClip=name.rfind("ride_",0)==0||name.rfind("attack_ride_",0)==0;
+                if(horseClip!=riding)continue;
                 if(cancelled.load(std::memory_order_relaxed))return false;
                 if(clips.size()==m2::model::AnimationSet::MaxClips||!fits(clip.bones)){
                     clips.resize(groupStart);
@@ -190,11 +207,11 @@
         return true;
     }
     static RemoteEquipmentResult PrepareRemoteArmor(AAssetManager* manager,unsigned race,ArmorAppearance appearance,
-        ActorAsset asset,const RemoteSkillCatalog& skills,std::uint64_t budget,const std::atomic_bool& cancelled){
+        ActorAsset asset,const RemoteSkillCatalog& skills,bool riding,std::uint64_t budget,const std::atomic_bool& cancelled){
         RemoteEquipmentResult result;
         ActorView::Clips clips;
         std::size_t clipsWithoutBuffs=0;
-        if(!ReadRemoteSkinnedModel(manager,race,appearance,skills,asset,clips,clipsWithoutBuffs,budget,cancelled,result.error))
+        if(!ReadRemoteSkinnedModel(manager,race,appearance,skills,asset,clips,clipsWithoutBuffs,riding,budget,cancelled,result.error))
             return result;
         const auto textures=[manager,&cancelled](const std::string& name,std::vector<std::uint8_t>& bytes,std::string& error){
             // BakeArmorClip has already resolved each name through the validated catalog.
@@ -224,6 +241,7 @@
         std::optional<std::pair<unsigned,unsigned>> armorAppearance;
         const ArmorAppearance* armor;
         const std::string* weaponFile;
+        bool riding=false;
     };
     void RetryRemoteEquipment(const std::string& key,std::chrono::steady_clock::time_point now,const std::string& error){
         if(remoteEquipmentRetry.size()>=128)remoteEquipmentRetry.clear();
@@ -240,10 +258,10 @@
         if(request.armor){
             job.result=std::async(std::launch::async,
                 [manager,race=request.race,appearance=*request.armor,asset=*playerAssets[request.race],
-                 skills=remoteSkillClips[request.race],budget,cancelled=job.cancelled]() mutable {
+                 skills=remoteSkillClips[request.race],riding=request.riding,budget,cancelled=job.cancelled]() mutable {
                     static const RemoteSkillCatalog empty;
                     return PrepareRemoteArmor(manager,race,std::move(appearance),std::move(asset),
-                                              skills?*skills:empty,budget,*cancelled);
+                                              skills?*skills:empty,riding,budget,*cancelled);
                 });
         }else{
             job.result=std::async(std::launch::async,[manager,file=*request.weaponFile,budget,cancelled=job.cancelled]{
@@ -324,8 +342,9 @@
             const auto& actor=*entry.second;
             const auto armor=RemoteArmor(actor);
             if(armor!=armorAppearances.end()){
-                auto key=RemoteArmorKey(armor->first);
-                if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,armor->first,&armor->second,nullptr});
+                const bool riding=bool(m2::net::VisibleHorse(actor));
+                auto key=RemoteArmorKey(armor->first,riding);
+                if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,armor->first,&armor->second,nullptr,riding});
             }
             const auto weapon=weaponCatalog.find(actor.parts[WeaponPart]);
             if(weapon==weaponCatalog.end())continue;
@@ -334,6 +353,7 @@
             auto key=WeaponModelKey(weapon->second);
             if(seen.insert(key).second)requests.push_back({std::move(key),actor.race,std::nullopt,nullptr,&file->second});
         }
+        for(const auto& request:requests)remoteGearView.MarkNeeded(request.key);
         if(remoteEquipmentUpload){
             AdvanceRemoteEquipmentUpload(requests,now);
             return;

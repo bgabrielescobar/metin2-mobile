@@ -17,7 +17,7 @@ def block(text,kind,name):
     found=re.findall(r'\b'+kind+r'\s+'+name+r'\s*\{([^{}]*)\}',text,re.I)
     if len(found)!=1:raise ValueError('Sección de cielo ausente o duplicada: '+name)
     return found[0]
-def parse_environment(text):
+def parse_environment(text,allow_region_cloud=False):
     # Lists are nested; locate the whole SkyBox group before its next group.
     match=re.search(r'Group\s+SkyBox\s*\{([\s\S]*?)\n\}\s*(?:Group|$)',text,re.I)
     if not match:raise ValueError('Falta SkyBox')
@@ -29,7 +29,9 @@ def parse_environment(text):
         if len(result)!=count or not all(math.isfinite(v) for v in result):raise ValueError('Parámetro inválido: '+name)
         return result
     texture_mode=re.findall(r'^\s*bTextureRenderMode\s+(\d+)',text,re.M|re.I)
-    if texture_mode and texture_mode!=['0']:raise ValueError('Esta fase requiere cielo de color original')
+    textured=texture_mode==['1'] and allow_region_cloud
+    if texture_mode and texture_mode!=['0'] and not textured:raise ValueError('Esta fase requiere cielo de color original')
+    if textured:face_names(text)
     upper,=values('GradientLevelUpper',1);lower,=values('GradientLevelLower',1)
     if not upper.is_integer() or not lower.is_integer() or not 1<=upper<=16 or not 1<=lower<=16:raise ValueError('Bandas fuera de límites')
     gradient=list(map(float,block(text,'List','Gradient').split()));cloud=list(map(float,block(text,'List','CloudColor').split()))
@@ -37,8 +39,24 @@ def parse_environment(text):
     scale=values('Scale',3);cloud_scale=values('CloudScale',2);height=values('CloudHeight',1);uv=values('CloudTextureScale',2);speed=values('CloudSpeed',2)
     if any(not 1<=v<=1000000 for v in scale+cloud_scale+height) or any(not .001<=v<=64 for v in uv) or any(not -1<=v<=1 for v in speed):raise ValueError('Escalas fuera de límites')
     names=re.findall(r'CloudTextureFileName\s+"([^"]+)"',text,re.I)
-    if names!=['d:/ymir work/environment/clouds_zone01.tga']:raise ValueError('Textura original no compatible')
-    return b'M2SKY001'+struct.pack('<II',int(upper),int(lower))+struct.pack('<'+'f'*(18+len(gradient)),*(scale+cloud_scale+height+uv+speed+cloud+gradient))
+    if not allow_region_cloud and names!=['d:/ymir work/environment/clouds_zone01.tga']:raise ValueError('Textura original no compatible')
+    return (b'M2SKY005' if textured else b'M2SKY001')+struct.pack('<II',int(upper),int(lower))+struct.pack('<'+'f'*(18+len(gradient)),*(scale+cloud_scale+height+uv+speed+cloud+gradient))
+def face_names(text):
+    # PC CSkyBox order. The four textured regions have an empty bottom face.
+    names=[]
+    for face in ('Front','Back','Left','Right','Top','Bottom'):
+        rows=re.findall(r'^\s*'+face+r'FaceFileName[ \t]+"([^"\r\n]*)"[ \t]*$',text,re.M|re.I)
+        if len(rows)!=1:raise ValueError('Cara de cielo ausente o duplicada')
+        path=rows[0].replace('\\','/').lower()
+        if face=='Bottom':
+            if path:raise ValueError('El cielo necesita una sexta cara')
+        else:
+            if not re.fullmatch(r'd:/ymir work/environment/skybox/[a-z0-9_-]+\.dds',path):
+                raise ValueError('Ruta de cielo no válida')
+            names.append(path)
+    if len(set(names))!=5:raise ValueError('Caras de cielo repetidas')
+    return names
+
 def files(root=ROOT):
     if root.is_symlink():raise ValueError('Dependencia de cielo enlazada')
     payload=(root/'manifest.json').read_bytes()

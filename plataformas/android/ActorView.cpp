@@ -1,4 +1,5 @@
 #include "ActorView.h"
+#include "WorldMemoryPolicy.h"
 #include <EGL/egl.h>
 #include <algorithm>
 #include <set>
@@ -16,6 +17,7 @@ struct ActorView::Impl {
         std::unique_ptr<CharacterView> view;
         std::uint64_t lastDraw=0;
         std::uint64_t lastDrawFrame=0;
+        WorldMemoryPolicy::Time lastUse=WorldMemoryPolicy::Clock::now();
     };
     // Keep the linked shader across model evictions for this view's GL lifetime.
     std::shared_ptr<const CharacterView::Program> program;
@@ -23,12 +25,13 @@ struct ActorView::Impl {
     std::weak_ptr<Reservation> pendingReservation;
     std::uint64_t drawOrder=0;
     std::uint64_t frame=1;
+    WorldMemoryPolicy::Time frameTime=WorldMemoryPolicy::Clock::now();
     ActorViewStats stats;
     m2::world::FogEnvironment fog;
     m2::world::TerrainShadowLight light;bool lightingReady=false;
     std::size_t budget;
     explicit Impl(std::size_t value):budget(std::min(value,DefaultGpuBudget)){}
-    void RecordDraw(ResidentModel& model){model.lastDraw=++drawOrder;model.lastDrawFrame=frame;}
+    void RecordDraw(ResidentModel& model){model.lastDraw=++drawOrder;model.lastDrawFrame=frame;model.lastUse=frameTime;}
     using ModelIterator=decltype(models.begin());
     void Evict(ModelIterator it){
         const auto& gpu=it->second.view->Stats();
@@ -245,13 +248,13 @@ std::unique_ptr<ActorView::PendingUpload> ActorView::BeginPreparedUpload(const s
         return pending;
     }catch(const std::exception& cause){error=cause.what();return {};}
 }
-ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,std::size_t maxBytes,std::string& error){
+ActorView::UploadProgress ActorView::StepPreparedUpload(PendingUpload& pending,std::size_t maxBytes,std::string& error,const m2fxgl::State* entry){
     try{
         Need(pending.view&&pending.reservation&&impl_->pendingReservation.lock()==pending.reservation,
              "La subida parcial ya no pertenece a esta caché.");
         auto& model=pending.model;
         const auto progress=pending.batch.Step(*pending.view,model.clips,model.idleIndex,model.images,
-                                               pending.cutouts,maxBytes,error);
+                                               pending.cutouts,maxBytes,error,entry);
         pending.reservation->transferRemaining=pending.batch.RemainingBytes();
         if(progress!=UploadProgress::Complete)return progress;
         PublishModel(pending.key,std::move(pending.view),pending.model,pending.poseBytes);
@@ -362,13 +365,34 @@ void ActorView::Destroy(){
     a.light={};
     a.lightingReady=false;
 }
-void ActorView::BeginFrame(){++impl_->frame;}
+void ActorView::BeginFrame(){
+    ++impl_->frame;
+    impl_->frameTime=WorldMemoryPolicy::Clock::now();
+}
+void ActorView::MarkNeeded(const std::string& key){
+    auto& a=*impl_;
+    const auto it=a.models.find(key);
+    if(it!=a.models.end())it->second.lastUse=a.frameTime;
+}
+std::uint64_t ActorView::TrimColdModel(){
+    auto& a=*impl_;
+    if(!a.pendingReservation.expired())return 0;
+    const auto now=WorldMemoryPolicy::Clock::now();
+    for(auto it=a.models.begin();it!=a.models.end();++it){
+        const auto& model=it->second;
+        if(model.lastDrawFrame==a.frame || !WorldMemoryPolicy::Expired(now,model.lastUse))continue;
+        const auto before=a.stats.totalBytes;
+        a.Evict(it);
+        return before-a.stats.totalBytes;
+    }
+    return 0;
+}
 std::uint64_t ActorView::TrimUnusedModels(){
     auto& a=*impl_;
     const auto before=a.stats.totalBytes;
     for(auto it=a.models.begin();it!=a.models.end();){
         const auto candidate=it++;
-        if(candidate->second.lastDrawFrame!=a.frame)a.Evict(candidate);
+        if(candidate->second.lastDrawFrame!=a.frame && candidate->second.lastUse<a.frameTime)a.Evict(candidate);
     }
     return before-a.stats.totalBytes;
 }

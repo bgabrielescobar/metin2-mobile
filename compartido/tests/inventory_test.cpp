@@ -9,6 +9,54 @@ void U16(Bytes& p,unsigned at,unsigned v){p[at]=v;p[at+1]=v>>8;}
 void U32(Bytes& p,unsigned at,unsigned v){for(unsigned n=0;n<4;++n)p[at+n]=v>>(8*n);}
 Bytes Frame(unsigned h,unsigned size){Bytes p(size);U16(p,0,h);U16(p,2,size);return p;}
 int main(){try{
+    for(unsigned id:{72723u,72724u,72725u,72726u,72727u,72728u,72729u,72730u,76004u,76005u,76021u,76022u}){
+        InventoryItem flask;flask.count=1;flask.vnum=id;flask.sockets={0,2500000,10000000};
+        Check(ElixirRemaining(flask)==75,"elixir capacity");
+        auto active=flask;active.sockets[0]=1;
+        Check(ElixirToggled(flask,active)&&ElixirToggled(active,flask),"toggle in both directions");
+        ++active.sockets[1];
+        Check(ElixirToggled(flask,active),"server healed while activating");
+        auto tick=active;++tick.sockets[1];
+        Check(!ElixirToggled(active,tick),"healing alone is not confirmation");
+        ++active.sockets[2];
+        Check(!ElixirToggled(flask,active),"different capacity");
+        flask.sockets[2]=0;
+        Check(!ValidElixir(flask),"zero capacity");
+        flask.sockets={0,-1,100};
+        Check(!ValidElixir(flask),"negative usage");
+        flask.sockets={0,101,100};
+        Check(!ValidElixir(flask),"overdrawn");
+    }
+    Check(!IsAutoElixir(72722)&&!IsAutoElixir(72731)&&!IsAutoElixir(27003),"other items");
+    InventoryAction use;
+    Check(!use.BlocksMelee(),"idle inventory");
+    use.pending=true;use.kind=ItemAction::Use;
+    for(unsigned item=27000;item<=27007;++item){
+        use.useVnum=item;
+        Check(use.BlocksMelee()==(item==27000||item==27007),"basic potions only");
+    }
+    use.useVnum=27003;
+    for(auto kind:{ItemAction::Buy,ItemAction::Sale,ItemAction::Move,ItemAction::Sync,ItemAction::Sort,ItemAction::Expand,ItemAction::Quote}){
+        use.kind=kind;
+        Check(use.BlocksMelee(),"non-use operation blocks melee");
+    }
+    InventoryItem gear;gear.vnum=19;gear.count=1;gear.sockets[0]=28030;gear.attributes[0]={5,7};
+    Check(ReviewableTradeItem(gear)&&TradeReviewLines(gear)==3,"gear summary, stone and bonus");
+    gear.attributes[1]={71,-3};
+    Check(ReviewableTradeItem(gear)&&TradeReviewLines(gear)==4,"negative bonus shown");
+    gear.sockets[1]=55;Check(!ReviewableTradeItem(gear),"unknown payload blocked");
+    gear.sockets[1]=0;gear.count=2;Check(!ReviewableTradeItem(gear),"stacked gear blocked");
+    gear.count=1;gear.vnum=27001;Check(!ReviewableTradeItem(gear),"decorated potion blocked");
+    gear.sockets.fill(0);
+    for(unsigned vnum:{13000u,14000u,15000u,16000u,17000u,18000u}){
+        gear.vnum=vnum;Check(ReviewableTradeItem(gear),"accessory bonuses");
+        gear.sockets[0]=1;Check(!ReviewableTradeItem(gear),"refinement socket not a stone");gear.sockets[0]=0;
+    }
+    InventoryItem stack;stack.vnum=27001;stack.count=5;stack.flags=4;
+    Check(CanSplitTradeStack(stack,1)&&CanSplitTradeStack(stack,4),"partial bounds");
+    for(unsigned n:{0u,5u,6u,256u})Check(!CanSplitTradeStack(stack,n),"invalid partial amount");
+    for(unsigned mask:{1u<<13,1u<<15}){stack.antiFlags=mask;Check(!CanSplitTradeStack(stack,2),"forbidden split");}
+    stack.antiFlags=stack.flags=0;Check(!CanSplitTradeStack(stack,2),"non stackable");
     GameInventory i;std::string error;auto p=Frame(0x0511,66);p[4]=2;U16(p,5,270);U32(p,7,19);p[11]=1;U32(p,21,0x80000000u);p[45]=1;U16(p,46,0xfffe);
     Check(ApplyInventoryPacket(p.data(),p.size(),i,error)&&i.items.size()==1,"equipment SET");
     auto* item=FindInventoryItem(i,{1,270});Check(item&&item->vnum==19&&item->sockets[0]==(-2147483647-1)&&item->attributes[0].value==-2,"alias normalization and signed six sockets/seven attrs");

@@ -280,7 +280,11 @@
         const auto counts=JournalCounts();
         if(!journalObjectives&&!counts[unsigned(journalFilter)]){
             const char* empty[]={"No tienes misiones activas ni cartas.","No tienes misiones activas.","No tienes cartas disponibles."};
-            label(empty[unsigned(journalFilter)],40,248,540,.8f);
+            const auto seal=JournalBox(277,132,66,66);
+            Medal(dev,seal,0);
+            Insignia(dev,JournalBox(291,146,38,38),6);
+            label(empty[unsigned(journalFilter)],40,231,540,.78f);
+            Ornament(dev,panel.x+panel.w/2,JournalBox(0,254,0,0).y,275);
         }
 
         const auto now=std::chrono::steady_clock::now();

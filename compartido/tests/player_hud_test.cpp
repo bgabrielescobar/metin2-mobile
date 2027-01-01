@@ -5,6 +5,36 @@
 using namespace m2::ui;
 void Need(bool value,const char* why){if(!value)throw std::runtime_error(why);}
 int main(){try{
+    ArenaHud arena;
+    Need(arena.Update(0,0,0,false)&&arena.title=="Guerra de campo"&&arena.score=="0 - 0","Opening field score");
+    Need(!arena.Update(0,0,0,false),"No rebuild for repeated field score");
+    Need(arena.Update(1,0,0,true)&&arena.goal==100&&!arena.carrying&&arena.score=="0 - 0","Battle opening");
+    Need(!arena.Update(1,0,0,false),"Stable arena frame reuses both strings");
+    arena.Update(1,99,75,false);
+    Need(arena.title=="Una baja más"&&arena.score=="99 - 75  (+24)","One point to win");
+    Need(arena.ourProgress==.99f&&arena.rivalProgress==.75f,"Both teams progress toward 100");
+    arena.Update(1,98,99,false);
+    Need(arena.title=="Rival a un punto"&&arena.score=="98 - 99  (-1)","One point behind");
+    arena.Update(1,99,99,false);
+    Need(arena.title=="Punto decisivo"&&arena.score=="99 - 99","Sudden death");
+    arena.Update(1,100,99,false);
+    Need(arena.title=="Batalla · Meta 100","No inferred victory");
+    arena.Update(2,7,9,false);
+    Need(arena.goal==10&&arena.title=="Defiende tu base","Flag defense");
+    arena.Update(2,7,9,true);
+    Need(arena.title=="Vuelve a tu base"&&arena.score=="7 - 9  (-2)","Carrier first");
+    arena.Update(2,9,7,false);
+    Need(!arena.carrying&&arena.title=="Una captura más","Release flag");
+    arena.Update(1,INT32_MAX,INT32_MIN,false);
+    Need(arena.score=="2147483647 - -2147483648","Signed values without overflow");
+    arena.Update(0,0,0,false);
+    Need(!arena.goal&&arena.title=="Guerra de campo"&&!arena.ourProgress&&!arena.rivalProgress,"Clear the tracks outside arena");
+    arena.Update(0,40,80,true);
+    Need(!arena.carrying&&arena.score=="40 - 80  (-40)"&&!arena.goal,"Field scores have no fixed limit");
+    arena.Update(2,7,9,false);
+    Need(arena.ourProgress==.7f&&arena.rivalProgress==.9f,"Flag tracks");
+    arena.Update(2,INT32_MIN,INT32_MAX,false);
+    Need(arena.ourProgress==0&&arena.rivalProgress==1,"Clamp track width without modifying points");
     PlayerHud hud;std::array<std::int32_t,255> p{};
     Need(!hud.State().ready&&!hud.State().revision,"No invented initial values");
     p[1]=40;p[3]=275;p[4]=1000;p[5]=800;p[6]=1000;p[7]=20;p[8]=100;p[9]=30;p[10]=60;

@@ -96,7 +96,7 @@ void PathContracts(){
 std::array<float,16> Identity(){std::array<float,16> matrix{};matrix[0]=matrix[5]=matrix[10]=matrix[15]=1;return matrix;}
 std::array<float,16> Perspective(){std::array<float,16> matrix{};matrix[0]=matrix[5]=1;matrix[10]=-11.f/9;matrix[11]=-1;matrix[14]=-20.f/9;return matrix;}
 TerrainData Quad(float z=0,float extent=1){
-    TerrainData data;data.vertices={{0,0,z},{0,-extent,z},{extent,-extent,z},{extent,0,z}};data.indices={0,1,2,0,2,3};return data;
+    TerrainData data;data.vertices={{0,0,z},{0,-extent,z},{extent,-extent,z},{extent,0,z}};data.customIndices={0,1,2,0,2,3};return data;
 }
 void RejectPick(const TerrainData& data,const std::array<float,16>& matrix,float x=.75f,float y=.75f){
     TerrainPoint output{-11,-12};Check(!PickTerrain(data,matrix,x,y,output)&&Same(output,{-11,-12}),"rejected pick changed its output or succeeded");
@@ -126,15 +126,15 @@ void ProjectionContracts(){
     Check(PickTerrain(Quad(-2,2),perspective,x,y,hit)&&Same(hit,{.5f,.5f}),"inverse perspective ray recovers projected terrain point");
     RejectProject(perspective,0,0,2);RejectProject(perspective,0,0,-.5f);RejectProject(perspective,0,0,-11);
     auto layers=Quad(-4,2);const auto front=Quad(-2,2);layers.vertices.insert(layers.vertices.end(),front.vertices.begin(),front.vertices.end());
-    for(const auto index:front.indices)layers.indices.push_back(static_cast<std::uint16_t>(index+4));
+    for(const auto index:front.customIndices)layers.customIndices.push_back(static_cast<std::uint16_t>(index+4));
     Check(PickTerrain(layers,perspective,.625f,.625f,hit)&&Same(hit,{.5f,.5f}),"ray picks nearest of multiple terrain intersections regardless of index order");
-    {auto mesh=Quad();mesh.indices.push_back(0);RejectPick(mesh,identity);}
-    {auto mesh=Quad();mesh.indices.back()=99;RejectPick(mesh,identity);}
+    {auto mesh=Quad();mesh.customIndices.push_back(0);RejectPick(mesh,identity);}
+    {auto mesh=Quad();mesh.customIndices.back()=99;RejectPick(mesh,identity);}
     {auto mesh=Quad();mesh.vertices[3].z=std::numeric_limits<float>::quiet_NaN();RejectPick(mesh,identity);}
-    {auto mesh=Quad();mesh.indices={0,0,0};RejectPick(mesh,identity);}
+    {auto mesh=Quad();mesh.customIndices={0,0,0};RejectPick(mesh,identity);}
     {TerrainData mesh;RejectPick(mesh,identity);}
     // Exercise the actual 129x129 layout and the renderer's full-cell axes.
-    auto grid=Grid();for(unsigned yy=0;yy<128;++yy)for(unsigned xx=0;xx<128;++xx){const auto a=static_cast<std::uint16_t>(yy*129+xx),c=static_cast<std::uint16_t>(a+129);for(auto index:{a,c,std::uint16_t(c+1),a,std::uint16_t(c+1),std::uint16_t(a+1)})grid.indices.push_back(index);}
+    auto grid=Grid();for(unsigned yy=0;yy<128;++yy)for(unsigned xx=0;xx<128;++xx){const auto a=static_cast<std::uint16_t>(yy*129+xx),c=static_cast<std::uint16_t>(a+129);for(auto index:{a,c,std::uint16_t(c+1),a,std::uint16_t(c+1),std::uint16_t(a+1)})grid.customIndices.push_back(index);}
     auto full=Identity();full[0]=full[5]=2/Extent;full[12]=-1;full[13]=1;
     Check(ProjectTerrain(full,12345,-23456,0,x,y)&&PickTerrain(grid,full,x,y,hit)&&Same(hit,{12345,23456}),"full original cell render/pick round trip");
 }

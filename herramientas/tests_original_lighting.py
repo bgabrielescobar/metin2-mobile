@@ -1,4 +1,5 @@
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PROJECT=Path(__file__).resolve().parents[1]
@@ -14,6 +15,13 @@ class OriginalLightingContracts(unittest.TestCase):
         cls.resources=(ANDROID/'GameResources.cpp').read_text(encoding='utf-8')
         cls.shadows=(ANDROID/'TerrainShadowResources.inc').read_text(encoding='utf-8')
 
+    def test_android_version_includes_lighting_occlusion_and_shadows(self):
+        manifest = ET.parse(ANDROID/'AndroidManifest.xml').getroot()
+        android = '{http://schemas.android.com/apk/res/android}'
+        self.assertGreaterEqual(int(manifest.attrib[android+'versionCode']), 238)
+        version = tuple(map(int, manifest.attrib[android+'versionName'].split('.')))
+        self.assertGreaterEqual(version, (1,0,136))
+
     def test_shared_formula_replaces_both_provisional_lights(self):
         self.assertIn('materialEmissive+(directionalEnabled?materialAmbient*lightAmbient+materialDiffuse*lightDiffuse*max(dot(normal,-normalize(lightDirection)),0.0):vec3(0.0))',self.shader)
         for source in (self.objects,self.character):
@@ -22,11 +30,13 @@ class OriginalLightingContracts(unittest.TestCase):
             self.assertNotIn('0.62+0.38',source)
 
     def test_background_and_character_resources_are_decoded_separately(self):
-        self.assertIn('name+".m2shadow"',self.shadows)
-        self.assertIn('name+".character.m2shadow"',self.shadows)
-        self.assertIn('backgroundLight=background;characterLight=character',self.shadows)
+        self.assertIn('map+".m2shadow"',self.shadows)
+        self.assertIn('map+".character.m2shadow"',self.shadows)
+        for role in ('background','character'):
+            self.assertIn(f'{role}Light=lighting.{role}',self.shadows)
+            self.assertIn(f'out.{role},error)',self.shadows)
         self.assertIn('objectView.SetLighting(backgroundLight)',self.resources)
-        self.assertIn('characterView.SetLighting(characterLight)',self.resources)
+        self.assertIn('playerView.SetLighting(characterLight)',self.resources)
         self.assertIn('actorView.SetLighting(characterLight)',self.resources)
 
     def test_weapon_armor_and_actor_instances_keep_character_light(self):
@@ -35,7 +45,8 @@ class OriginalLightingContracts(unittest.TestCase):
         self.assertIn('weaponView.SetLighting(characterLight)',weapon)
         self.assertIn('candidate.SetLighting(characterLight)',armor)
         self.assertIn('candidate->SetLighting(a.light)',self.actor)
-        self.assertIn('a.lightingReady&&candidate->SetLighting',self.actor)
+        self.assertIn('characterView.Swap(candidate)',armor)
+        self.assertLess(self.actor.index('Need(a.lightingReady,'),self.actor.index('Need(candidate->SetLighting(a.light)'))
 
     def test_actual_lit_draws_and_active_configuration_are_reported(self):
         for key in ('object_lighting_draws','character_lighting_draws','weapon_lighting_draws','actor_lighting_draws'):
@@ -56,7 +67,7 @@ class OriginalLightingContracts(unittest.TestCase):
         self.assertIn('backgroundLight={};characterLight={}',self.resources)
 
     def test_object_shader_failure_is_not_misreported_as_invalid_light(self):
-        self.assertIn('if(!objectView.Begin(terrainError))return false;',self.resources)
+        self.assertIn('if(!objectView.Begin(terrainError))return MapInstallProgress::Failed;',self.resources)
         self.assertNotIn('!objectView.Begin(terrainError)||!objectView.SetLighting',self.resources)
         self.assertIn('if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto para los edificios"',self.objects)
         self.assertNotIn('if(eglGetCurrentContext()!=EGL_NO_CONTEXT){error="No hay contexto para los edificios"',self.objects)
@@ -66,8 +77,5 @@ class OriginalLightingContracts(unittest.TestCase):
         self.assertNotIn('OriginalDirectionalLight',tree)
         self.assertNotIn('SetLighting',tree)
 
-    def test_android_version_identifies_original_lighting_build(self):
-        manifest=(ANDROID/'AndroidManifest.xml').read_text(encoding='utf-8')
-        self.assertIn('android:versionCode="238" android:versionName="1.0.136"',manifest)
 
 if __name__=='__main__':unittest.main()

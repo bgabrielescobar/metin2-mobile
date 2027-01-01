@@ -23,11 +23,11 @@ void Quad(std::vector<SkyVertex>& out,const std::array<Point,4>& p,const SkyBand
 }
 bool DecodeSkyEnvironment(const void* data,std::size_t size,SkyEnvironment& out,std::string& error){
     out={};error.clear();
-    if(!data||size<88||size>1112||std::memcmp(data,"M2SKY001",8)){error="Cabecera de cielo incompatible";return false;}
+    if(!data||size<88||size>1112||(std::memcmp(data,"M2SKY001",8)&&std::memcmp(data,"M2SKY005",8))){error="Cabecera de cielo incompatible";return false;}
     const auto* p=static_cast<const std::uint8_t*>(data);std::size_t at=8;
     auto integer=[&](){std::uint32_t v=0;for(unsigned k=0;k<4;++k)v|=std::uint32_t(p[at++])<<(8*k);return v;};
     auto number=[&](){auto bits=integer();float f;std::memcpy(&f,&bits,4);return f;};
-    SkyEnvironment e;e.upper=integer();e.lower=integer();
+    SkyEnvironment e;e.textured=p[7]=='5';e.upper=integer();e.lower=integer();
     if(!e.upper||!e.lower||e.upper>16||e.lower>16||size!=88+32*(e.upper+e.lower)){error="Bandas de cielo incompatibles";return false;}
     for(auto& f:e.scale)f=number();for(auto& f:e.cloudScale)f=number();e.cloudHeight=number();
     for(auto& f:e.cloudUV)f=number();for(auto& f:e.cloudSpeed)f=number();
@@ -38,6 +38,18 @@ bool DecodeSkyEnvironment(const void* data,std::size_t size,SkyEnvironment& out,
 std::vector<SkyVertex> BuildSkyMesh(const SkyEnvironment& e){
     if(!Valid(e))throw std::invalid_argument("Invalid sky environment");std::vector<SkyVertex> out;
     const std::array<std::array<float,4>,4> faces{{{1,-1,-1,-1},{-1,1,1,1},{-1,-1,-1,1},{1,1,1,-1}}};
+    if(e.textured){
+        // CSkyBox texture mode interchanges the two side walls and rotates the top.
+        const float x=e.scale[0],y=e.scale[1],z=e.scale[2];
+        const SkyBand white{{1,1,1,1},{1,1,1,1}};
+        for(unsigned i:{0u,1u,3u,2u}){
+            const auto& f=faces[i];
+            Quad(out,{{{f[0]*x,f[1]*y,-z},{f[0]*x,f[1]*y,z},
+                       {f[2]*x,f[3]*y,-z},{f[2]*x,f[3]*y,z}}},white);
+        }
+        Quad(out,{{{x,-y,z},{x,y,z},{-x,-y,z},{-x,y,z}}},white);
+        return out;
+    }
     for(const auto& f:faces)for(unsigned i=0;i<e.bands.size();++i){
         const float top=i<e.upper?1.f-float(i)/e.upper:-float(i-e.upper)/e.lower;
         const float bottom=i<e.upper?1.f-float(i+1)/e.upper:-float(i-e.upper+1)/e.lower;

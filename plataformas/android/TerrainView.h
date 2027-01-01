@@ -1,4 +1,5 @@
 #pragma once
+namespace m2fxgl {struct State;}
 #include <m2/world/MapTerrain.h>
 #include <m2/world/TerrainScene.h>
 #include <array>
@@ -15,6 +16,7 @@ struct TerrainViewStats {
     std::uint32_t shadowCells=0;
     std::uint64_t shadowBytes=0,shadowDraws=0;
     std::uint64_t dynamicShadowDraws=0;
+    std::uint64_t indicesConsidered=0,indicesSubmitted=0,cellsCulled=0;
 };
 struct TerrainMaterial {m2::assets::DecodedTexture image;std::array<float,4> uv{};};
 // Original cells share one camera and retain original cell textures.
@@ -35,7 +37,7 @@ public:
     void PublishWindow(const m2::world::TerrainScene&);
     enum class LoadProgress { Pending, Complete, Failed };
     LoadProgress StepNeighbor(const m2::world::TerrainData&,const m2::assets::DecodedTexture&,
-                              m2mapgl::TransferBudget&,std::string&);
+                              m2mapgl::TransferBudget&,std::string&,const m2fxgl::State* entry=nullptr);
     void RetainNeighbors(const m2::world::TerrainScene::PreparedCells&);
     void CancelNeighbors();
     using ShadowReader=std::function<bool(const m2::world::TerrainData&,m2::assets::DecodedTexture&,std::string&)>;
@@ -51,7 +53,7 @@ public:
     unsigned StagedMaterialLayers()const;
     bool SetShadows(const m2::world::TerrainScene&,const m2::world::TerrainShadowLight&,const ShadowReader&,std::string&);
     const TerrainViewStats& Stats()const;
-    void Draw(int width,int height);
+    void Draw(int width,int height,const m2fxgl::State* entry=nullptr,bool navigationOnly=false);
     bool PrepareCamera(int width,int height);
     void SetDynamicShadow(std::uint32_t texture,const std::array<float,16>&);
     void SetFog(const m2::world::FogEnvironment&);

@@ -22,12 +22,18 @@ class AndroidActorShadowContracts(unittest.TestCase):
         self.assertIn('m2::world::ActorShadowCell', self.shadows)
         self.assertIn('m2::world::ActorShadowTint', self.shadows)
         self.assertIn('for(const auto& [key,cell]:terrainScene.Cells())', self.shadows)
-        self.assertIn('||!SyncActorShadows()', self.resources)
+        neighbors = (PROJECT / 'plataformas/android/TerrainNeighbors.inc').read_text(encoding='utf-8')
+        self.assertIn('PrepareActorShadowWindow(window,nextTints', neighbors)
+        self.assertIn('PublishActorShadowWindow(nextTints)', neighbors)
+        self.assertIn('actorShadowCells.swap(next)', self.shadows)
         self.assertIn('actorShadowCells.size()*m2::world::ActorShadowMapBytes', self.shadows)
 
     def test_load_recovery_and_diagnostics_cover_actor_shadows(self):
-        self.assertIn('PrepareTerrainShadows() && PrepareActorShadows() && PrepareDynamicShadows()', self.resources)
-        self.assertIn('!a.PrepareTerrainShadows()||!a.PrepareActorShadows()||!a.PrepareDynamicShadows()', self.resources)
+        for read, publish in [('ReadTerrainShadows', 'terrainView.CommitLoad'),
+                              ('ReadActorShadows', 'PublishActorShadows'),
+                              ('ReadDynamicShadows', 'InstallDynamicShadows')]:
+            self.assertIn(read+'(manager,', self.resources)
+            self.assertIn(publish+'(', self.resources)
         self.assertIn('DynamicShadowReport()<<ActorShadowReport()<<WaterReport()', self.resources)
         for field in ('actor_shadow_ready', 'actor_shadow_manifest', 'actor_shadow_cells',
                       'actor_shadow_cpu_bytes', 'actor_shadow_tinted_draws', 'actor_shadow_local_tint'):
@@ -36,15 +42,15 @@ class AndroidActorShadowContracts(unittest.TestCase):
     def test_character_and_shared_actor_shader_use_validated_tint(self):
         self.assertIn('uniform vec3 tint;', self.character)
         self.assertIn('texel.rgb*light*tint', self.character)
-        self.assertIn('glUniform3fv(a.tint,1,tint.data())', self.character)
+        self.assertIn('glUniform3fv(shader.tint,1,tint.data())', self.character)
         self.assertIn('std::all_of(tint.begin(),tint.end()', self.character)
-        self.assertIn('motion.loop,tint,', self.resources)
-        self.assertIn('const auto tint=ActorTint(candidate.x,candidate.y)', self.resources)
+        self.assertIn('width,height,tint,body.tilt?', self.resources)
+        self.assertIn('const auto tint=ActorTint(x,y)', self.resources)
 
     def test_protagonist_and_attached_weapon_share_the_same_tint(self):
         self.assertIn('actorShadowLocalTint=ActorTint(localPosition.x,localPosition.y)', self.resources)
-        self.assertIn('modelSeconds,width,height,actorShadowLocalTint,renderPose.tilt?', self.resources)
-        self.assertIn('local,width,height,actorShadowLocalTint)', self.weapon)
+        self.assertIn('width,height,actorShadowLocalTint,renderPose.tilt?', self.resources)
+        self.assertIn('width,height,actorShadowLocalTint,&pass)', self.weapon)
         self.assertGreaterEqual(self.resources.count('CountActorTint(') + self.weapon.count('CountActorTint('), 3)
 
     def test_reset_and_termination_release_cpu_shadow_state(self):
@@ -64,8 +70,9 @@ class AndroidActorShadowContracts(unittest.TestCase):
         self.assertIn('actor_shadows=package_actor_shadows(archive)', self.build)
         self.assertIn('actor_shadows=actor_shadows', self.build)
         self.assertIn('"m2actor-shadow-v1"', self.shadows)
-        self.assertIn('AssetBytes("actor-shadows/manifest.json"', self.shadows)
-        self.assertIn('AssetBytes("actor-shadows/cells/"', self.shadows)
+        self.assertIn('ReadAssetBytes(manager,MapCatalog(map,"actor-shadows")', self.shadows)
+        self.assertIn('CityMap(map)?group+"/manifest.json":"regions/"+group+".json"', self.resources)
+        self.assertIn('ReadAssetBytes(manager,"actor-shadows/cells/"', self.shadows)
 
     def test_phone_contract_checks_window_and_original_channel_order(self):
         from unittest.mock import patch

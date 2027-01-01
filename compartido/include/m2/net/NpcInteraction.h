@@ -11,7 +11,10 @@ struct GameQuestLetter {
     bool remove=false;
     std::string title;
 };
+enum class QuestPrompt { None, Text, Item };
+bool ValidQuestAnswer(const std::string& text);
 struct GameDialogue {
+    QuestPrompt prompt=QuestPrompt::None;
     bool visible=false,next=false,done=false,unsupported=false;
     std::uint8_t skin=0;
     std::string text;

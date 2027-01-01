@@ -9,16 +9,35 @@ namespace {
 GLuint Shader(GLenum kind,const char* text){GLuint s=glCreateShader(kind);glShaderSource(s,1,&text,nullptr);glCompileShader(s);GLint ok=0;glGetShaderiv(s,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(s);return 0;}return s;}
 }
 struct SkyView::Impl {
-    enum class Stage { Geometry, Clouds, Mipmaps, Complete };
+    enum class Stage { Geometry, Faces, Clouds, Mipmaps, Complete };
+    std::array<GLuint,5> faces{};
+    bool drawClouds=true;
     Stage stage=Stage::Geometry;
     GLuint program=0,vao=0,buffer=0,texture=0;
     GLint camera=-1,cloud=-1,offset=-1,uvScale=-1,diffuse=-1;
     unsigned count=0;m2::world::SkyEnvironment environment;SkyViewStats stats;
 };
 SkyView::SkyView():impl_(new Impl){}SkyView::~SkyView(){Destroy();}
-void SkyView::Destroy(){auto& a=*impl_;if(eglGetCurrentContext()!=EGL_NO_CONTEXT){if(a.program)glDeleteProgram(a.program);if(a.vao)glDeleteVertexArrays(1,&a.vao);if(a.buffer)glDeleteBuffers(1,&a.buffer);if(a.texture)glDeleteTextures(1,&a.texture);}a=Impl{};}
+void SkyView::Destroy(){auto& a=*impl_;if(eglGetCurrentContext()!=EGL_NO_CONTEXT){if(a.program)glDeleteProgram(a.program);if(a.vao)glDeleteVertexArrays(1,&a.vao);if(a.buffer)glDeleteBuffers(1,&a.buffer);if(a.texture)glDeleteTextures(1,&a.texture);if(a.faces[0])glDeleteTextures(5,a.faces.data());}a=Impl{};}
 bool SkyView::Ready()const{return impl_->stage==Impl::Stage::Complete;}
 const SkyViewStats& SkyView::Stats()const{return impl_->stats;}
+bool SkyView::Geometry::SetFace(unsigned index,const m2::assets::DecodedTexture& image,std::string& error){
+    if(!environment.textured||index>=faces.size()||image.width!=1024||image.height!=1024||
+       image.rgba.size()!=1024u*1024*4){
+        error="Cara de cielo incompatible";
+        return false;
+    }
+    // First mip on the loading worker. All five faces occupy 5 MiB on the GPU.
+    auto& pixels=faces[index];
+    pixels.resize(512u*512*4);
+    for(unsigned y=0;y<512;++y)for(unsigned x=0;x<512;++x){
+        const auto* p=image.rgba.data()+(2*y*1024+2*x)*4;
+        auto* dst=pixels.data()+(y*512+x)*4;
+        for(unsigned c=0;c<3;++c)dst[c]=(p[c]+p[c+4]+p[c+4096]+p[c+4100]+2)/4;
+        dst[3]=255;
+    }
+    return true;
+}
 bool SkyView::PrepareGeometry(m2::world::SkyEnvironment environment,Geometry& result,std::string& error){
     try{
         auto vertices=m2::world::BuildSkyMesh(environment);
@@ -59,6 +78,7 @@ in vec3 color;in vec2 textureUV;out vec4 result;
 void main(){
     if(cloud==0){result=vec4(color,1.0);return;}
     vec4 texel=texture(diffuse,textureUV);
+    if(cloud==2){result=vec4(texel.rgb,1.0);return;}
     // D3DTOP_MODULATEINVALPHA_ADDCOLOR: arg1.rgb + (1-arg1.a)*arg2.rgb.
     result=vec4(clamp(texel.rgb+(1.0-texel.a)*color,0.0,1.0),1.0);
 }
@@ -99,11 +119,31 @@ SkyView::LoadProgress SkyView::StepLoad(const Geometry& geometry,const m2::asset
             return LoadProgress::Failed;
         }
         if(glGetError()!=GL_NO_ERROR)return fail("No se pudo subir la geometría del cielo");
-        a.stage=Impl::Stage::Clouds;
-        return LoadProgress::Pending;
+        a.drawClouds=!(clouds.width==1&&clouds.height==1&&clouds.rgba[3]==0);
+        if(a.environment.textured){
+            if(a.count!=30)return fail("Número de caras de cielo incompatible");
+            for(const auto& face:geometry.faces)if(face.size()!=512u*512*4)return fail("Falta una cara de cielo");
+            glGenTextures(5,a.faces.data());
+            a.stage=Impl::Stage::Faces;
+        }else a.stage=a.drawClouds?Impl::Stage::Clouds:Impl::Stage::Complete;
+        return Ready()?LoadProgress::Complete:LoadProgress::Pending;
     }
     glActiveTexture(GL_TEXTURE0);
     glBindSampler(0,0);
+    if(a.stage==Impl::Stage::Faces){
+        const unsigned i=a.stats.faces;
+        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+        glBindTexture(GL_TEXTURE_2D,a.faces[i]);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,512,512,0,GL_RGBA,GL_UNSIGNED_BYTE,geometry.faces[i].data());
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        if(glGetError()!=GL_NO_ERROR)return fail("No se pudo subir una cara de cielo");
+        a.stats.bytes+=geometry.faces[i].size();
+        if(++a.stats.faces==5)a.stage=a.drawClouds?Impl::Stage::Clouds:Impl::Stage::Complete;
+        return Ready()?LoadProgress::Complete:LoadProgress::Pending;
+    }
     if(a.stage==Impl::Stage::Clouds){
         glPixelStorei(GL_UNPACK_ALIGNMENT,1);
         glGenTextures(1,&a.texture);
@@ -127,16 +167,26 @@ SkyView::LoadProgress SkyView::StepLoad(const Geometry& geometry,const m2::asset
     a.stage=Impl::Stage::Complete;
     return LoadProgress::Complete;
 }
-bool SkyView::Draw(const std::array<float,16>& camera,int width,int height,double seconds){
+bool SkyView::Draw(const std::array<float,16>& camera,int width,int height,double seconds,const m2fxgl::State* entry){
     if(!Ready()||width<1||height<1||!std::isfinite(seconds)||seconds<0)return false;for(float f:camera)if(!std::isfinite(f))return false;
-    m2fxgl::State state;auto& a=*impl_;glViewport(0,0,width,height);
+    m2fxgl::State state(entry);auto& a=*impl_;glViewport(0,0,width,height);
     glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_CULL_FACE);
     glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glDepthRangef(0,1);
     glDisable(GL_BLEND);glUseProgram(a.program);glBindVertexArray(a.vao);glBindBuffer(GL_ARRAY_BUFFER,a.buffer);
     glUniformMatrix4fv(a.camera,1,GL_FALSE,camera.data());glUniform1i(a.cloud,0);glUniform1i(a.diffuse,0);
-    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D,a.texture);
+    glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);
+    if(a.environment.textured){
+        glUniform1i(a.cloud,2);glUniform2f(a.offset,0,0);glUniform2f(a.uvScale,1,1);
+        for(unsigned i=0;i<5;++i){
+            glBindTexture(GL_TEXTURE_2D,a.faces[i]);
+            glDrawArrays(GL_TRIANGLES,i*6,6);++a.stats.draws;
+        }
+        if(!a.drawClouds)return true;
+    }
+    glBindTexture(GL_TEXTURE_2D,a.texture);
     a.stats.cloudOffset=m2::world::CloudOffset(a.environment,seconds);glUniform2fv(a.offset,1,a.stats.cloudOffset.data());glUniform2fv(a.uvScale,1,a.environment.cloudUV.data());
-    glDrawArrays(GL_TRIANGLES,0,a.count);++a.stats.draws;
+    if(!a.environment.textured){glDrawArrays(GL_TRIANGLES,0,a.count);++a.stats.draws;}
+    if(!a.drawClouds)return true;
     glEnable(GL_BLEND);glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);glBlendFuncSeparate(GL_ONE,GL_ONE_MINUS_SRC_COLOR,GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
     glUniform1i(a.cloud,1);glDrawArrays(GL_TRIANGLES,a.count,6);++a.stats.cloudDraws;return true;
 }

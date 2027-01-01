@@ -27,6 +27,21 @@ add_subdirectory("${M2_GAME_ROOT}/client-src/vendor/zstd-1.5.7/build/cmake" vend
 add_subdirectory(compartido)
 
 if(BUILD_TESTING AND NOT ANDROID)
+    add_executable(m2_world_frame_gate_test plataformas/android/tests/world_frame_gate_test.cpp)
+    target_include_directories(m2_world_frame_gate_test PRIVATE plataformas/android)
+    add_test(NAME m2_world_frame_gate_test COMMAND m2_world_frame_gate_test)
+    add_executable(m2_nearby_mix_test plataformas/android/tests/nearby_mix_test.cpp)
+    target_include_directories(m2_nearby_mix_test PRIVATE plataformas/android)
+    add_test(NAME m2_nearby_mix_test COMMAND m2_nearby_mix_test)
+
+    add_executable(m2_object_instance_test plataformas/android/tests/object_instance_test.cpp)
+    target_include_directories(m2_object_instance_test PRIVATE plataformas/android)
+    add_test(NAME m2_object_instance_test COMMAND m2_object_instance_test)
+
+    add_executable(m2_scene_view_test plataformas/android/tests/scene_view_test.cpp)
+    target_include_directories(m2_scene_view_test PRIVATE plataformas/android)
+    add_test(NAME m2_scene_view_test COMMAND m2_scene_view_test)
+
     set(M2_GRAPHICS_TEST "${M2_GAME_ROOT}/port-android/prototipo/host-test")
     add_executable(m2_graphics_contract
         "${M2_GRAPHICS_TEST}/test_d3d9lite.cpp"

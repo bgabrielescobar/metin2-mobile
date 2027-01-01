@@ -38,8 +38,21 @@ inline void StepRgbaRows(const m2::assets::DecodedTexture& image,unsigned& row,T
     budget.Consume(rows*rowBytes);
 }
 
-// The texture map owns the GL name as soon as it is allocated. A canceled
-// map load destroys it together with the other resources of that view.
+// Uploading never samples a texture, so leave sampler bindings untouched.
+struct TextureBindings {
+    GLint active=0,texture=0;
+    TextureBindings(){
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);
+    }
+    ~TextureBindings(){
+        glBindTexture(GL_TEXTURE_2D,texture);
+        glActiveTexture(active);
+    }
+};
+
+// The texture map owns each new GL name, including on cancellation.
 struct TextureCursor {
     unsigned row=0;
 
@@ -48,7 +61,7 @@ struct TextureCursor {
                   std::map<std::string,GLuint>& textures,Stats& stats,std::size_t gpuLimit,
                   TransferBudget& budget,std::string& error){
         if(images.empty())return Progress::Complete;
-        m2fxgl::State state;
+        TextureBindings state;
         m2fxgl::TextureUnpackState unpack;
         while(!images.empty()&&budget.operations){
             const auto front=images.begin();
@@ -61,8 +74,6 @@ struct TextureCursor {
             const auto rowBytes=std::size_t(image.width)*4;
             if(row<image.height&&budget.bytes<rowBytes)return Progress::Pending;
 
-            glActiveTexture(GL_TEXTURE0);
-            glBindSampler(0,0);
             if(!row){
                 const auto size=MipBytes(image.width,image.height);
                 if(stats.textureBytes+stats.geometryBytes+size>gpuLimit){
@@ -76,11 +87,19 @@ struct TextureCursor {
                 }
                 glGenTextures(1,&texture->second);
                 glBindTexture(GL_TEXTURE_2D,texture->second);
-                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+                // Supply complete images directly when they fit the current turn.
+                const bool whole=image.rgba.size()<=budget.bytes;
+                glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,image.width,image.height,0,GL_RGBA,GL_UNSIGNED_BYTE,
+                             whole?image.rgba.data():nullptr);
+                if(whole){
+                    row=image.height;
+                    budget.Consume(image.rgba.size());
+                }
                 if(!texture->second||glGetError()!=GL_NO_ERROR){
                     error="No se pudo reservar una textura de mapa";
                     return Progress::Failed;
                 }
+                if(whole&&(!budget.operations||!budget.bytes))return Progress::Pending;
             }else glBindTexture(GL_TEXTURE_2D,textures.at(front->first));
 
             if(row<image.height){
@@ -109,6 +128,20 @@ struct TextureCursor {
             row=0;
         }
         return images.empty()?Progress::Complete:Progress::Pending;
+    }
+};
+
+// Mesh uploads only change the VAO and array buffer. The element binding
+// belongs to the new VAO, so restoring the original VAO also restores its EBO.
+struct MeshBindings {
+    GLint vao=0,array=0;
+    MeshBindings(){
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array);
+    }
+    ~MeshBindings(){
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER,array);
     }
 };
 

@@ -77,7 +77,8 @@ def package_ninja_shaman_skills(archive):
     report = package_catalog(archive, folder, OTHER_CATALOG)
     skills = {name: (name, '') for name in ('gungsin', 'charyun', 'sangong', 'gwangyeok', 'dokgigung')}
     skills['yeonsa'] = ('gwangyeok', '')
-    catalog = {1: skills, 5: skills}
+    shaman = {name: ('byeorak', '') for name in ('paeryong', 'byeorak')}
+    catalog = {1: skills, 5: skills, 3: shaman, 7: shaman}
     with tempfile.TemporaryDirectory(dir=PROJECT / 'build') as scratch:
         root = Path(scratch) / 'tracks'
         generate(folder, catalog, root=root, work=Path(scratch) / 'conversion')

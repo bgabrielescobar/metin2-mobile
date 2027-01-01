@@ -12,6 +12,15 @@ class AuthLiveGuards(unittest.TestCase):
     def account(self):
         return live.TemporaryAccount('qatestonly', 'sampleTest123', '1234567', 120, True)
 
+    def test_android_world_json_uses_utf8_on_windows(self):
+        phone=object.__new__(live.PhoneAuth)
+        phone.adb=Path('adb')
+        phone.serial='emulator-test'
+        body='{"name":"Árbol"}'
+        with patch.object(live.subprocess,'run',return_value=subprocess.CompletedProcess([],0,body,'')) as run:
+            self.assertEqual(phone.state('world-state.json')['name'],'Árbol')
+            self.assertEqual(run.call_args.kwargs['encoding'],'utf-8')
+
     def test_id_change_prevents_any_delete(self):
         with patch.object(live, 'rows', side_effect=[[['121']], [['121']]]) as query:
             with self.assertRaises(live.SmokeError):

@@ -87,7 +87,9 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
     indices=tuple(textures.index(name) for name in re.findall(r'"([^"]+)"',list_body(p,'TextureFiles')))
     if animation==0:
         indices=indices[:1]
-    if len(indices)!=1 and animation not in (1,3):
+    # With two frames, both directions alternate identically from a random first frame.
+    alternating = animation==4 and len(indices)==2
+    if len(indices)!=1 and animation not in (1,3,4):
         raise ValueError('Unsupported particle texture animation')
     return dict(event=event,start=scalar(group,'StartTime'),cycle=scalar(e,'CycleLength'),cycles=cycles,
                 maximum=int(scalar(e,'MaxEmissionCount')),shape=shape,bone=False,inner=direction==2,outward=direction==1,
@@ -97,7 +99,7 @@ def read_emitter(group, event, source_blend, *, textures=TEXTURES, cycles=1, loo
                 facing=(7 if stretch else 6) if billboard==5 else (5 if stretch else 4) if billboard==4 else (2 if stretch else {2:3,3:0}.get(billboard,1)),
                 modulate2x=modulate2x,
                 texture=indices[0],texture_options=indices if len(indices)>1 else (),
-                sequential_textures=animation==1,random_texture_start=bool(scalar(p,'TexAniRandomStartFrameEnable')),
+                sequential_textures=animation in (1,4),random_direction=animation==4 and len(indices)>2,random_texture_start=alternating or bool(scalar(p,'TexAniRandomStartFrameEnable')),
                 texture_delay=scalar(p,'TexAniDelay') if len(indices)>1 else 0.,
                 angular=curve(e,'TimeEventEmittingAngularVelocity'),
                 gravity=gravity if any(v for _,v in gravity) else (),

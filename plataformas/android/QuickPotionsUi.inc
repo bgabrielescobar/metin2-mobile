@@ -28,7 +28,9 @@
         return WorldToolbarAvailable()&&!chatOpen&&(quickPotions[0].count||quickPotions[1].count);
     }
     bool QuickPotionReady(unsigned index)const{
-        return ShowQuickPotions()&&quickPotions[index].count&&!strike.Active()&&!game.SkillCastMs()&&
+        // A second finger can drink during melee. ItemReady still gates each server request.
+        return ShowQuickPotions()&&quickPotions[index].count&&
+            (!strike.Active()||(quickPotions[index].item.vnum>=27001&&quickPotions[index].item.vnum<=27006))&&!game.SkillCastMs()&&
             !game.Combat().stunned&&game.World().points[5]>0&&!game.Skills().pending&&
             !game.GroundItems().pending&&!game.Inventory().action.pending&&
             !(index==0?VitalsCovered(5,6,35):VitalsCovered(7,8,36));

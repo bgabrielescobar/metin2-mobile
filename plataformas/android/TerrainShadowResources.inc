@@ -5,7 +5,7 @@
     static bool ReadTerrainLighting(AAssetManager* manager,const std::string& map,TerrainLighting& out,
                                     std::string& error,const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
-        if(!ReadAssetBytes(manager,"terrain-shadows/manifest.json",bytes,error,1024*1024,cancelled))return false;
+        if(!ReadAssetBytes(manager,MapCatalog(map,"terrain-shadows"),bytes,error,1024*1024,cancelled))return false;
         out.digest=Hash(bytes.data(),bytes.size());
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());

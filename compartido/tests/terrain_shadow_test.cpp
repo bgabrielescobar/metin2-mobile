@@ -34,6 +34,10 @@ int main(int argc,char** argv){try{
     {auto b=bytes;b.push_back(0);Check(!DecodeTerrainShadow(b.data(),b.size(),light,error),"Trailing light accepted");}
     for(unsigned at:{12u,24u,48u,72u}){auto b=bytes;Float(b,at,std::numeric_limits<float>::quiet_NaN());Check(!DecodeTerrainShadow(b.data(),b.size(),light,error),"Non-finite light accepted");}
     {auto b=bytes;b[8]=2;Check(!DecodeTerrainShadow(b.data(),b.size(),light,error),"Invalid light enable accepted");}
+    {auto b=bytes;Float(b,24,1.040196f);Float(b,60,.407843f);
+     Check(DecodeTerrainShadow(b.data(),b.size(),light,error),"Trent02 ambient rejected");
+     Check(std::abs(TerrainShadowLighting(light,{0,0,-1})[0]-1.040196f*.407843f)<1e-6f,"premature ambient clamp");
+     Float(b,24,1.151f);Check(!DecodeTerrainShadow(b.data(),b.size(),light,error),"out-of-range ambient accepted");}
     {auto b=bytes;Float(b,48,2);Check(!DecodeTerrainShadow(b.data(),b.size(),light,error),"Invalid material accepted");}
     unsigned fixtures=0,lights=0;std::uint64_t dark=0;
     if(argc==2){const std::filesystem::path root=argv[1];for(const auto& entry:std::filesystem::recursive_directory_iterator(root)){

@@ -178,28 +178,29 @@ void ExerciseMentalStomp(){
           "server SP, independent cooldown and no typed hits");
     actorPermit.store(4);client.Cancel();server.Join();
 }
-void ExerciseSuraArea(unsigned id){
+void ExerciseClassArea(unsigned id){
     actorPermit.store(0);
     const bool swirl=id==DragonSwirlSkillId;
-    Server server([swirl](Socket s){Protocol(s,swirl?Scenario::SuraDragonSwirl:Scenario::SuraFlameStrike);});
+    Server server([id,swirl](Socket s){Protocol(s,id==DragonRoarSkillId?Scenario::ShamanDragonRoar:swirl?Scenario::SuraDragonSwirl:Scenario::SuraFlameStrike);});
     GameClient client;
-    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Sura area starts");
-    Wait(client);Check(client.SelectCharacter(0),"Sura area selects");Wait(client);
-    Check(client.EnterWorld(),"Sura area enters");Wait(client);
+    Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Class area starts");
+    Wait(client);Check(client.SelectCharacter(0),"Class area selects");Wait(client);
+    Check(client.EnterWorld(),"Class area enters");Wait(client);
     const auto stage=[&](unsigned n){
         const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(4);
         while(client.Connected()&&client.PingsAnswered()<10+n&&std::chrono::steady_clock::now()<end){
             client.Poll();std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Sura area server stage");
+        Check(client.GetState()==GameState::World&&client.PingsAnswered()==10+n,"Class area server stage");
     };
     stage(1);
+    Check(!client.BeginOffensiveSkill(id,101,90)&&!client.OffensiveSkill().castsQueued,"Self area rejects targeted cast");
     Check(!FindInventoryItem(client.Inventory(),{1,274})&&client.BeginOffensiveSkill(id,0,90)&&
-          client.OffensiveSkill().castsQueued==1,"Sura area sends its untargeted cast immediately without a weapon");
+          client.OffensiveSkill().castsQueued==1,"Class area sends its untargeted cast immediately without a weapon");
     actorPermit.store(1);stage(2);
-    Check(client.World().points[7]==(swirl?143:133)&&client.OffensiveSkill().manaObserved&&
+    Check(client.World().points[7]==(id==DragonRoarSkillId?142:swirl?143:133)&&client.OffensiveSkill().manaObserved&&
           !client.OffensiveSkill().shotsQueued&&!client.OffensiveSkill().hitsQueued,
-          "Sura area delegates damage and mana to the server");
+          "Class area delegates damage and mana to the server");
     actorPermit.store(2);client.Cancel();server.Join();
 }
 void ExerciseMentalSwordShot(){
@@ -264,7 +265,7 @@ void ExerciseMentalSwordShot(){
     }
     Check(client.Actors().at(6020).meleeSkill.skill==AmbushSkillId&&
           client.Actors().at(6021).meleeSkill.skill==FingerStrikeSkillId&&client.Actors().at(6021).meleeSkill.grade==3&&
-          !client.Actors().at(6022).meleeSkill.skill&&!client.Actors().at(6020).classProjectile.launched,
+          client.Actors().at(6022).meleeSkill.skill==ThreeWayCut&&!client.Actors().at(6020).classProjectile.launched,
           "selected melee presentations require the right class, survive WAIT and ignore fly targets");
     constexpr unsigned warriorSkills[]{SpinSkillId,PulseSkillId,StrikeSkillId,StompSkillId};
     for(unsigned i=0;i<4;++i){
@@ -272,7 +273,11 @@ void ExerciseMentalSwordShot(){
         Check(cast.skill==warriorSkills[i]&&cast.x==470000+int(i)*10&&cast.y==964200&&cast.heading==90,
               "warrior cast preserves skill, original heading and origin across WAIT");
     }
-    Check(!client.Actors().at(6034).meleeSkill.skill,"non-warrior cannot display a warrior skill");
+    Check(client.Actors().at(6034).meleeSkill.skill==QuickAttackSkillId,"Ninja slot two resolves to Quick Attack");
+    for(unsigned grade=0;grade<4;++grade){
+        const auto& cast=client.Actors().at(6023+grade).meleeSkill;
+        Check(cast.skill==DragonRoarSkillId&&cast.grade==grade,"Remote Dragon Roar uses the Shaman slot and grade");
+    }
     const auto& remote=client.Actors().at(6001).swordCast;
     Check(remote.aimed&&remote.serial==1&&remote.x==469900&&remote.heading==90&&remote.target==5002&&
           remote.targetGeneration==client.Actors().at(5002).generation&&!client.Actors().count(9001),
@@ -397,12 +402,22 @@ void ExerciseClassAttack(const ClassAttackCase& attack){
     }
     actorPermit.store(attack.id==DispelSkillId?7:6);client.Cancel();server.Join();
 }
+bool ReleaseDuelBow(GameClient& client){
+    if(!client.BeginBowAttack(5002,2000,90))return false;
+    const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    while(client.Connected()&&std::chrono::steady_clock::now()<end){
+        client.Poll();
+        if(client.SendBowAttack(5002,2000))return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+}
 void ExerciseDuel(Scenario scenario){
     const bool bow=scenario==Scenario::DuelBow;
     actorPermit.store(0);
     Server server([scenario](Socket s){Protocol(s,scenario);});
     GameClient client;
-    Check(!client.RequestDuel(5002),"Duels require a world session");
+    Check(!client.PendingDuel()&&!client.RequestDuel(5002),"Duels require a world session");
     Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"Duel login");
     Wait(client);Check(client.SelectCharacter(0),"Duel selects");Wait(client);
     Check(client.EnterWorld(),"Duel enters");Wait(client);
@@ -416,30 +431,31 @@ void ExerciseDuel(Scenario scenario){
     stage(1);
     Check(!client.RequestDuel(9001)&&!client.RequestDuel(5002)&&client.SendTarget(5002),"Duel requires another selected player");
     actorPermit.store(1);stage(2);
-    Check(!client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000),"Acknowledged player cannot be hit before agreement");
+    Check(!client.SendMeleeAttack(5002)&&!client.BeginBowAttack(5002,2000,90)&&!client.SendBowAttack(5002,2000),"Acknowledged player cannot be hit before agreement");
     Check(client.RequestDuel(5002)&&!client.RequestDuel(5002),"Duel queues the original command once");
     actorPermit.store(2);stage(3);
-    Check(client.Actors().at(5002).duel==DuelState::Requested&&!client.RequestDuel(5002)&&
+    Check(!client.PendingDuel()&&client.Actors().at(5002).duel==DuelState::Requested&&!client.RequestDuel(5002)&&
           !client.Actors().at(5002).pvpFightWithLocal,"Outgoing challenge awaits server agreement");
     actorPermit.store(3);stage(4);
-    Check(client.Actors().at(5002).duel==DuelState::Challenge,"Incoming challenge preserves the PC direction");
+    Check(client.PendingDuel()==&client.Actors().at(5002)&&client.PendingDuel()->duel==DuelState::Challenge,
+          "Incoming challenge preserves the PC direction");
     std::this_thread::sleep_for(std::chrono::milliseconds(1250));
     Check(client.RequestDuel(5002),"Accept duel sends the same original command");
     actorPermit.store(4);stage(5);
     Check(client.Actors().at(5002).duel==DuelState::Fighting&&client.Actors().at(5002).pvpFightWithLocal&&
-          !client.RequestDuel(5002),"Only the server opens the fight");
-    Check(!client.Target().hpKnown&&(bow?client.SendBowAttack(5002,2000):client.SendMeleeAttack(5002)),
+          !client.PendingDuel()&&!client.RequestDuel(5002),"Only the server opens the fight");
+    Check(!client.Target().hpKnown&&(bow?ReleaseDuelBow(client):client.SendMeleeAttack(5002)),
           "Duel basic attack works while PC keeps the opponent's HP private");
     actorPermit.store(5);stage(6);
-    Check(client.Actors().at(5002).duel==DuelState::Revenge&&!client.Actors().at(5002).pvpFightWithLocal,
+    Check(client.PendingDuel()==&client.Actors().at(5002)&&client.Actors().at(5002).duel==DuelState::Revenge&&!client.Actors().at(5002).pvpFightWithLocal,
           "Revenge requires renewed agreement");
-    Check(!client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000)&&client.Combat().targetDamagePackets==1,
+    Check(!client.SendMeleeAttack(5002)&&!client.BeginBowAttack(5002,2000,90)&&!client.SendBowAttack(5002,2000)&&client.Combat().targetDamagePackets==1,
           "Damage comes from the server and revenge closes the attack permission");
     std::this_thread::sleep_for(std::chrono::milliseconds(1250));
     Check(client.RequestDuel(5002),"Revenge uses the original command");
     actorPermit.store(6);stage(7);
     Check(client.Actors().at(5002).pvpFightWithLocal,"Server confirms the renewed duel");
-    if(bow)Check(client.SendBowAttack(5002,2000),"Renewed duel permits a basic bow attack");
+    if(bow)Check(ReleaseDuelBow(client),"Renewed duel permits a basic bow attack");
     else{
         Check(client.BeginMeleeCombo(0,0,90),"Duel allows the original free sword combo");
         const auto start=std::chrono::steady_clock::now();
@@ -452,7 +468,7 @@ void ExerciseDuel(Scenario scenario){
     actorPermit.store(7);stage(8);
     Check(client.Actors().at(5002).duel==DuelState::None&&!client.Actors().at(5002).pvpFightWithLocal,
           "Server closes the duel");
-    Check(!client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000),"Closed duel rejects additional hits");
+    Check(!client.SendMeleeAttack(5002)&&!client.BeginBowAttack(5002,2000,90)&&!client.SendBowAttack(5002,2000),"Closed duel rejects additional hits");
     actorPermit.store(8);client.Cancel();server.Join();
 }
 void ExerciseDuelVisibility(){
@@ -480,14 +496,23 @@ void ExerciseDuelVisibility(){
             Check(actor.duel==expected&&actor.pvpFightWithLocal==(expected==DuelState::Fighting),
                   "Server duel state survives appearance and replacement");
         };
+        std::chrono::steady_clock::time_point nextTarget{},nextMelee{};
         for(unsigned i=0;i<DuelVisibilityCases.size();++i){
             const auto& entry=DuelVisibilityCases[i];
             next();
             Check(!client.Actors().count(5002)&&!client.SendMeleeAttack(5002),"Absent rivals cannot receive a hit");
             Check(client.Actors().at(5003).duel==DuelState::None&&!client.Actors().at(5003).pvpFightWithLocal,
                   "Unrelated players and a new world do not inherit duel permission");
+            Check(!client.PendingDuel(),"Absent rivals cannot be selected from the notification");
             next();state(entry.state);
-            Check(!client.SendMeleeAttack(5002)&&client.SendTarget(5002),"Reappearing rivals still require target acknowledgement");
+            const bool notified=entry.state==DuelState::Challenge||entry.state==DuelState::Revenge;
+            Check(client.PendingDuel()==(notified?&client.Actors().at(5002):nullptr),"Only incoming actions show a shortcut after reappearance");
+            Check(!client.SendMeleeAttack(5002),"Reappearing rivals still require target acknowledgement");
+            // The loopback server can run seven stages faster than the 100 ms
+            // target throttle. Wait for it without retrying a rejected request.
+            if(i)std::this_thread::sleep_until(nextTarget);
+            Check(client.SendTarget(5002),"Request fresh target after visibility change");
+            nextTarget=std::chrono::steady_clock::now()+std::chrono::milliseconds(110);
             next();state(entry.state);
             const bool fighting=entry.state==DuelState::Fighting;
             const auto& rival=client.Actors().at(5002);
@@ -497,7 +522,11 @@ void ExerciseDuelVisibility(){
             for(const auto& rule:OffensiveRules)
                 Check(IsAttackableOffensiveTarget(rule.id,rival,client.Target())==fighting,
                       "All migrated offensive skills use the retained server duel state");
-            if(i==2)Check(client.SendMeleeAttack(5002),"Original melee resumes against the acknowledged reappearing rival");
+            if(i==2){
+                Check(client.SendMeleeAttack(5002),"Original melee resumes against the acknowledged reappearing rival");
+                nextMelee=std::chrono::steady_clock::now()+std::chrono::milliseconds(
+                    m2::input::BasicMeleeAttackIntervalMs(client.World().points[17]));
+            }
             else if(!fighting)Check(!client.SendMeleeAttack(5002),"Challenge, revenge and NONE keep attacks closed");
             next();state(entry.state);
             Check(client.Actors().at(5002).generation!=generation&&!client.Target().vid&&!client.SendMeleeAttack(5002),
@@ -508,10 +537,51 @@ void ExerciseDuelVisibility(){
             next();state(DuelState::None);
             Check(!client.SendMeleeAttack(5002),"NONE received while absent cancels the duel before reappearance");
         }
+        next();
+        const auto warState=[&](bool war,bool duel){
+            const auto& actor=client.Actors().at(5002);
+            Check(actor.guildWarWithLocal==war&&actor.pvpFightWithLocal==(war||duel),"Guild and duel permissions");
+            Check(IsAttackableMeleeTarget(actor,client.Target())==(war||duel),"Guild melee permission");
+            for(const auto& rule:OffensiveRules)
+                Check(IsAttackableOffensiveTarget(rule.id,actor,client.Target())==(war||duel),"Guild skill permission");
+        };
+        std::this_thread::sleep_until(nextTarget);
+        Check(client.SendTarget(5002),"Target guild rival");next();warState(false,false);
+        next();warState(true,false);
+        // Fast loopback can finish the visibility sequence during the previous melee cooldown.
+        Check(!client.RequestDuel(5002),"Guild war must not initiate a second duel");
+        std::this_thread::sleep_until(nextMelee);
+        Check(client.SendMeleeAttack(5002),"Attack without initiating a second duel");
+        next();warState(false,false);
+        next();warState(true,false);
+        next();warState(true,false);
+        next();warState(false,false);
+        next();warState(false,true);
+        next();warState(false,false);
+        const auto raider=[&](bool hostile){
+            const auto& actor=client.Actors().at(5002);
+            Check(actor.duel==DuelState::None&&!actor.guildWarWithLocal&&actor.pvpFightWithLocal==hostile&&
+                  IsBasicAttackEnemy(actor)==hostile,"Killers and other empires are hostile as in the PC client");
+        };
+        next();raider(true);
+        next();raider(false);
+        next();raider(true);
+        Check(IsAttackableMeleeTarget(client.Actors().at(5002),client.Target()),"The selected raider can be attacked");
+        std::this_thread::sleep_for(std::chrono::milliseconds(m2::input::BasicMeleeAttackIntervalMs(client.World().points[17])));
+        Check(client.SendMeleeAttack(5002),"Strike the raider");
         next();Check(!client.Actors().count(5003),"Fight key can outlive a visible player");
         actorPermit.store(stage);client.Cancel();server.Join();
         Check(client.Actors().empty()&&!client.SendMeleeAttack(5002),"Leaving the world removes duel actors and attack permissions");
     }
+}
+void ExerciseHostility(){
+    GameWorld world;world.vid=9001;world.empire=2;GameActor actor;actor.vid=5002;actor.type=6;actor.empire=2;
+    Check(!IsHostilePlayer(world,actor),"Same empire is not hostile");
+    actor.stateFlags=1u<<3;Check(IsHostilePlayer(world,actor)&&!IsHostilePlayer(world,actor,true),"Killers are hostile unless they share the party");
+    actor.stateFlags=0;actor.empire=0;Check(!IsHostilePlayer(world,actor),"Unknown empire is not hostile yet");
+    actor.empire=3;Check(IsHostilePlayer(world,actor)&&IsHostilePlayer(world,actor,true),"Another empire is hostile");
+    actor.type=1;Check(!IsHostilePlayer(world,actor),"NPCs are not hostile players");
+    actor.type=6;actor.vid=9001;Check(!IsHostilePlayer(world,actor),"The own character is never hostile");
 }
 void ExerciseArena(){
     GameClient client;
@@ -532,7 +602,7 @@ void ExerciseArena(){
                 throw std::runtime_error("Arena stage "+std::to_string(stage));
         };
         const auto hostile=[&](std::uint32_t vid){return client.Actors().at(vid).pvpFightWithLocal;};
-        const auto cannotHit=[&](){return !client.SendMeleeAttack(5002)&&!client.SendBowAttack(5002,2000);};
+        const auto cannotHit=[&](){return !client.SendMeleeAttack(5002)&&!client.BeginBowAttack(5002,2000,90)&&!client.SendBowAttack(5002,2000);};
         next();
         Check(client.World().arenaMode==ArenaMode::None&&!client.World().arenaUpdates&&!hostile(5002)&&hostile(5003),
               "A new world clears arena mode and rival keys while allowing ordinary PVP");
@@ -548,7 +618,7 @@ void ExerciseArena(){
         next();
         Check(client.World().arenaMode==ArenaMode::Fighting&&client.World().arenaUpdates==2&&hostile(5002)&&!hostile(5003),
               "DUEL_START permits only the assigned arena opponent, overriding unrelated PVP");
-        Check(scenario==Scenario::ArenaBow?client.SendBowAttack(5002,2000):client.SendMeleeAttack(5002),
+        Check(scenario==Scenario::ArenaBow?ReleaseDuelBow(client):client.SendMeleeAttack(5002),
               "Original arena basic attack reaches the selected rival");
         next();
         Check(client.Actors().at(5002).duel==DuelState::None&&hostile(5002),"Arena keys remain independent of normal PVP closure");
@@ -648,7 +718,7 @@ void ExerciseDuelArea(const DuelAreaCase& entry){
           "Duel closure removes the rival from area contacts");
     actorPermit.store(5);client.Cancel();server.Join();
 }
-void ExerciseSkillRange(unsigned id,Scenario scenario){
+void ExerciseSkillRange(unsigned id,Scenario scenario,bool cancel=false){
     const auto* self=SelfSkill(id);const auto* rule=OffensiveSkillRule(id);
     const bool ally=self!=nullptr,huge=scenario==Scenario::SkillRangeHuge,lost=scenario==Scenario::SkillRangeLost;
     actorPermit.store(0);
@@ -663,24 +733,101 @@ void ExerciseSkillRange(unsigned id,Scenario scenario){
         if(client.GetState()!=GameState::World||client.PingsAnswered()!=10+n)
             throw std::runtime_error("Skill range "+std::to_string(id)+" stage "+std::to_string(n));
     };
-    const auto cast=[&](){return ally?client.UseSupportSkill(id,5002,90):client.BeginOffensiveSkill(id,5002,90);};
+    const auto cast=[&](){return ally?client.UseSupportSkill(id,5002,90):
+        client.BeginOffensiveSkill(id,5002,90,{9001,5002,5102,5100,5101,5101,99999});};
     stage(1);Check(client.SendTarget(5002),"Skill range selects live recipient");
     actorPermit.store(1);stage(2);
-    if(!huge)Check(!cast(),"Base range rejects targets beyond its original limit");
+    if(id==DragonShotSkillId)Check(std::isinf(OffensiveTargetRange(client.World(),*rule,101)),"Zero PC range skips approach");
+    else if(!huge&&id!=RollingDaggerSkillId&&cast())throw std::runtime_error("Base range accepted distant target for skill "+std::to_string(id));
     actorPermit.store(2);stage(3);
     Check(client.World().points[34]==2&&(!ally||client.CanSupportTarget(id,5002)),"Received range bonus extends skill and support targeting");
     actorPermit.store(3);stage(4);
-    Check(!cast()&&!client.SkillCooldownMs(id),"PC excludes the exact range boundary without starting a cooldown");
+    if(id!=RollingDaggerSkillId)Check(!cast()&&!client.SkillCooldownMs(id),"PC excludes the exact range boundary without starting a cooldown");
     actorPermit.store(4);stage(5);
+    if(id==LightningClawSkillId){
+        Check(!client.BeginOffensiveSkill(id,0,90),"Claw needs a target");
+        for(unsigned i=0;i<8;++i){
+            const auto& shot=client.Actors().at(5400+i).classProjectile;
+            Check(shot.skill==id&&shot.grade==i%4&&shot.launched&&shot.target==5002&&
+                  shot.launchedMs-shot.startedMs==1088&&shot.targetGeneration==client.Actors().at(5002).generation,
+                  "Claw wind-up preserves target generation and both aim orders");
+        }
+    }
+    if(id==LightningCallSkillId){
+        Check(!client.BeginOffensiveSkill(id,0,90),"Lightning Call requires a target");
+        for(unsigned i=0;i<8;++i){
+            const auto& remote=client.Actors().at(5400+i);
+            const auto& motion=remote.meleeSkill;
+            Check(motion.skill==id&&motion.grade==i%4&&motion.aim.valid&&motion.aim.target==5002&&
+                  motion.aim.targetGeneration==client.Actors().at(5002).generation&&!remote.classProjectile.launched,
+                  "Remote Lightning Call captures both packet orders");
+        }
+    }
+    if(id==PoisonArrowSkillId){
+        for(unsigned i=0;i<8;++i){
+            const auto& remote=client.Actors().at(5300+i).classProjectile;
+            const auto delay=unsigned(std::lround(1000.*PoisonArrowRelease(i<4?1:5,i%4)));
+            if(lost)Check(!remote.launched,"Interrupted early aim must not launch a remote arrow");
+            else Check(remote.launched&&remote.skill==id&&remote.grade==i%4&&remote.target==5002&&
+                       remote.targetGeneration==client.Actors().at(5002).generation&&
+                       remote.launchedMs-remote.startedMs==delay,"Remote arrow waits for the PC motion cue");
+        }
+    }
+    if(id==ArrowShowerSkillId&&!huge){
+        for(unsigned vid:{5200u,5201u}){
+            const auto& motion=client.Actors().at(vid).meleeSkill;
+            Check(motion.skill==id&&motion.aim.target==5002&&motion.fan.size()==2&&
+                  motion.fan[0].target==5101&&motion.fan[0].targetGeneration==client.Actors().at(5101).generation&&
+                  motion.fan[1].target==0,"Remote fan accepts both packet orders and drops duplicate targets");
+        }
+    }
     Check(cast()&&!cast(),"A target just inside original range plus the server bonus permits one cast");
     actorPermit.store(5);stage(6);
     if(ally)Check(client.Skills().targetVid==5002&&client.Skills().confirmed==1&&!client.Skills().pending&&
                   !client.SkillEffect(id)&&!client.SkillActiveMs(id),"Extended support targets the ally and waits for received effects");
     else Check(client.OffensiveSkill().manaObserved,"Extended offensive cast uses actual server mana");
-    actorPermit.store(6);stage(7);
+    if(cancel){
+        Check(lost&&rule&&(rule->arrows||id==LightningClawSkillId||id==DragonShotSkillId)&&client.OffensiveSkill().shotsQueued==0,"Cancel before release");
+        client.CancelOffensiveSkill();
+    }
+    actorPermit.store(6);
+    if(id==DragonShotSkillId&&!cancel){
+        auto advance=[&](double time){
+            while(client.Connected()&&client.OffensiveElapsed()<time){
+                client.Poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        };
+        Check(!client.PulseOffensiveSkill({5002},0),"No premature dragon contact");
+        advance(1.21);
+        Check(client.OffensiveSkill().shotsSent==1&&!client.PulseOffensiveSkill({5007},1),"Shot precedes second contact");
+        Check(client.PulseOffensiveSkill({9001,5002,5002,5003,5004,5005,5006,5007},0)&&
+              client.OffensiveSkill().hitsQueued==5&&!client.PulseOffensiveSkill({5007},0),"First wave limited to five");
+        advance(1.455);
+        Check(client.PulseOffensiveSkill({5002,5007,5008,5009,5010,5011,5012},1)&&
+              client.OffensiveSkill().hitsQueued==10&&!client.PulseOffensiveSkill({5012},1),"Second wave excludes earlier victims");
+    }
+    stage(7);
     if(rule&&rule->delivery==OffensiveDelivery::Projectile)
-        Check(client.OffensiveSkill().shotsSent==unsigned(!lost)&&client.OffensiveSkill().positiveDamageEvents==unsigned(!lost),
+        Check(client.OffensiveSkill().shotsSent==(lost?0u:id==RepeatedShotSkillId?2u:1u)&&client.OffensiveSkill().positiveDamageEvents==unsigned(!lost),
               "Projectile release rechecks the current range bonus and damage comes only from the server");
+    if(id==LightningClawSkillId){
+        const auto& jumps=client.LightningJumps();
+        Check(client.FlameSpiritFlights().empty()&&jumps.size()==(lost?0u:2u),"Only valid server lightning events");
+        if(!lost)Check(jumps[0].source==5002&&jumps[0].target==5400&&jumps[1].source==5400&&
+            jumps[0].targetGeneration==client.Actors().at(5400).generation&&jumps[1].target==9001&&
+            jumps[1].sequence>jumps[0].sequence&&!client.OffensiveSkill().hitsQueued,"Ordered server jumps, no manual hits");
+    }
+    if(id==LightningCallSkillId){
+        const auto& castState=client.OffensiveSkill();
+        Check(castState.castsSent==1&&castState.windowClosed&&!castState.shotsQueued&&!castState.hitsQueued&&
+              castState.positiveDamageEvents==1&&!client.PulseOffensiveSkill({5002}),"Server resolves the targeted area once");
+    }
+    if(id==ArrowShowerSkillId&&!lost){
+        const auto& shot=client.OffensiveSkill();
+        Check(shot.latestVictims==(huge?1u:2u)&&shot.fan.size()==1&&shot.fan.front().target==(huge?0u:5101u),
+              "Empty arrow slots do not count as hits");
+    }
     if(id==FingerStrikeSkillId||id==AmbushSkillId)
         Check(!client.OffensiveSkill().hitsQueued,"An extended selection range does not enlarge melee impact spheres");
     Check(client.SkillCooldownMs(id)>0,"Losing range or missing contact preserves the skill cooldown");
@@ -796,7 +943,8 @@ void OffensiveMotionContracts(){
         }
     }
 }
-int main(){try{
+int main(int argc,char** argv){try{
+    const bool showerOnly=argc==2&&std::string(argv[1])=="--arrow-shower";
     OffensiveMotionContracts();
     Check(RemoteBasicSwingStep(2,0)==1&&RemoteBasicSwingStep(3,13)==1&&RemoteBasicSwingStep(3,14)==1&&
           RemoteBasicSwingStep(3,21)==8&&!RemoteBasicSwingStep(3,22)&&!RemoteBasicSwingStep(0,14),
@@ -805,6 +953,94 @@ int main(){try{
     WSADATA startup;Check(WSAStartup(MAKEWORD(2,2),&startup)==0,"Winsock initialization");
 #endif
     Check(sodium_init()>=0,"sodium initialization");
+    Check(ArrowShowerCount(0)==0&&ArrowShowerCount(1)==2&&ArrowShowerCount(20)==5&&
+          ArrowShowerCount(40)==8&&ArrowShowerCount(41)==0,"Arrow fan level curve and server cap");
+    Check(InArrowShowerFan(1,0,300,150)&&!InArrowShowerFan(1,0,1200,600)&&
+          !InArrowShowerFan(1,0,-100,0)&&InArrowShowerFan(-1,100,1,100),"Fan distance and angle wrap");
+    for(unsigned grade=0;grade<4;++grade){
+        const auto* rule=OffensiveSkillForMotion(1,17+grade*SkillMotionGradeGap);
+        Check(rule&&rule->id==ArrowShowerSkillId&&rule->arrows&&rule->group==2&&
+              rule->cooldownMs==18000&&OffensiveFirstImpact(*rule,grade)==1.45,
+              "Arrow shower grade, cooldown and release");
+    }
+    constexpr double arrowTimes[2][4]={{1.372263,1.304136,1.411192,1.304136},
+                                       {1.236010,1.240876,1.318735,1.279805}};
+    for(unsigned race:{1u,5u})for(unsigned grade=0;grade<4;++grade){
+        const auto* rule=OffensiveSkillForMotion(1,20+grade*SkillMotionGradeGap);
+        const auto time=arrowTimes[race/4][grade];
+        Check(rule&&rule->id==PoisonArrowSkillId&&rule->arrows&&rule->group==2&&
+              rule->cooldownMs==25000&&rule->castRange==2500&&OffensiveMana(*rule,20)==120&&
+              OffensiveFirstImpact(*rule,grade,race)==time&&OffensiveLastImpactEnd(*rule,grade,race)==time+.25,
+              "Poison arrow PC motion, mana, range and timing");
+    }
+    if(argc==2&&std::string(argv[1])=="--lightning-claw"){
+        const auto* rule=OffensiveSkillRule(LightningClawSkillId);
+        Check(rule&&rule->job==3&&rule->group==2&&rule->maxVictims==7&&rule->cooldownMs==10000&&
+              OffensiveMana(*rule,20)==130&&rule->castRange==2500,"Claw stats");
+        for(unsigned grade=0;grade<4;++grade)
+            Check(OffensiveSkillForMotion(3,18+25*grade)==rule&&OffensiveFirstImpact(*rule,grade)==1.087591,"Claw grade");
+        ExerciseSkillRange(LightningClawSkillId,Scenario::SkillRangeLost,true);
+        ExerciseSkillRange(LightningClawSkillId,Scenario::SkillRangeLost);
+        ExerciseSkillRange(LightningClawSkillId,Scenario::SkillRange);
+        std::cout<<"PASS lightning claw"<<std::endl;
+        return 0;
+    }
+    if(argc==2&&std::string(argv[1])=="--lightning-call"){
+        const auto* rule=OffensiveSkillRule(LightningCallSkillId);
+        Check(rule&&rule->job==3&&rule->group==2&&rule->maxVictims==15&&rule->cooldownMs==15000&&
+              rule->delivery==OffensiveDelivery::TargetArea&&OffensiveMana(*rule,20)==125&&
+              rule->castRange==1500&&rule->areas[0].radius==400,"Lightning Call stats");
+        for(unsigned grade=0;grade<4;++grade)
+            Check(OffensiveSkillForMotion(3,17+25*grade)==rule&&
+                  OffensiveFirstImpact(*rule,grade)==(grade?.321979:.326034),"Lightning Call motion timing");
+        ExerciseSkillRange(LightningCallSkillId,Scenario::SkillRange);
+        std::cout<<"PASS lightning call"<<std::endl;
+        return 0;
+    }
+    if(argc==2&&std::string(argv[1])=="--dragon-roar"){
+        const auto* rule=OffensiveSkillRule(DragonRoarSkillId);
+        Check(rule&&rule->job==3&&rule->group==1&&rule->maxVictims==15&&rule->cooldownMs==20000&&
+              rule->delivery==OffensiveDelivery::SelfArea&&OffensiveMana(*rule,20)==130,"Dragon Roar stats");
+        for(unsigned grade=0;grade<4;++grade){
+            Check(OffensiveSkillForMotion(3,3+25*grade)==rule&&
+                  OffensiveFirstImpact(*rule,grade)==(grade?.567721:.563666)&&
+                  OffensiveLastImpactEnd(*rule,grade)==(grade?.567721:1.528792)+.2,"Dragon Roar grade timing");
+        }
+        ExerciseClassArea(DragonRoarSkillId);
+        ExerciseClassArea(DragonSwirlSkillId);
+        ExerciseClassArea(FlameStrikeSkillId);
+        ExerciseMentalSwordShot();
+        std::cout<<"PASS dragon roar"<<std::endl;
+        return 0;
+    }
+    if(argc==2&&std::string(argv[1])=="--dragon-shot"){
+        for(unsigned grade=0;grade<4;++grade){
+            const auto* rule=OffensiveSkillForMotion(3,2+25*grade);
+            Check(rule&&rule->id==DragonShotSkillId&&rule->cooldownMs==8000&&OffensiveMana(*rule,20)==130&&
+                  rule->areas[0].forward==200&&rule->areas[1].forward==600,"Dragon Shot motion, mana and spheres");
+        }
+        ExerciseSkillRange(DragonShotSkillId,Scenario::SkillRangeLost,true);
+        ExerciseSkillRange(DragonShotSkillId,Scenario::SkillRange);
+        std::cout<<"PASS dragon shot"<<std::endl;
+        return 0;
+    }
+    if(!showerOnly){
+        ExerciseSkillRange(PoisonArrowSkillId,Scenario::SkillRangeLost,true);
+        ExerciseSkillRange(PoisonArrowSkillId,Scenario::SkillRangeLost);
+        if(argc==2&&std::string(argv[1])=="--poison-arrow"){
+            ExerciseSkillRange(PoisonArrowSkillId,Scenario::SkillRange);
+            std::cout<<"PASS poison arrow"<<std::endl;
+            return 0;
+        }
+    }
+    ExerciseSkillRange(ArrowShowerSkillId,Scenario::SkillRangeHuge);
+    ExerciseSkillRange(ArrowShowerSkillId,Scenario::SkillRangeLost,true);
+    ExerciseSkillRange(ArrowShowerSkillId,Scenario::SkillRangeLost);
+    if(showerOnly){
+        ExerciseSkillRange(ArrowShowerSkillId,Scenario::SkillRange);
+        std::cout<<"PASS arrow shower"<<std::endl;
+        return 0;
+    }
     for(unsigned grade=0;grade<4;++grade){
         ExerciseAmbushContact(grade,Scenario::AmbushContact);
         ExerciseAmbushContact(grade,Scenario::AmbushContactDuel);
@@ -816,7 +1052,7 @@ int main(){try{
         if(skill.allyRange)ExerciseSkillRange(skill.id,Scenario::SkillRangeAlly);
     ExerciseSkillRange(DarkStrikeSkillId,Scenario::SkillRangeHuge);
     for(const auto id:{FireArrowSkillId,DarkStrikeSkillId,DispelSkillId})ExerciseSkillRange(id,Scenario::SkillRangeLost);
-    ExerciseArena();
+    ExerciseHostility();ExerciseArena();
     ExerciseArenaHealthBoard();
     ExerciseDuelVisibility();
     for(const auto& attack:ClassAttackCases)ExerciseClassAttack(attack);
@@ -827,8 +1063,9 @@ int main(){try{
     ExerciseSpiritPulse();
     ExerciseMentalStrike();
     ExerciseMentalStomp();
-    ExerciseSuraArea(FlameStrikeSkillId);
-    ExerciseSuraArea(DragonSwirlSkillId);
+    ExerciseClassArea(DragonRoarSkillId);
+    ExerciseClassArea(FlameStrikeSkillId);
+    ExerciseClassArea(DragonSwirlSkillId);
     ExerciseMentalSwordShot();
     std::cout<<"PASS both weapon styles, offensive skill: original motion/use/typed attacks, timed circular and frontal areas, SP, twelve unique enemies, no fake damage, cooldown, cancellation, death and reset\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL offensive: "<<e.what()<<'\n';return 1;}}

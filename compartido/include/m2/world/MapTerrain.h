@@ -18,7 +18,12 @@ struct TerrainData {
     float heightScale=0,spawnX=0,spawnY=0,spawnHeight=0,minHeight=0,maxHeight=0;
     // Render coordinates match PC terrain: +X, -Y, +height, relative to cell.
     std::vector<TerrainVertex> vertices;
-    std::vector<std::uint16_t> indices;
+    // Regular cells share one immutable PC grid. Synthetic meshes own their topology.
+    std::vector<std::uint16_t> customIndices;
+    std::shared_ptr<const std::vector<std::uint16_t>> grid;
+    const std::vector<std::uint16_t>& Indices() const noexcept {
+        return grid ? *grid : customIndices;
+    }
     std::vector<std::uint8_t> attributes,tiles;
     m2::assets::DecodedTexture minimap;
 };
@@ -28,11 +33,11 @@ public:
     // active scene and any background reads of its neighboring cells.
     struct Map;
     static std::shared_ptr<const Map> Resolve(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,
-                                              std::string& error,const std::atomic_bool* cancelled=nullptr);
+                                              std::string& error,const std::atomic_bool* cancelled=nullptr,bool towerTransfer=false);
     static bool LoadCell(const ResourceReader&,const Map&,std::int32_t worldX,std::int32_t worldY,
                          TerrainData&,std::string& error,const std::atomic_bool* cancelled=nullptr);
-    // Supported original city maps are selected from atlasinfo.txt by the real
-    // server coordinates. No filesystem extraction or invented terrain.
+    // Android supplies the normalized atlas derived from server coordinates
+    // and PC map aliases. City cells still come directly from the original packs.
     // Every failed load leaves output empty. Reader must enforce resource limits.
     static bool Load(const ResourceReader&,std::int32_t worldX,std::int32_t worldY,
                      TerrainData& output,std::string& error,const std::atomic_bool* cancelled=nullptr);

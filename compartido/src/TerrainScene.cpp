@@ -12,7 +12,7 @@ constexpr std::size_t MaxPath=2048;
 void Need(bool okay,const char* message){if(!okay)throw std::runtime_error(message);}
 std::size_t Bytes(const TerrainData& data){
     return sizeof(data)+data.mapName.capacity()+data.packName.capacity()+data.cellPath.capacity()+
-        data.vertices.capacity()*sizeof(TerrainVertex)+data.indices.capacity()*sizeof(std::uint16_t)+
+        data.vertices.capacity()*sizeof(TerrainVertex)+data.Indices().capacity()*sizeof(std::uint16_t)+
         data.attributes.capacity()+data.tiles.capacity()+data.minimap.rgba.capacity();
 }
 std::size_t Bytes(const TerrainScene::CellMap& cells){std::size_t bytes=0;for(const auto& item:cells)bytes+=Bytes(item.second);return bytes;}
@@ -31,14 +31,14 @@ TerrainData Metadata(const TerrainData& data){
 }
 void Validate(const TerrainData& data,const TerrainData& info,TerrainScene::CellKey key){
     Need(SameMap(data,info)&&data.cellX==key.first&&data.cellY==key.second,"Celda incompatible con el mapa cargado");
-    Need(data.vertices.size()==129*129&&data.indices.size()==128*128*6&&data.attributes.size()==Side*Side&&
+    Need(data.vertices.size()==129*129&&data.Indices().size()==128*128*6&&data.attributes.size()==Side*Side&&
         data.tiles.size()==MapTerrain::RawTiles*MapTerrain::RawTiles,"Geometría de celda incompleta");
     Need(data.minimap.width>0&&data.minimap.height>0&&data.minimap.width<=1024&&data.minimap.height<=1024&&
         data.minimap.rgba.size()==std::size_t(data.minimap.width)*data.minimap.height*4,"Textura de celda incompleta");
     Need(std::all_of(data.vertices.begin(),data.vertices.end(),[](const TerrainVertex& v){
         return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z)&&std::isfinite(v.nx)&&std::isfinite(v.ny)&&std::isfinite(v.nz);
     }),"Geometría de celda no finita");
-    Need(std::all_of(data.indices.begin(),data.indices.end(),[&](std::uint16_t i){return i<data.vertices.size();}),"Índice de celda inválido");
+    Need(std::all_of(data.Indices().begin(),data.Indices().end(),[&](std::uint16_t i){return i<data.vertices.size();}),"Índice de celda inválido");
 }
 bool ReadCell(const ResourceReader& reader,const MapTerrain::Map& source,const TerrainData& map,TerrainScene::CellKey key,
               TerrainData& data,std::string& error,const std::atomic_bool* cancelled){
@@ -69,8 +69,8 @@ void TerrainScene::Swap(TerrainScene& prepared) noexcept{
     ++prepared.revision_;
 }
 bool TerrainScene::Load(const ResourceReader& reader,std::int32_t worldX,std::int32_t worldY,std::string& error,
-                        const std::atomic_bool* cancelled){
-    auto map=MapTerrain::Resolve(reader,worldX,worldY,error,cancelled);
+                        const std::atomic_bool* cancelled,bool towerTransfer){
+    auto map=MapTerrain::Resolve(reader,worldX,worldY,error,cancelled,towerTransfer);
     TerrainData seed;
     if(!map||!MapTerrain::LoadCell(reader,*map,worldX,worldY,seed,error,cancelled)||
        !Build(reader,*map,std::move(seed),false,error,cancelled))return false;

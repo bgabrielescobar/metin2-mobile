@@ -50,7 +50,7 @@ def audit_actor_fixture_creation():
     except (OSError,ValueError):raise SmokeError('WORLD_ACTOR_CREATE_AUDIT_UNAVAILABLE') from None
     if (any(token in body for token in ('PutPlayerCache','GetPlayerCache','QUERY_PLAYER_LOAD')) or
             not all(token in body for token in ('INSERT INTO player','DirectQuery','PLAYER_CREATE_SUCCESS')) or
-            any(token in create for token in ('SelectCharacter','EnterWorld')) or 'CreateCharacter(0,name,0,0)' not in create):
+            any(token in create for token in ('SelectCharacter','EnterWorld')) or 'CreateCharacter(0,name,fixtureJob,0)' not in create):
         raise SmokeError('WORLD_ACTOR_CREATE_MAY_HAVE_PLAYER_CACHE')
     return dict(create_does_not_load_player=True,qa_create_does_not_select=True,
         db_source_sha256=hashlib.sha256(db.read_bytes()).hexdigest(),probe_source_sha256=hashlib.sha256(probe.read_bytes()).hexdigest())
@@ -171,7 +171,10 @@ def run_probe(probe,mode,host,auth_port,game_port,account,timeout):
     completed=subprocess.run(arguments,input=payload,text=True,capture_output=True,timeout=timeout,cwd=GAME)
     try:value=json.loads(completed.stdout)
     except (TypeError,ValueError):raise SmokeError('WORLD_PROBE_NOT_JSON') from None
-    result=safe_probe(value,mode,5 if skill_fixture else 1)
+    expected_level=5 if skill_fixture else 1
+    if mode=='--qa-delete' and getattr(account,'fixture_weapon',None)==5005:
+        expected_level=account.observed_fixture_level
+    result=safe_probe(value,mode,expected_level)
     if completed.returncode not in (0,1):raise SmokeError('WORLD_PROBE_EXIT_INVALID')
     return result
 
@@ -280,12 +283,13 @@ class TemporaryWorldAccount(game.TemporaryGameAccount):
         if not characters:return False
         if len(characters)!=1 or len(characters[0])!=4:raise SmokeError('WORLD_QA_UNEXPECTED_CHARACTERS')
         identity,name,level,job=characters[0]
-        if not identity.isdigit() or name!=self.character_name or level not in self.allowed_character_levels() or job!='0':raise SmokeError('WORLD_QA_CHARACTER_CHANGED')
+        if not identity.isdigit() or name!=self.character_name or level not in self.allowed_character_levels() or job!=str(getattr(self,'fixture_job',0)):raise SmokeError('WORLD_QA_CHARACTER_CHANGED')
         observed=temporary_id(int(identity))
         if self.player_id is not None and observed!=self.player_id:raise SmokeError('WORLD_QA_PLAYER_ID_CHANGED')
         stamp=character_stamp(observed,self.account_id,name)
         if self.player_fingerprint is not None and stamp!=self.player_fingerprint:raise SmokeError('WORLD_QA_CHARACTER_CHANGED')
         self.player_id=observed;self.player_fingerprint=stamp;self.checkpoint()
+        self.observed_fixture_level=int(level)
         index=auth.rows('SELECT pid1,pid2,pid3,pid4,empire FROM player.player_index WHERE id=%d;' % self.account_id)
         if index!=[[str(observed),'0','0','0','1']]:raise SmokeError('WORLD_QA_INDEX_CHANGED')
         return True
@@ -411,7 +415,14 @@ class TemporaryWorldAccount(game.TemporaryGameAccount):
         self.owned_record();pid=temporary_id(self.player_id)
         if auth.rows('SELECT COUNT(*) FROM player.player WHERE id=%d OR account_id=%d;' % (pid,self.account_id))!=[['0']]:
             raise SmokeError('WORLD_QA_PLAYER_STILL_PRESENT')
-        if self.verify_empty_index()!=[['0','0','0','0']]:raise SmokeError('WORLD_QA_INDEX_STILL_OCCUPIED')
+        # A previous cleanup may have removed the empty index immediately
+        # before interruption. In that case the archive must already be gone.
+        index=self.verify_empty_index()
+        if index==[]:
+            if auth.rows('SELECT COUNT(*) FROM player.player_deleted WHERE id=%d;'%pid)!=[['0']]:
+                raise SmokeError('WORLD_QA_ARCHIVE_WITHOUT_INDEX')
+        elif index!=[['0','0','0','0']]:
+            raise SmokeError('WORLD_QA_INDEX_STILL_OCCUPIED')
         # CHARACTER_DELETE evicts player/item caches before acknowledging, and
         # queues quest/affect deletion. Wait for those owned async rows to drain.
         checks=[('quest','dwPID=%d'%pid),('affect','dwPID=%d'%pid),
@@ -427,6 +438,7 @@ class TemporaryWorldAccount(game.TemporaryGameAccount):
         if archived and archived!=[[str(pid),str(self.account_id),self.character_name]]:
             raise SmokeError('WORLD_QA_ARCHIVE_OWNERSHIP_CHANGED')
         if archived:
+            if not index:raise SmokeError('WORLD_QA_ARCHIVE_WITHOUT_INDEX')
             if character_stamp(pid,self.account_id,self.character_name)!=self.player_fingerprint:raise SmokeError('WORLD_QA_ARCHIVE_FINGERPRINT_CHANGED')
             auth.rows("DELETE FROM player.player_deleted WHERE id=%d AND account_id=%d AND name='%s' "
                       'AND EXISTS (SELECT 1 FROM account.account WHERE %s); SELECT ROW_COUNT();' %
@@ -445,7 +457,7 @@ def safe_world_state(value,require_movement=False):
     if not isinstance(state,str) or not re.fullmatch(r'[a-z_]{1,32}',state):raise SmokeError('ANDROID_WORLD_STATE_INVALID')
     result['state']=state
     name=value.get('map_name','')
-    if not isinstance(name,str) or not re.fullmatch(r'[a-z0-9_]{1,96}',name):raise SmokeError('ANDROID_WORLD_MAP_INVALID')
+    if not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_]{1,96}',name):raise SmokeError('ANDROID_WORLD_MAP_INVALID')
     result['map_name']=name
     for field in ('cell_x','cell_y','vertices','indices'):
         number=value.get(field)
@@ -532,10 +544,13 @@ def safe_actor_state(value):
         raise SmokeError('ANDROID_ACTOR_COUNTS_INVALID')
     if streamed or counts not in ((5,9),(5,17),(10,38)):
         payload=(actor_root(PROJECT)/'manifest.json').read_bytes()
+        mounted=PROJECT/'build/actors-mounted267/manifest.json'
+        if hashlib.sha256(payload).hexdigest()!=digest and mounted.is_file():
+            payload=mounted.read_bytes()
         manifest=json.loads(payload)
         active=actor_roster(manifest,result['map_name'])
         roster_clips={row['key']:set(row['animations']) for row in manifest['models'] if row['key'] in active}
-        in_streamed_map=result['map_name'] in manifest.get('streamed_maps',[])
+        in_streamed_map=manifest.get('companions') is True or result['map_name'] in manifest.get('streamed_maps',[])
         if (digest!=hashlib.sha256(payload).hexdigest() or streamed!=in_streamed_map
             or (streamed and value.get('actor_catalog_models')!=len(roster_clips))
             or (not streamed and counts!=(len(roster_clips),sum(map(len,roster_clips.values()))))):
@@ -570,6 +585,9 @@ def safe_actor_state(value):
             or (not loaded and result['actors_visible'])):
             raise SmokeError('ANDROID_ACTOR_CLIP_DIAGNOSTICS_INVALID')
         result['actor_streaming']=True
+        # Target selection revalidates this sanitized snapshot. Preserve the
+        # verified roster size, distinct from the resident model count.
+        result['actor_catalog_models']=len(roster_clips)
     result['actor_catalog_draws']=catalog
     return result
 
@@ -663,7 +681,7 @@ class PhoneWorld(game.PhoneRoster):
         self.command(['shell','am','start','-W','-n',self.activity])
         process=self.command(['shell','pidof',self.package]).stdout.strip().split()
         if len(process)!=1 or not process[0].isdigit():raise SmokeError('ANDROID_QA_PROCESS_NOT_READY')
-        process_id=int(process[0]);deadline=time.monotonic()+25
+        process_id=int(process[0]);deadline=time.monotonic()+getattr(self,'startup_timeout',25)
         while time.monotonic()<deadline:
             pipe=self.command(['shell','run-as',self.package,'sh','-c','test -p files/qa-auth-input'],allow_failure=True)
             state=self.state();surface=state.get('surface')
@@ -671,8 +689,26 @@ class PhoneWorld(game.PhoneRoster):
                     and isinstance(surface,list) and len(surface)==2 and all(type(n) is int and n>0 for n in surface)):break
             time.sleep(.2)
         else:raise SmokeError('ANDROID_QA_FIFO_NOT_READY')
-        if self.state().get('page')==0:self.tap('python_button')
-        if self.state().get('page')!=2:raise SmokeError('ANDROID_LOGIN_SCREEN_NOT_READY')
+        self.await_login_screen(process_id)
+
+    def await_login_screen(self,process_id):
+        # The native report can still show the title for a frame after the tap.
+        # Never replay it or authorize another process to receive the credentials.
+        deadline=time.monotonic()+5
+        tapped=False
+        while time.monotonic()<deadline:
+            panel=self.state()
+            if panel.get('process_id')!=process_id:break
+            page=panel.get('page')
+            if page==2:
+                self.require_visible()
+                return
+            if page!=0:break
+            if not tapped:
+                self.tap('python_button')
+                tapped=True
+            time.sleep(.15)
+        raise SmokeError('ANDROID_LOGIN_SCREEN_NOT_READY')
 
     def recover_gate(self):
         # Stopping our fixed package closes any QA world session even if the
@@ -875,6 +911,7 @@ class PhoneWorld(game.PhoneRoster):
         self.tap('select_start')
         animation_start=None
         actor_start=None;actor_initial=None;visible_samples=0
+        value={}
         deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             value=self.state('world-state.json')
@@ -885,7 +922,15 @@ class PhoneWorld(game.PhoneRoster):
                 self.failure_diagnostics['game-state.json']={key:current[key] for key in ('state','code','pings_answered') if key in current}
                 raise SmokeError('ANDROID_WORLD_CONNECTION_FAILED')
             if value.get('world_entered'):
-                result=safe_target_state(value) if verify_target else safe_actor_state(value) if verify_actors else safe_scene_state(value) if getattr(self,'verify_streaming',False) else safe_world_state(value)
+                try:
+                    result=safe_target_state(value) if verify_target else safe_actor_state(value) if verify_actors else safe_scene_state(value) if getattr(self,'verify_streaming',False) else safe_world_state(value)
+                except SmokeError as exc:
+                    if str(exc)=='ANDROID_ACTOR_CATALOG_OR_VISIBILITY_INVALID':
+                        self.failure_diagnostics['actor_snapshot']={key:value.get(key) for key in (
+                            'actors_announced','actors_visible','npcs_visible','enemies_visible',
+                            'actor_models_loaded','actor_animations','actor_catalog_models','actor_streaming')
+                            if type(value.get(key)) in (int,bool)}
+                    raise
                 if self.verify_character:
                     if not result.get('character_loaded') or result.get('model_vertices',0)==0 or result.get('model_frames',0)<2:
                         raise SmokeError('ANDROID_CHARACTER_NOT_READY')
@@ -961,6 +1006,9 @@ class PhoneWorld(game.PhoneRoster):
                 if self.verify_movement:
                     self.use_walk_mode()
                     result=self.exercise_movement(result,timeout)
+                    if getattr(self,'verify_presentation',False):
+                        from android_presentation import measure
+                        result['presentation']=measure(self)
                 self.require_visible()
                 output=PROJECT/'build/telefono';output.mkdir(parents=True,exist_ok=True)
                 resource_snapshot=self.state()
@@ -993,7 +1041,26 @@ class PhoneWorld(game.PhoneRoster):
                     if fixture['suffix']=='npc':(output/'world-state.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
                 return result
             time.sleep(.15)
+        self.failure_diagnostics=getattr(self,'failure_diagnostics',{}) or {}
+        self.failure_diagnostics['loading']=loading_diagnostics(value)
         raise SmokeError('ANDROID_WORLD_TIMEOUT')
+
+
+def loading_diagnostics(value):
+    # Keep counters only. Do not persist player names or server messages.
+    stages=('idle','preparing','cells','terrain','materials','environment','actor_shadows',
+            'dynamic_shadows','buildings','trees','water','actors')
+    data={}
+    if value.get('terrain_entry_stage') in stages:
+        data['stage']=value['terrain_entry_stage']
+    for field in ('terrain_entry_pending','main_character_ready','points_ready','terrain_loaded',
+                  'character_loaded','world_entered'):
+        if type(value.get(field)) is bool:data[field]=value[field]
+    for field in ('terrain_entry_cells_uploaded','terrain_entry_cells_total',
+                  'terrain_entry_material_layers_uploaded','terrain_entry_actor_models_uploaded',
+                  'terrain_entry_water_frames_uploaded','character_draws','animation_changes'):
+        if type(value.get(field)) is int and 0<=value[field]<=10**8:data[field]=value[field]
+    return data
 
 
 def recover_account(record,checkpoint):
@@ -1037,7 +1104,20 @@ def actor_fixture_order(water=False):
         names+=('water_bank',)
     return names
 
-def main():
+def replace_checkpoint(temporary, output):
+    # Windows readers can briefly hold the previous report open without
+    # delete sharing. Keep the last checkpoint intact until replacement.
+    for attempt in range(6):
+        try:
+            temporary.replace(output)
+            return
+        except PermissionError:
+            if sys.platform!='win32' or attempt==5:
+                raise
+            time.sleep(.05*(attempt+1))
+
+
+def main(native_pair=None, *, crowd_size=0):
     sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--probe',type=Path,default=PROJECT/'build/windows/compartido/Release/m2_game_probe.exe')
@@ -1049,8 +1129,12 @@ def main():
     parser.add_argument('--verify-actors',action='store_true',help='Require two fresh QA fixtures and real NPC/enemy draws; Android-only, no player movement or attacks')
     parser.add_argument('--verify-target',action='store_true',help='Require real actor touches, server target replies, original target HUD and deselection; implies --verify-actors')
     parser.add_argument('--verify-water',action='store_true',help='Add one owned cold shore fixture after the two actor fixtures; requires target verification and a water QA handler')
+    parser.add_argument('--verify-presentation', action='store_true',
+                        help='Sample 60 seconds of Android presentations after the verified walk')
     parser.add_argument('--sdk');parser.add_argument('--serial');parser.add_argument('--recover',type=Path)
     args=parser.parse_args()
+    if args.verify_presentation and not (args.android_only and args.verify_movement):
+        parser.error('--verify-presentation requires --android-only --verify-movement')
     if args.verify_water and (not args.verify_target or not callable(getattr(PhoneWorld,'exercise_water',None))):parser.error('--verify-water requiere --verify-target y el controlador de prueba de agua.')
     fixture_order=actor_fixture_order(args.verify_water)
     args.verify_actors=args.verify_actors or args.verify_target
@@ -1064,6 +1148,16 @@ def main():
     try:ipaddress.IPv4Address(host)
     except (ValueError,TypeError):parser.error('Usa una IPv4 numérica válida para la LAN.')
     output=PROJECT/('build/resultado-world-live-android.json' if args.android_only else 'build/resultado-world-live.json')
+    if (args.android_only or args.android) and getattr(PhoneWorld,'report_name',None):
+        output=PROJECT/'build'/PhoneWorld.report_name
+    if native_pair:
+        if args.android or args.android_only or args.verify_movement:parser.error('Native pair requires two host clients')
+        output=PROJECT/'build'/getattr(PhoneWorld,'report_name','resultado-mounted-pair.json')
+    if crowd_size:
+        if not 2<=crowd_size<=9 or not args.android or args.android_only or args.verify_movement or args.verify_actors:
+            parser.error('Invalid size or mode for a LAN group')
+        from guild_war_live_smoke import guard
+        guard()
     accounts=[];phone=None;error=None
     report=dict(started_utc=datetime.now(timezone.utc).isoformat(),host=host,auth_port=args.auth_port,game_port=args.game_port,
                 results={},qa_accounts=[],credentials_persisted=False,server_restarted=False,success=False,
@@ -1078,13 +1172,14 @@ def main():
         if phone:report['android_gate_owned']=phone.owns_flag
         output.parent.mkdir(parents=True,exist_ok=True)
         temporary=output.with_suffix('.json.tmp')
-        temporary.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');temporary.replace(output)
+        temporary.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
+        replace_checkpoint(temporary,output)
     try:
         if args.recover:
             source=args.recover.resolve()
             if source.parent!=(PROJECT/'build').resolve():raise SmokeError('WORLD_RECOVERY_PATH_INVALID')
             original=json.loads(source.read_text(encoding='utf-8'))
-            if not isinstance(original.get('qa_accounts'),list) or not 1<=len(original['qa_accounts'])<=(3 if original.get('water_verification_requested') is True and args.verify_water else 2):raise SmokeError('WORLD_RECOVERY_METADATA_INVALID')
+            if not isinstance(original.get('qa_accounts'),list) or not 1<=len(original['qa_accounts'])<=(crowd_size or (3 if original.get('water_verification_requested') is True and args.verify_water else 2)):raise SmokeError('WORLD_RECOVERY_METADATA_INVALID')
             output=source;report=original;report['recovery_started_utc']=datetime.now(timezone.utc).isoformat()
             if (host,args.auth_port,args.game_port)!=(original.get('host'),original.get('auth_port'),original.get('game_port')):
                 raise SmokeError('WORLD_RECOVERY_ENDPOINT_CHANGED')
@@ -1102,15 +1197,21 @@ def main():
         else:
             if args.android or args.android_only:
                 phone=PhoneWorld(args.sdk,args.serial,report['android_gate_nonce'],checkpoint,verify_character=args.verify_character,verify_movement=args.verify_movement,verify_streaming=args.verify_streaming,verify_actors=args.verify_actors,verify_target=args.verify_target)
+                if args.verify_presentation:
+                    phone.verify_presentation=True
                 phone.require_visible();report['apk_sha256']=phone.apk_sha256
             actor_audit=validate_actor_fixtures() if args.verify_actors else None
             if actor_audit:report['actor_fixture_audit']=actor_audit
             count=len(fixture_order) if args.verify_actors else int(not args.android_only)+int(phone is not None)
+            if crowd_size:count=crowd_size
+            if native_pair:count=2
             accounts.extend(TemporaryWorldAccount.new(checkpoint) for _ in range(count));checkpoint()
             for index,account in enumerate(accounts):
                 account.create();account.create_character(args.probe,host,args.auth_port,args.game_port,args.timeout)
                 if args.verify_actors:account.place_actor_fixture(fixture_order[index],actor_audit)
-            if not args.android_only:
+            if native_pair:
+                report["results"]["native_pair"]=native_pair(args,host,accounts)
+            elif not args.android_only:
                 result=run_probe(args.probe,'--walk-test' if args.verify_movement else '--world',host,args.auth_port,args.game_port,accounts[0],args.timeout)
                 report['results']['host_world']=result
                 if not (result['success'] and result['secure'] and result['auth_secure'] and result['world_entered'] and result['main_character_ready'] and result['points_ready']):

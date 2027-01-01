@@ -36,7 +36,7 @@ def validate(data,manifest_bytes):
         raise ValueError('Falta procedencia de las etiquetas.')
     return data
 
-def refresh(project=PROJECT,root=None):
+def refresh(project=PROJECT,root=None,write=True):
     game=project.parent;root=root or actor_root(project,None)
     manifest_bytes=(root/'manifest.json').read_bytes();manifest=json.loads(manifest_bytes)
     allowed={race for model in manifest['models'] for race in model['races']}
@@ -50,12 +50,15 @@ def refresh(project=PROJECT,root=None):
           for row in tables[1] if int(row['VNUM']) in allowed and int(row['VNUM']) in names]
     data=validate(dict(format='m2target-labels-v1',actor_manifest_sha256=digest(manifest_bytes),sources=sources,
         labels=sorted(rows,key=lambda row:row['race'])),manifest_bytes)
+    if not write:return data
     path=project/'datos/target-labels-es.json';path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     return data
 
 def package_target_labels(archive,project,models):
-    payload=(project/'datos/target-labels-es.json').read_bytes()
+    if json.loads((models/'manifest.json').read_bytes()).get('companions'):
+        payload=json.dumps(refresh(project,models,write=False),ensure_ascii=False).encode('utf-8')
+    else:payload=(project/'datos/target-labels-es.json').read_bytes()
     if len(payload)>128*1024:raise ValueError('Catálogo de nombres excesivo.')
     data=validate(json.loads(payload),(models/'manifest.json').read_bytes())
     archive.writestr('assets/target-labels-es.json',payload)

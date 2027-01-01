@@ -54,10 +54,10 @@ void ExerciseCombo(m2::input::SwordStyle style,unsigned race=4){
     Check(client.Combat().attacksSent==(style==SwordStyle::DualHand?6u:4u)&&client.Combat().comboMotionsSent==4&&client.Combat().targetDamagePackets==1&&client.Target().hpPercent==20,"four encrypted motions/attacks distinct from real received HP");
     actorPermit.store(3);client.Poll();client.Cancel();Check(!client.Combat().comboMotionsSent&&!client.Combat().comboMotionsQueued&&!client.BeginMeleeCombo(5002,0,90),"cancel clears combo transport state");server.Join();
 }
-void ExerciseFreeCombo(bool assisted){
+void ExerciseFreeCombo(bool assisted,bool acquire=false){
     using Clock=std::chrono::steady_clock;
     actorPermit.store(0);
-    Server server([assisted](Socket s){Protocol(s,assisted?Scenario::AssistedFreeCombo:Scenario::FreeCombo);});
+    Server server([assisted,acquire](Socket s){Protocol(s,assisted?Scenario::AssistedFreeCombo:acquire?Scenario::AcquireFreeCombo:Scenario::FreeCombo);});
     GameClient client;
     Check(client.Start({"127.0.0.1",server.port},"phase5fixture",0x12345678u,4000),"free combo start");Wait(client);
     Check(client.SelectCharacter(0),"select free combo fixture");Wait(client);
@@ -74,7 +74,7 @@ void ExerciseFreeCombo(bool assisted){
         const auto& timing=m2::input::WarriorSwordCombo[step];
         Check(client.BeginMeleeCombo(0,step,step==2?270.f:90.f),"free swing allowed without a selected victim");
         const auto started=Clock::now();
-        const auto preferred=assisted&&step?5007u:0u;
+        const auto preferred=assisted&&step?5007u:acquire&&step==2?5006u:0u;
         Check(client.Target().requestedVid==preferred&&!client.ResolveFreeMeleeImpact(preferred),
               "free impact needs its original time, including assisted swings");
         auto wait=[&](double seconds){until([&]{return std::chrono::duration<double>(Clock::now()-started).count()>=seconds/2+.008;});};
@@ -83,9 +83,12 @@ void ExerciseFreeCombo(bool assisted){
         Check(client.SyncMeleePosition(x,964200,step==2?270.f:90.f)
             &&client.SyncMeleePosition(x,964200,step==2?270.f:90.f)
             &&!client.Movement().moving,"commit one position frame while keeping the combo live");
-        Check(client.ResolveFreeMeleeImpact(preferred)&&!client.ResolveFreeMeleeImpact(preferred),
+        Check(client.ResolveFreeMeleeImpact(preferred,acquire)&&!client.ResolveFreeMeleeImpact(preferred,acquire),
               "one resolved impact even when no one is in front");
         Check(client.Combat().attacksQueued==step,"miss sends no attack packet; each hit submits a single victim");
+        const auto selected=assisted&&step>0?1u:0u;
+        Check(client.Combat().selectedContacts==selected&&client.Combat().otherContacts==step-selected,
+              "count the eligible assisted contact separately from misses and fallback contacts");
         if(assisted&&step==0){
             until([&]{return client.Actors().count(5007)>0;});
             Check(client.SendTarget(5007),"request the assisted target");
@@ -97,8 +100,9 @@ void ExerciseFreeCombo(bool assisted){
     }
     until([&]{return client.PingsAnswered()>=(assisted?13u:12u);});
     Check(client.Combat().comboMotionsSent==3&&client.Combat().attacksSent==2&&
-          client.Target().requestedVid==(assisted?5007u:0u),"three swings and two contact packets");
+          client.Target().requestedVid==(assisted?5007u:acquire?5006u:0u),"three swings and two contact packets");
     actorPermit.store(assisted?3:2);client.Cancel();server.Join();
+    Check(!client.Combat().selectedContacts&&!client.Combat().otherContacts,"clear contact diagnostics on logout");
 }
 int main(){try{
 #ifdef _WIN32
@@ -114,6 +118,8 @@ int main(){try{
     ExerciseCombo(m2::input::SwordStyle::DualHand,1);
     ExerciseCombo(m2::input::SwordStyle::DualHand,5);
     ExerciseFreeCombo(false);
+    ExerciseFreeCombo(false,true);
+    ExerciseFreeCombo(true,true);
     ExerciseFreeCombo(true);
     std::cout<<"PASS Warrior, Ninja and Sura sword combos: four encrypted motions, timed hits and recovery\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL combo: "<<e.what()<<'\n';return 1;}}

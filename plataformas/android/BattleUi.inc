@@ -1,5 +1,13 @@
-// Original four-hit sword combos, with one buffered input per swing.
+    using RiderStyle=m2::input::SwordStyle;
+    static constexpr std::array<RiderStyle,5> MountedStyles{
+        RiderStyle::MountedOne,RiderStyle::MountedTwo,RiderStyle::MountedDual,RiderStyle::MountedBell,RiderStyle::MountedFan};
     static std::string AttackClip(m2::input::SwordStyle style,unsigned step) {
+        if(m2::input::MountedStyle(style)){
+            const char* kind=style==RiderStyle::MountedTwo?"twohand_sword":
+                style==RiderStyle::MountedDual?"dualhand_sword":style==RiderStyle::MountedBell?"bell":
+                style==RiderStyle::MountedFan?"fan":"onehand_sword";
+            return std::string("attack_ride_")+kind+"_"+std::to_string(step+1);
+        }
         std::string name=style==m2::input::SwordStyle::TwoHand?"attack_twohand":
                          style==m2::input::SwordStyle::DualHand?"attack_dagger":"attack";
         return step?name+std::to_string(step+1):name;
@@ -93,6 +101,11 @@
             }
             return true;
         };
+        for(auto style:MountedStyles)if(m2::input::SupportsSwordCombo(race,style)){
+            const auto& timing=m2::input::SwordComboForRace(race,style);
+            for(unsigned i=0;i<m2::input::ComboLength(style);++i)
+                if(!loadClip(AttackClip(style,i),"mounted",timing[i].duration))return false;
+        }
         if(race<8)switch(race%4){
         case 1:{
             if(!loadClip("attack_bow","ninja-bow",m2::input::NinjaBowDuration))return false;
@@ -126,6 +139,11 @@
         return loadClip("dead","battle")&&loadClip("samyeon","offensive",1.333333)&&loadClip("tanhwan","offensive",.8)&&loadClip("palbang","offensive")&&loadClip("gigongcham","offensive")&&loadClip("gyeoksan","offensive")&&loadClip("daejin","offensive")&&loadClip("geompung","offensive",1.4);
     }
     m2::input::SwordStyle BattleStyle()const {
+        if(m2::net::IsHorseMount(game.World().mountVnum)){
+            if(IsShaman())return shamanFans.count(weaponVnum)?RiderStyle::MountedFan:RiderStyle::MountedBell;
+            if(NinjaDaggersEquipped())return RiderStyle::MountedDual;
+            return battleGreatswords.count(weaponVnum)?m2::input::SwordStyle::MountedTwo:m2::input::SwordStyle::MountedOne;
+        }
         if(NinjaDaggersEquipped())return m2::input::SwordStyle::DualHand;
         return battleGreatswords.count(weaponVnum)?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
     }
@@ -184,7 +202,11 @@
         if(!target||!m2::net::IsAttackableMeleeTarget(*target,game.Target()))return false;
         if(targetApproach.vid)return true;
         const auto pose=game.SampleActor(*target);
-        return !BasicTargetInReach(pose)&&!EnemyWithinSwordReach();
+        if(BasicTargetInReach(pose))return false;
+        const auto axis=touchControls.Axis();
+        if(std::hypot(axis[0],axis[1])>.0001f)return false;
+        // A nearby bystander must not intercept an assisted approach.
+        return combatAimAssist||!EnemyWithinSwordReach();
     }
     bool IsSura()const{return m2::input::IsSuraSwordRace(modelRace);}
     bool IsShaman()const{return modelRace==3||modelRace==7;}
@@ -195,7 +217,7 @@
         return IsNinja()&&LocalWeaponEquipped()&&weaponHands==3;
     }
     bool NinjaMeleeEquipped()const{return NinjaSwordEquipped()||NinjaDaggersEquipped();}
-    bool UsesTargetedBasicAttack()const{return (IsNinja()&&!NinjaMeleeEquipped())||IsShaman();}
+    bool UsesTargetedBasicAttack()const{return !game.World().mountVnum&&((IsNinja()&&!NinjaMeleeEquipped())||IsShaman());}
     bool TargetedBasicWeaponEquipped()const{
         if(!IsNinja()&&!IsShaman()&&!IsSura())return false;
         if(!LocalWeaponEquipped())return false;
@@ -204,11 +226,14 @@
     }
     bool BasicAttackWeaponEquipped()const{return WarriorSwordEquipped()||TargetedBasicWeaponEquipped();}
     bool BattleReady()const {
+        if(game.World().mountVnum&&(m2::net::IsBeginnerHorse(game.World().mountVnum)||
+           !m2::net::IsHorseMount(game.World().mountVnum)||!actorView.HasModel(MountedKey())||
+           game.World().appearanceRace!=modelRace))return false;
         if(!battleError.empty())return false;
-        if((IsSura()||IsNinja())?(!TargetedBasicWeaponEquipped()||(IsNinja()&&!NinjaMeleeEquipped())||game.World().mountVnum||game.World().appearanceRace!=modelRace):
+        if((IsSura()||IsNinja()||IsShaman())?(!TargetedBasicWeaponEquipped()||(IsNinja()&&!NinjaMeleeEquipped())||(IsShaman()&&!game.World().mountVnum)||game.World().appearanceRace!=modelRace):
                      (!WarriorSwordEquipped()||!characterView.HasAnimation("dead")))return false;
         const auto style=BattleStyle();
-        for(unsigned step=0;step<4;++step)if(!characterView.HasAnimation(AttackClip(style,step)))return false;
+        for(unsigned step=0;step<m2::input::ComboLength(style);++step)if(!characterView.HasAnimation(AttackClip(style,step)))return false;
         return true;
     }
     bool SwordSkillReady(const char* clip)const {
@@ -231,7 +256,7 @@
         }
         attackPressed=false;
     }
-    bool StrikeEligible()const {return ManualEligible()&&BattleReady();}
+    bool StrikeEligible()const {return ManualEligible(true)&&BattleReady();}
     std::uint32_t FaceFreeAttack(m2::input::SwordStyle style){
         const auto axis=touchControls.Axis();
         auto direction=m2::input::CameraRelativeAxis(axis,camera.ViewPose().yaw);
@@ -260,8 +285,9 @@
         return preferredVid;
     }
     void StartStrikePose(double blend){
+        strikeModelStarted=modelSeconds;strikeWallStarted=std::chrono::steady_clock::now();
         strikeOrigin=localPosition;strikeOriginHeight=localHeight;
-        strikeAdvanceFraction=0;strikeAdvancePending=true;
+        strikeAdvanceFraction=0;strikeAdvancePending=!m2::input::MountedStyle(strikeStyle);
         strikeSpeed=std::clamp(game.World().points[17],50,200)/100.f;
         const auto clip=AttackClip(strikeStyle,strike.Step());
         characterView.SetAnimation(clip,modelSeconds,blend,false);
@@ -456,7 +482,7 @@
         dev.SetTexture(0,0);
         dev.DrawPrimitiveUP(d3dlite::D3DPT_TRIANGLELIST,1,stroke,sizeof(Vertex));
     }
-    bool RequestAttack(){
+    bool RequestAttack(std::optional<std::int64_t> eventNs=std::nullopt){
         if(!ManualEligible())return false;
         CancelDarkAuraAim();
         if(UsesTargetedBasicAttack())return RequestTargetedBasicAttack();
@@ -465,17 +491,33 @@
             WorldReport();return false;
         }
         if(strike.Active()){
-            if(!strike.Queue(modelSeconds,.13))return false;
-            ++comboInputsQueued;WorldReport();Report();return true;
+            bool accepted=false;
+            if(eventNs){
+                using namespace std::chrono;
+                const auto now=steady_clock::now();
+                const auto startNs=duration_cast<nanoseconds>(strikeWallStarted.time_since_epoch()).count();
+                const auto nowNs=duration_cast<nanoseconds>(now.time_since_epoch()).count();
+                const auto tap=m2::input::StrikeTouchTime(*eventNs,startNs,nowNs,strikeModelStarted,strikeSpeed);
+                accepted=tap&&strike.Queue(*tap,.13);
+                if(qaTerrainControls)__android_log_print(ANDROID_LOG_INFO,"M2Strike",
+                    "step=%u tap_ms=%.2f handled_ms=%.2f accepted=%d",strike.Step()+1,
+                    tap?strike.Elapsed(*tap)*1000.:-1.,strike.Elapsed(StrikeModelTime(now))*1000.,int(accepted));
+            }else accepted=strike.Queue(modelSeconds,.13);
+            if(!accepted)return false;
+            ++comboInputsQueued;
+            // Pump ran before dispatch. Service an already due transition now.
+            if(eventNs&&strike.BufferedStepDue(StrikeModelTime(std::chrono::steady_clock::now())))
+                UpdateRenderedStrike("touch");
+            WorldReport();Report();return true;
         }
         if(SwordShouldApproach()&&ApproachToAttack())return true;
         CancelQuestTravel();CancelLootApproach();CancelNpcApproach();CancelOffensiveApproach();
         SuspendManualMovement();StopMovement();
         return BeginStrike();
     }
-    void StartTouchAttack(){
+    void StartTouchAttack(std::optional<std::int64_t> eventNs=std::nullopt){
         targetedAttackHold={};
-        if(!RequestAttack()||!UsesTargetedBasicAttack())return;
+        if(!RequestAttack(eventNs)||!UsesTargetedBasicAttack())return;
         if(const auto* target=SelectedActor()){
             targetedAttackHold={target->vid,target->generation,weaponVnum,std::chrono::steady_clock::now()};
         }
@@ -495,6 +537,26 @@
         if(RequestTargetedBasicAttack())targetedAttackHold.lastQueued=std::chrono::steady_clock::now();
         // The target stepped out of reach: follow it and keep the held attack.
         else if(!targetApproach.vid||!targetApproach.attackOnArrival)targetedAttackHold={};
+    }
+    double StrikeModelTime(std::chrono::steady_clock::time_point now)const{
+        return strikeModelStarted+std::max(0.,std::chrono::duration<double>(now-strikeWallStarted).count())*strikeSpeed;
+    }
+    void UpdateRenderedStrike(const char* phase){
+        if(terrainRecoveryPending||!strike.Active())return;
+        const double now=StrikeModelTime(std::chrono::steady_clock::now());
+        if(!strike.BufferedStepDue(now,touchControls.AttackHeld())){
+            if(!(comboRenderMask&(1u<<strike.Step()))||!strike.ContactDue(now))return;
+            // Keep terrain changes in the normal update. Bound the entire
+            // remaining displacement before touching the current scene.
+            const auto [side,forward]=m2::input::SwordAdvance(strikeStyle,modelRace)[strike.Step()];
+            const int margin=int(std::ceil(std::hypot(side,forward)))+1;
+            const auto x=GlobalX(),y=GlobalY();
+            if(!terrainScene.ContainsCenter(x-margin,y-margin)||
+               !terrainScene.ContainsCenter(x+margin,y+margin))return;
+        }
+        if(qaTerrainControls)__android_log_print(ANDROID_LOG_INFO,"M2Strike","step=%u phase=%s",strike.Step()+1,phase);
+        modelSeconds=now;
+        UpdateCombat();
     }
     void UpdateCombat(){
         if(page!=4||game.GetState()!=m2::net::GameState::World)return;
@@ -517,17 +579,21 @@
         }
         const bool held=touchControls.AttackHeld();
         if(strike.Active()){
-            const bool valid=StrikeEligible()&&weaponVnum==strikeWeapon&&!moving;
+            const bool valid=StrikeEligible()&&weaponVnum==strikeWeapon&&BattleStyle()==strikeStyle&&!moving;
             const auto& timing=m2::input::SwordComboForRace(modelRace,strikeStyle)[strike.Step()];
             const auto elapsed=strike.Elapsed(modelSeconds);
             if(valid&&elapsed<timing.duration&&elapsed<=timing.impact+.2)AdvanceStrike(timing.impact);
-            const auto event=strike.Tick(modelSeconds,valid,held);
+            const auto step=strike.Step();
+            const char* trace=nullptr;
+            const auto event=strike.Tick(modelSeconds,valid,held,qaTerrainControls?&trace:nullptr);
+            if(trace)__android_log_print(ANDROID_LOG_INFO,"M2Strike",
+                "step=%u elapsed_ms=%.2f speed=%.2f valid=%d result=%s",step+1,elapsed*1000.,double(strikeSpeed),int(valid),trace);
             if(event==m2::input::SwordCombo::Event::Impact){
                 // Publish the reached position before testing the frontal sweep.
                 if(game.SyncMeleePosition(GlobalX(),GlobalY(),heading)){
                     strikeAdvancePending=false;
                     const auto attacks=game.Combat().attacksQueued;
-                    if(!game.ResolveFreeMeleeImpact(strikePreferredVid))CancelCombat();
+                    if(!game.ResolveFreeMeleeImpact(strikePreferredVid,combatAimAssist))CancelCombat();
                     else{
                         const bool queued=game.Combat().attacksQueued>attacks;
                         UpdateSwingContact(queued);
@@ -538,7 +604,10 @@
                 WorldReport();
             }else if(event==m2::input::SwordCombo::Event::Next){
                 strikePreferredVid=FaceFreeAttack(strikeStyle);
-                if(!game.BeginMeleeCombo(0,strike.Step(),heading,strikeStyle))CancelCombat();
+                if(!game.BeginMeleeCombo(0,strike.Step(),heading,strikeStyle)){
+                    if(qaTerrainControls)__android_log_print(ANDROID_LOG_INFO,"M2Strike","step=%u result=motion_rejected",strike.Step()+1);
+                    CancelCombat();
+                }
                 else{
                     StartStrikePose(.12);
                     ++strikesStarted;comboStageMask|=1u<<strike.Step();
@@ -554,6 +623,8 @@
             <<",\"combat_attack_draws\":"<<strikeDraws<<",\"combat_attacks_queued\":"<<c.attacksQueued<<",\"combat_attacks_sent\":"<<c.attacksSent
             <<",\"combat_damage_packets\":"<<c.damagePacketsReceived<<",\"combat_unknown_damage\":"<<c.unknownDamagePackets
             <<",\"combat_own_damage_packets\":"<<c.ownDamagePackets<<",\"combat_target_damage_packets\":"<<c.targetDamagePackets<<",\"combat_enemy_deaths\":"<<c.selectedEnemyDeaths
+            <<",\"combat_selected_contacts\":"<<c.selectedContacts<<",\"combat_other_contacts\":"<<c.otherContacts
+            <<",\"combat_combo_length\":"<<(strike.Active()?m2::input::ComboLength(strikeStyle):0)
             <<",\"combat_combo_step\":"<<(strike.Active()?strike.Step()+1:0)<<",\"combat_combo_buffered\":"<<(strike.Buffered()?"true":"false")
             <<",\"combat_combo_inputs\":"<<comboInputsQueued<<",\"combat_combo_stage_mask\":"<<comboStageMask
             <<",\"combat_combo_render_mask\":"<<comboRenderMask<<",\"combat_combo_sync_mask\":"<<comboSyncMask

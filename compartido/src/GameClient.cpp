@@ -88,6 +88,11 @@ bool WorldFrameSize(std::uint16_t header,std::uint16_t size){
     if(size<4)return false;
     switch(header){
     case MainPacket:return size==118;case PointsPacket:return size==1024;case PointChangePacket:return size==17;
+    case 0x0710:case 0x0713:return size==8;
+    case 0x0711:return size==73;
+    case 0x0712:return size==24;
+    case 0x0714:case 0x0715:return size==12;
+    case 0x0716:return size==5;
     case 0x0205:return size==38;case 0x0206:return size==123;case 0x0207:return size==97;
     case 0x0208:return size==8;case 0x0209:case 0x020a:return size==38;
     case 0x0216:case 0x0217:return size==8;case 0x0218:return size==10;case 0x0219:return size==9;
@@ -103,12 +108,14 @@ bool WorldFrameSize(std::uint16_t header,std::uint16_t size){
     case 0x0514:return size==53;case 0x0515:return size==24;case 0x0516:return size==8;case 0x0517:return size==73;
     case 0x0518:return size==75;
     case 0x0519:return size==8;case 0x051a:return size==5;case 0x051b:return size==6;
-    case 0x0603:return size>=11;case 0x0604:return size>=70;
+    case 0x0603:return size>=11;case 0x0604:return size>=70&&size<=582;
     case 0x0306:return size==18;
     case 0x0910:return size>=7;case 0x0912:return size>=7;
     case 0x0a20:return size==25;case 0x0a21:return size==9;case 0x0a50:return size>=6;
     // The running Linux server uses an eight-byte time_t; historical Windows
     // peers used four. Both frames contain only opaque server time metadata.
+    case 0x0308:return size==13;
+    case 0x0b10:return size==10;
     case 0x0b13:return size==8 || size==12;case 0x0b14:return size==5;
     default:return true;
     }
@@ -143,6 +150,7 @@ struct Cipher {
 
 
 struct GameClient::Impl {
+    ArenaResult arenaResult;
     Socket socket=Invalid;GameState state=GameState::Idle;
     std::string code,message,login,packetTrace;
     Clock::time_point deadline{};Cipher cipher;
@@ -173,12 +181,15 @@ struct GameClient::Impl {
     } attributeUpgrade;
     GameMovement movement;
     std::map<std::uint32_t,GameActor> actors;
+    // The desktop client announces extra positions before NEW_UseSkill starts the motion.
+    std::map<std::uint32_t,RemoteSkillMotion> pendingSkillAims;
     // PC keeps PVP keys and challenge/revenge VIDs independently of visible
     // instances (RecvPVPPacket, ClearPVPKeySystem and PythonPlayer::ForgetInstance).
     std::map<std::uint32_t,DuelState> duels;
     std::set<std::uint32_t> arenaOpponents;
     GameActorStats actorStats;
     GameTarget target;
+    bool clearTargetAfterRevival=false;
     GameCombat combat;
     Clock::time_point lastAttackQueued{};
     std::uint32_t lastMeleeVictim=0,lastMeleeGeneration=0;
@@ -197,10 +208,11 @@ struct GameClient::Impl {
     std::uint64_t damagePopupSequence=0;
     std::deque<GameExperienceFlight> experienceFlights;
     std::deque<GameFlameSpiritFlight> flameSpiritFlights;
-    std::uint64_t flameSpiritFlightSequence=0;
+    std::deque<GameSkillFlight> lightningJumps;
+    std::uint64_t skillFlightSequence=0;
     std::deque<GameChatLine> chatLines;
     std::uint64_t chatSequence=0;
-    Clock::time_point lastChatQueued{};
+    Clock::time_point lastChatQueued{},lastShout{};
     GameInventory inventory;
     GameGroundItems ground;GameRevival revival;
     struct WorldActionFrame {std::size_t end;unsigned kind;};std::vector<WorldActionFrame> worldActionFrames;
@@ -229,19 +241,44 @@ struct GameClient::Impl {
     bool Busy()const{return state==GameState::Transferring || state==GameState::Connecting || state==GameState::Handshake || state==GameState::LoggingIn || state==GameState::ManagingCharacter || state==GameState::Selecting || state==GameState::Entering || (state==GameState::Loading && (!world.mainCharacterReady || !world.pointsReady));}
     bool Connected()const{return Busy() || state==GameState::Roster || state==GameState::Loading || state==GameState::World;}
     void CancelMeleeCombo(){comboLive=false;comboContactsResolved=0;comboVictim=0;}
+    using WarPair=std::pair<std::uint32_t,std::uint32_t>;
+    std::set<WarPair> guildWars;
+    static WarPair WarKey(std::uint32_t a,std::uint32_t b){
+        return a<b?WarPair{a,b}:WarPair{b,a};
+    }
+    void RefreshGuildCombat(){
+        for(auto& entry:actors){
+            auto& actor=entry.second;
+            if(actor.type!=6)continue;
+            const bool before=actor.guildWarWithLocal;
+            ApplyPlayerCombatState(actor);
+            if(before!=actor.guildWarWithLocal){
+                ++actorStats.updated;
+                if(target.requestedVid==actor.vid)++target.revision;
+            }
+        }
+    }
     void ApplyPlayerCombatState(GameActor& actor){
         if(actor.type!=6)return;
         const auto duel=duels.find(actor.vid);
         actor.duel=duel==duels.end()?DuelState::None:duel->second;
         // InstanceBase::IsAttackableInstance gives arena mode precedence over
         // ordinary PVP keys. An empty DUEL_START freezes player combat.
-        actor.pvpFightWithLocal=world.arenaMode==ArenaMode::None?actor.duel==DuelState::Fighting:
+        actor.guildWarWithLocal=social.guildId&&actor.guildId&&actor.vid!=world.vid&&
+            guildWars.count(WarKey(social.guildId,actor.guildId));
+        // Outside an arena the PC client also lets you strike players of another
+        // empire and killers outside your party. Raiding squads and renegade
+        // patrols are drawn as players, so without this nobody could fight back.
+        const bool companion=std::any_of(party.members.begin(),party.members.end(),
+            [&](const auto& member){return member.second.vid==actor.vid;});
+        const bool hostile=IsHostilePlayer(world,actor,companion);
+        actor.pvpFightWithLocal=world.arenaMode==ArenaMode::None?(actor.duel==DuelState::Fighting||actor.guildWarWithLocal||hostile):
             world.arenaMode==ArenaMode::Fighting&&arenaOpponents.count(actor.vid);
     }
-    void ResetCombat(){CancelBowAttack();bowRecovery={};duels.clear();arenaOpponents.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
-    void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();actorStats={};target={};ResetCombat();chatLines.clear();lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
+    void ResetCombat(){CancelBowAttack();bowRecovery={};duels.clear();guildWars.clear();arenaOpponents.clear();playerHud.Reset();quests={};questRoute={};attributeUpgrade={};ResetSkills();combat={};damagePopups.clear();experienceFlights.clear();flameSpiritFlights.clear();lightningJumps.clear();ResetWorldActions();lastAttackQueued={};lastMeleeVictim=lastMeleeGeneration=0;attackFrames.clear();comboFrames.clear();CancelMeleeCombo();comboManaged=false;comboStarted=comboRecovery={};comboStep=0;comboWeapon=0;comboStyle=m2::input::SwordStyle::OneHand;comboSpeed=1;comboHeading=0;}
+    void ClearRoster(){characters={};for(std::size_t i=0;i<characters.size();++i)characters[i].slot=static_cast<std::uint8_t>(i);empire=0;hasRoster=selectPhase=false;world={};movement={};ResetItems();actors.clear();pendingSkillAims.clear();actorStats={};target={};ResetCombat();party={};inviteUntil=lastInvite={};chatLines.clear();field={};lastField={};war={};lastWar={};market={};trade={};social={};lastFriend=guildDeadline={};whispers.clear();whisperSequence=0;lastShout=lastChatQueued=lastDuelRequest={};npc={};activeNpc=0;lastNpcAction={};clockReceived=lastMoveQueued=lastWalkModeQueued=lastTargetQueued={};clockServerTime=0;movementFrames.clear();targetFrames.clear();npcFrames.clear();operation=Operation::None;enterSent=false;}
     void CloseTransport(){if(socket!=Invalid){Close(socket);socket=Invalid;}Erase(input);Erase(output);outputOffset=0;cipher.Reset();}
-    void CloseAndErase(){CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
+    void CloseAndErase(){arenaResult={};CloseTransport();Erase(login);sodium_memzero(&loginKey,sizeof(loginKey));transfer.pending=false;transferApproved=false;}
     void Finish(GameState terminal,const char* failure,const char* text){state=terminal;code=failure;message=text;CloseAndErase();ClearRoster();}
     void Fail(const char* failure,const char* text){Finish(GameState::Failed,failure,text);}
     bool ConnectTransport(std::uint16_t port,std::uint32_t timeoutMs){
@@ -322,7 +359,7 @@ struct GameClient::Impl {
         Write16(packet.data(),0x0203);Write16(packet.data()+2,packet.size());packet[4]=slot;
         if(!Queue(packet.data(),packet.size()))return false;
         auto routeAcrossPortal=transfer.pending&&questRoute.phase==QuestRoutePhase::Resuming?std::move(questRoute):GameQuestRoute{};
-        selectedSlot=slot;world={};ResetItems();ResetCombat();actors.clear();actorStats={};target={};targetFrames.clear();lastTargetQueued={};
+        selectedSlot=slot;world={};field={};lastField={};war={};lastWar={};market={};trade={};social={};ResetItems();ResetCombat();party={};inviteUntil=lastInvite={};actors.clear();pendingSkillAims.clear();actorStats={};target={};targetFrames.clear();lastTargetQueued={};
         questRoute=std::move(routeAcrossPortal);
         npc={};npcFrames.clear();activeNpc=0;lastNpcAction={};enterSent=false;state=GameState::Selecting;
         code="CHARACTER_SELECTING";message="Cargando el personaje...";deadline=Clock::now()+std::chrono::seconds(15);
@@ -418,6 +455,12 @@ struct GameClient::Impl {
         movementFrames.push_back({output.size(),2});++movement.walkModePacketsQueued;
         movement.hasWalkingRequest=true;movement.walkingRequested=walking;lastWalkModeQueued=now;return true;
     }
+    void DropTargetOnDeath(){
+        // The server clears the killer's target, but can retain the victim's.
+        // SetTarget ignores an identical VID, so release it once we are alive.
+        if(target.requestedVid||target.vid)clearTargetAfterRevival=true;
+        ClearTargetSelection();
+    }
     void ClearTargetSelection(){
         if(!target.requestedVid && !target.vid && !target.hpKnown)return;
         target.requestedVid=target.vid=0;target.hpPercent=0;target.hpKnown=false;++target.clears;++target.revision;
@@ -430,9 +473,9 @@ struct GameClient::Impl {
             npc.dialogue={};npc.awaitingReply=npc.answerPending=false;activeNpc=0;++npc.revision;
         }
     }
-    bool SendTarget(std::uint32_t vid){
+    bool SendTarget(std::uint32_t vid,bool releaseAfterDeath=false){
         if(state!=GameState::World || !cipher.active || !world.mainCharacterReady || !world.pointsReady ||
-           vid==target.requestedVid)return false;
+            (vid==target.requestedVid&&!releaseAfterDeath))return false;
         const auto now=Clock::now();
         if(vid){
             const auto found=actors.find(vid);
@@ -458,11 +501,12 @@ struct GameClient::Impl {
         ++target.revision;
         return true;
     }
-    bool MeleeContextReady()const{
+    bool MeleeContextReady(bool freeSwing=false)const{
+        if(IsBeginnerHorse(world.mountVnum))return false;
         return state==GameState::World&&cipher.active&&world.mainCharacterReady&&world.pointsReady&&
             !combat.dead&&!combat.stunned&&world.points[5]>0&&!movement.moving&&!skills.pending&&!SkillCastMs()&&
             !npc.awaitingReply&&!npc.answerPending&&!npc.shop.open&&!npc.shopClosing&&!npc.dialogue.visible&&
-            !inventory.action.pending&&!ground.pending&&!revival.pending;
+            !(freeSwing?inventory.action.BlocksMelee():inventory.action.pending)&&!ground.pending&&!revival.pending;
     }
     const GameActor* SelectedCombatTarget(std::uint32_t vid)const{
         if(!vid||vid==world.vid||vid!=target.requestedVid||vid!=target.vid)return nullptr;
@@ -483,12 +527,14 @@ struct GameClient::Impl {
         return item?item->vnum:0;
     }
     bool BeginMeleeCombo(std::uint32_t vid,unsigned step,float heading,m2::input::SwordStyle style){
-        if(step>3||!(vid?MeleeEligible(vid):MeleeContextReady())||!movement.clockReady||!std::isfinite(heading)||
+        const bool mounted=m2::input::MountedStyle(style);
+        if(mounted!=bool(world.mountVnum)||(mounted&&(!IsHorseMount(world.mountVnum)||!EquippedMeleeWeapon()||world.appearanceRace!=world.race)))return false;
+        if(step>=m2::input::ComboLength(style)||!(vid?MeleeEligible(vid):MeleeContextReady(true))||!movement.clockReady||!std::isfinite(heading)||
            !m2::input::SupportsSwordCombo(world.race,style))return false;
         const auto weapon=EquippedMeleeWeapon();
         if(style==m2::input::SwordStyle::TwoHand&&!weapon)return false;
         if((m2::input::IsSuraSwordRace(world.race)||m2::input::IsNinjaSwordRace(world.race))&&
-           (!weapon||world.mountVnum||world.appearanceRace!=world.race))return false;
+           (!weapon||world.appearanceRace!=world.race))return false;
         const auto now=Clock::now();
         if(now<bowRecovery)return false;
         if(step==0){if(now<comboRecovery)return false;}
@@ -496,7 +542,7 @@ struct GameClient::Impl {
             if(!comboLive||comboContactsResolved!=m2::input::StrikeContactCount(comboStyle,comboStep)||vid!=comboVictim||step!=comboStep+1||weapon!=comboWeapon||style!=comboStyle)return false;
             const auto elapsed=std::chrono::duration<double>(now-comboStarted).count()*comboSpeed;
             const auto& prior=m2::input::SwordComboForRace(world.race,comboStyle)[comboStep];
-            if(elapsed+0.002<prior.directInput||elapsed>prior.inputLimit+.05)return false;
+            if(elapsed+0.002<prior.directInput||elapsed>std::max(prior.directInput,prior.inputLimit)+.05)return false;
         }
         heading=std::fmod(heading,360.f);if(heading<0)heading+=360.f;
         std::array<unsigned char,19> packet{};Write16(packet.data(),0x0301);Write16(packet.data()+2,packet.size());
@@ -510,7 +556,7 @@ struct GameClient::Impl {
         comboRecovery=now+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(m2::input::SwordComboForRace(world.race,style)[step].duration/comboSpeed));return true;
     }
     bool CanResolveMeleeImpact(Clock::time_point now)const{
-        if(!comboLive||comboContactsResolved>=m2::input::StrikeContactCount(comboStyle,comboStep)||EquippedMeleeWeapon()!=comboWeapon)return false;
+        if(m2::input::MountedStyle(comboStyle)!=bool(world.mountVnum)||!comboLive||comboContactsResolved>=m2::input::StrikeContactCount(comboStyle,comboStep)||EquippedMeleeWeapon()!=comboWeapon)return false;
         const auto contact=m2::input::StrikeContact(world.race,comboStyle,comboStep,comboContactsResolved);
         const auto elapsed=std::chrono::duration<double>(now-comboStarted).count()*comboSpeed;
         return elapsed+0.002>=contact.begin&&elapsed<=m2::input::MeleeContactDeadline(contact);
@@ -559,9 +605,9 @@ struct GameClient::Impl {
         if(!Queue(shot.data(),shot.size()))return false;
         bow.released=true;RecordBasicAttack(vid,now);return true;
     }
-    bool ResolveFreeMeleeImpact(std::uint32_t preferredVid){
+    bool ResolveFreeMeleeImpact(std::uint32_t preferredVid,bool selectOnContact){
         const auto now=Clock::now();
-        if(comboVictim||!MeleeContextReady()||!CanResolveMeleeImpact(now))return false;
+        if(comboVictim||!MeleeContextReady(true)||!CanResolveMeleeImpact(now))return false;
         const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         const double radians=comboHeading*3.141592653589793/180.;
@@ -572,26 +618,37 @@ struct GameClient::Impl {
         const double limitSquared=limit*limit;
         double closest=limitSquared;
         const auto* preferred=SelectedCombatTarget(preferredVid);
-        for(const auto& [vid,actor]:actors){
-            if(OwnActor(vid)||!IsBasicAttackEnemy(actor))continue;
+        const auto inSweep=[&](const GameActor& actor,double& distance){
             const auto pose=GameClient::SampleActorAt(actor,sampleTime);
             const double dx=double(pose.x)-x,dy=double(pose.y)-y;
-            const double distance=dx*dx+dy*dy,forward=dx*fx+dy*fy;
+            distance=dx*dx+dy*dy;
+            const double forward=dx*fx+dy*fy;
             // Allow a 30-unit body radius at the edge of the frontal sweep.
             // The server decides damage and any splash around the primary hit.
             const double lateral=std::abs(dx*fy-dy*fx);
-            if(distance>limitSquared||forward<0||lateral>forward+42.)continue;
-            if(&actor==preferred)return QueueMeleeHit(vid,now);
+            return distance<=limitSquared&&forward>=0&&lateral<=forward+42.;
+        };
+        // Most assisted swings hit the selection. Avoid sampling the whole crowd.
+        double distance=0;
+        if(preferred&&inSweep(*preferred,distance))return QueueMeleeHit(preferredVid,now);
+        for(const auto& [vid,actor]:actors){
+            if(&actor==preferred||OwnActor(vid)||!IsBasicAttackEnemy(actor)||!inSweep(actor,distance))continue;
             if(!victim||distance<closest||(distance==closest&&vid<victim)){victim=vid;closest=distance;}
         }
-        if(victim)return QueueMeleeHit(victim,now);
+        if(victim){
+            // A free swing may acquire only the actual contact. Keep manual
+            // selections and pending requests, including an off-axis target.
+            // A throttled target request must never suppress a valid hit.
+            if(selectOnContact&&!target.requestedVid&&!target.vid)SendTarget(victim);
+            return QueueMeleeHit(victim,now);
+        }
         ++comboContactsResolved;
         return true;
     }
     bool SyncMeleePosition(std::int32_t x,std::int32_t y,float heading){
         // The PC client publishes its resting position with FUNC_WAIT. This
         // update carries attack movement without starting a walk or a new swing.
-        return comboLive&&!comboVictim&&MeleeContextReady()&&SendMovement(x,y,heading,true,true);
+        return comboLive&&!comboVictim&&MeleeContextReady(true)&&SendMovement(x,y,heading,true,true);
     }
     static void WriteFlyTarget(unsigned char* frame,const GameActor& victim){
         Write16(frame,0x0404);Write16(frame+2,16);
@@ -620,7 +677,11 @@ struct GameClient::Impl {
         Write32(packet.data()+5,vid);
         if(!Queue(packet.data(),packet.size()))return false;
         RecordBasicAttack(vid,now);
-        if(comboLive)++comboContactsResolved;
+        if(comboLive){
+            ++comboContactsResolved;
+            if(vid==target.requestedVid&&vid==target.vid)++combat.selectedContacts;
+            else ++combat.otherContacts;
+        }
         return true;
     }
     void ReceiveDamage(const unsigned char* packet){
@@ -656,9 +717,10 @@ struct GameClient::Impl {
         if(experienceFlights.size()==16)experienceFlights.pop_front();
         experienceFlights.push_back({now,pose.x,pose.y,pose.z});
     }
-    void ReceiveFlameSpiritFlight(const unsigned char* packet){
-        constexpr unsigned FlySkillMuyeong=16;
-        if(state!=GameState::World||packet[4]!=FlySkillMuyeong)return;
+    void ReceiveSkillFlight(const unsigned char* packet){
+        constexpr unsigned FlyChainLightning=14,FlySkillMuyeong=16;
+        const bool chain=packet[4]==FlyChainLightning;
+        if(state!=GameState::World||(!chain&&packet[4]!=FlySkillMuyeong))return;
         const auto source=Read32(packet+5),target=Read32(packet+9);
         if(!source||!target)return;
         const auto from=actors.find(source),to=actors.find(target);
@@ -667,30 +729,74 @@ struct GameClient::Impl {
         GameActorPose origin{};
         if(source!=world.vid)origin=GameClient::SampleActorAt(from->second,now);
         const auto generation=target==world.vid?0u:to->second.generation;
-        if(flameSpiritFlights.size()==32)flameSpiritFlights.pop_front();
-        flameSpiritFlights.push_back({++flameSpiritFlightSequence,now,source,target,generation,origin});
+        if(chain&&source==target)return;
+        auto& flights=chain?lightningJumps:flameSpiritFlights;
+        if(flights.size()==32)flights.pop_front();
+        const auto destination=target==world.vid?GameActorPose{}:GameClient::SampleActorAt(to->second,now);
+        flights.push_back({++skillFlightSequence,now,source,target,generation,origin,destination});
     }
-    bool SendLocalChat(const std::string& input){
+#include "PartyClient.inc"
+#include "WhisperClient.inc"
+#include "SocialClient.inc"
+#include "CommerceClient.inc"
+#include "MarketClient.inc"
+#include "FieldClient.inc"
+#include "WarClient.inc"
+#include "WorkshopClient.inc"
+    unsigned ShoutCooldownSeconds(Clock::time_point now)const{
+        if(lastShout==Clock::time_point{})return 0;
+        const auto remaining=lastShout+std::chrono::seconds(15)-now;
+        return remaining>Clock::duration::zero()?unsigned(std::chrono::ceil<std::chrono::seconds>(remaining).count()):0u;
+    }
+    bool SendLocalChat(const std::string& input,unsigned char channel=0,bool war=false){
+        constexpr unsigned char PartyChannel=3,GuildChannel=4,ShoutChannel=6;
+        if(channel!=0&&channel!=PartyChannel&&channel!=GuildChannel&&channel!=ShoutChannel)return false;
+        if(channel==GuildChannel&&!social.guildId)return false;
+        if(war&&(channel!=0||social.WarAction(input).empty()))return false;
+        if(channel==PartyChannel&&!party.members.count(party.self))return false;
         const auto first=input.find_first_not_of(' '),last=input.find_last_not_of(' ');
-        if(state!=GameState::World||!cipher.active||first==std::string::npos||input[first]=='/'||
+        if(state!=GameState::World||!cipher.active||first==std::string::npos||(!war&&input[first]=='/')||
            last-first+1>384||std::any_of(input.begin(),input.end(),[](unsigned char c){return c<32||c==127;}))return false;
         const auto now=Clock::now();
         if(lastChatQueued!=Clock::time_point{}&&now-lastChatQueued<std::chrono::milliseconds(1200))return false;
+        if(channel==ShoutChannel&&(!world.pointsReady||world.points[1]<3||ShoutCooldownSeconds(now)))return false;
         const auto length=last-first+1;
         std::array<unsigned char,390> wire{};
         Write16(wire.data(),0x0601);Write16(wire.data()+2,length+6);
+        wire[4]=channel;
         std::memcpy(wire.data()+5,input.data()+first,length);
         if(!Queue(wire.data(),length+6))return false;
         lastChatQueued=now;
+        if(channel==ShoutChannel)lastShout=now;
         return true;
     }
     Clock::time_point lastDuelRequest{};
+    const GameActor* PendingDuel()const{
+        if(state!=GameState::World||world.arenaMode!=ArenaMode::None||!world.empire||
+           combat.dead||combat.stunned||world.points[5]<=0)return nullptr;
+        const GameActor* choice=nullptr;
+        double best=0;
+        for(const auto& [id,phase]:duels){
+            if(phase!=DuelState::Challenge&&phase!=DuelState::Revenge)continue;
+            const auto it=actors.find(id);
+            if(it==actors.end())continue;
+            const auto& a=it->second;
+            if(!IsPlayerActor(a)||a.dead||a.vid==world.vid||a.empire!=world.empire||
+               a.duel!=phase||a.pvpFightWithLocal)continue;
+            const double dx=double(a.x)-world.x,dy=double(a.y)-world.y;
+            const double distance=dx*dx+dy*dy;
+            if(!choice||(choice->duel!=phase?phase==DuelState::Challenge:distance<best)){
+                choice=&a;best=distance;
+            }
+        }
+        return choice;
+    }
     bool RequestDuel(std::uint32_t vid){
         const auto opponent=actors.find(vid);
         if(!MeleeContextReady()||world.arenaMode!=ArenaMode::None||vid==world.vid||opponent==actors.end()||!IsPlayerActor(opponent->second)||
            opponent->second.dead||!world.empire||opponent->second.empire!=world.empire||
            target.vid!=vid||target.requestedVid!=vid||opponent->second.duel==DuelState::Requested||
-           opponent->second.duel==DuelState::Fighting)return false;
+           opponent->second.pvpFightWithLocal)return false;
         const auto now=Clock::now();
         if(lastDuelRequest!=Clock::time_point{}&&now-lastDuelRequest<std::chrono::milliseconds(1200))return false;
         const auto command="/pvp "+std::to_string(vid);
@@ -760,6 +866,9 @@ struct GameClient::Impl {
         const char* begin=reinterpret_cast<const char*>(packet+10);
         const auto* end=std::find(begin,begin+size-10,'\0');
         if(channel==5){
+            // CHARACTER::ChatPacket sends the formatted bytes without a trailing NUL.
+            if(Read32(packet+5)==0&&state==GameState::World)
+                {const auto command=std::string_view(begin,std::size_t(end-begin));FriendCommand(command);MarketCommand(command);PetCommand(command);CubeCommand(command);WarCommand(command);}
             if(Read32(packet+5)==0&&end<begin+size-10){
                 if(state==GameState::World)ReceiveSummonScale(begin,end);
                 ReceiveDarkAuraCommand(std::string_view(begin,std::size_t(end-begin)));
@@ -803,16 +912,52 @@ struct GameClient::Impl {
         ++npc.revision;
         return true;
     }
+    bool CanReply(QuestPrompt prompt,std::uint32_t revision)const{
+        return state==GameState::World&&npc.revision==revision&&npc.dialogue.visible&&
+            npc.dialogue.prompt==prompt&&!npc.dialogue.unsupported&&!npc.answerPending&&
+            !npc.awaitingReply&&!npc.shop.open&&!npc.shopClosing;
+    }
+    bool QueueReply(const unsigned char* data,std::size_t length){
+        if(!Queue(data,length))return false;
+        npcFrames.push_back({output.size(),1});++npc.answersQueued;
+        npc.dialogue.visible=false;npc.answerPending=true;lastNpcAction=Clock::now();++npc.revision;
+        return true;
+    }
+    bool SubmitQuestText(std::uint32_t revision,const std::string& text){
+        if(!CanReply(QuestPrompt::Text,revision)||!ValidQuestAnswer(text))return false;
+        std::array<unsigned char,69> packet{};
+        Write16(packet.data(),0x0904);Write16(packet.data()+2,packet.size());
+        std::memcpy(packet.data()+4,text.data(),text.size());
+        return QueueReply(packet.data(),packet.size());
+    }
+    bool SubmitQuestItem(std::uint32_t revision,unsigned cell,const InventoryItem& expected){
+        // Cell zero is the PC cancellation sentinel for select_item().
+        if(!CanReply(QuestPrompt::Item,revision)||!cell||cell>=270||cell>=inventory.capacity||
+           inventory.action.pending||!expected.count||!expected.vnum)return false;
+        const auto* current=FindInventoryItem(inventory,{1,std::uint16_t(cell)});
+        if(!current||!(*current==expected))return false;
+        unsigned char packet[8]={3,9,8,0};Write32(packet+4,cell);
+        return QueueReply(packet,sizeof packet);
+    }
+    bool CancelDialogue(){
+        const auto& d=npc.dialogue;
+        if(state!=GameState::World||!d.visible||npc.answerPending||npc.awaitingReply||npc.shop.open)return false;
+        if(!d.next&&!d.unsupported&&d.choices.empty()&&d.prompt==QuestPrompt::None)return CloseDialogue();
+        // QUEST_CANCEL releases the running quest without a reply frame.
+        const unsigned char cancel[]={6,9,4,0};
+        if(!Queue(cancel,sizeof cancel))return false;
+        npc.dialogue={};npc.questId=0;activeNpc=0;lastNpcAction=Clock::now();++npc.revision;
+        return true;
+    }
     bool AnswerDialogue(unsigned answer){
         const auto& d=npc.dialogue;
         if(state!=GameState::World||!d.visible||d.unsupported||npc.answerPending||
            (d.choices.empty()?(!d.next||answer!=254):answer>=d.choices.size()))return false;
         std::array<unsigned char,5> p{};Write16(p.data(),0x0901);Write16(p.data()+2,p.size());p[4]=static_cast<unsigned char>(answer);
-        if(!Queue(p.data(),p.size()))return false;npcFrames.push_back({output.size(),1});++npc.answersQueued;
-        npc.dialogue.visible=false;npc.answerPending=true;lastNpcAction=Clock::now();++npc.revision;return true;
+        return QueueReply(p.data(),p.size());
     }
     bool CloseDialogue(){
-        if(!npc.dialogue.visible)return false;
+        if(!npc.dialogue.visible||npc.dialogue.prompt!=QuestPrompt::None||npc.dialogue.unsupported)return false;
         if(npc.dialogue.next)return AnswerDialogue(254);
         if(!npc.dialogue.choices.empty()){const auto cancel=DialogueCancelChoice(npc.dialogue);return cancel>=0&&AnswerDialogue(unsigned(cancel));}
         if(npc.dialogue.unsupported)return false;
@@ -920,7 +1065,8 @@ struct GameClient::Impl {
             actor.empire=packet[111];actor.guildId=Read32(packet+112);actor.alignment=Signed16(packet+116);
             actor.pkMode=packet[118];actor.mountVnum=Read32(packet+119);
         }
-        if(OwnActor(actor.vid)){world.appearanceRace=actor.race;world.mountVnum=actor.mountVnum;ReceivedPosition(actor.x,actor.y);world.z=actor.z;combat.dead=actor.dead;combat.stunned=false;++combat.revision;return true;}
+        if(OwnActor(actor.vid)){world.SetWarFlag(actor.affects[1]);world.appearanceRace=actor.race;world.mountVnum=actor.mountVnum;ReceivedPosition(actor.x,actor.y);world.z=actor.z;combat.dead=actor.dead;combat.stunned=false;++combat.revision;return true;}
+        pendingSkillAims.erase(actor.vid);
         if(actor.type>9){ForgetTarget(actor.vid);if(actors.erase(actor.vid))++actorStats.removed;++actorStats.dropped;return true;}
         ApplyPlayerCombatState(actor);
         const auto existing=actors.find(actor.vid);
@@ -966,6 +1112,7 @@ struct GameClient::Impl {
                 }
                 if(packet[4]&0x80){
                     const auto motion=packet[4]&0x7f;
+                    auto pending=pendingSkillAims.extract(vid);
                     actor->classProjectile={};
                     actor->meleeSkill={};actor->buffCast={};
                     if(canMove&&IsPlayerActor(*actor)&&x>=0&&y>=0){
@@ -976,12 +1123,27 @@ struct GameClient::Impl {
                             if(rule->id==SwordShotSkillId){
                                 auto& cast=actor->swordCast;
                                 cast={cast.serial+1,now,0,0,x,y,0,0,actor->rotation,true,false};
-                            }else if(rule->id==RepeatedShotSkillId){
+                            }else if(rule->id==RepeatedShotSkillId||rule->id==ArrowShowerSkillId){
                                 actor->meleeSkill={rule->id,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap,unsigned(packet[5]&15)};
+                                if(rule->id==ArrowShowerSkillId&&!pending.empty()&&
+                                   std::uint32_t(now-pending.mapped().startedMs)<=500){
+                                    actor->meleeSkill.fan=std::move(pending.mapped().fan);
+                                    actor->meleeSkill.aim=pending.mapped().aim;
+                                }
+                            }else if(rule->delivery==OffensiveDelivery::TargetArea){
+                                auto& cast=actor->meleeSkill;
+                                cast={rule->id,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap};
+                                if(!pending.empty()&&std::uint32_t(now-pending.mapped().startedMs)<=500)
+                                    cast.aim=pending.mapped().aim;
                             }else if(rule->delivery==OffensiveDelivery::Projectile){
                                 actor->classProjectile={rule->id,now,0,x,y};
                                 actor->classProjectile.heading=actor->rotation;
                                 actor->classProjectile.grade=unsigned(motion)/SkillMotionGradeGap;
+                                if(rule->id==LightningClawSkillId&&!pending.empty()&&pending.mapped().aim.valid&&
+                                   std::uint32_t(now-pending.mapped().startedMs)<=500){
+                                    const auto& aim=pending.mapped().aim;
+                                    SetRemoteClassAim(*actor,aim.target,aim.x,aim.y,aim.targetGeneration);
+                                }
                             }else actor->meleeSkill={rule->id,now,x,y,actor->rotation,unsigned(motion)/SkillMotionGradeGap};
                         }else if(job==1 && unsigned(motion)<SkillMotionGradeGap*SkillMotionGrades){
                             for(const auto& cast:NinjaCastMotions){
@@ -994,7 +1156,7 @@ struct GameClient::Impl {
                 }else if(packet[4]!=0){
                     auto& projectile=actor->classProjectile;
                     if(!projectile.launched||
-                       (AimsAtCast(projectile.skill)&&std::uint32_t(now-projectile.launchedMs)>0x7fffffffu))
+                       (WaitForRemoteRelease(projectile.skill)&&std::uint32_t(now-projectile.launchedMs)>0x7fffffffu))
                         projectile={};
                     else projectile.poseInterrupted=true;
                     actor->meleeSkill={};actor->buffCast={};
@@ -1035,7 +1197,7 @@ struct GameClient::Impl {
                 const auto oldWeapon=actor->parts[1];const auto oldMount=actor->mountVnum;
                 actor->name=std::move(name);actor->nameReceived=true;
                 for(unsigned i=0;i<4;++i)actor->parts[i]=Read16(packet+73+2*i);
-                actor->empire=packet[81];actor->guildId=Read32(packet+82);actor->level=Read32(packet+86);
+                actor->empire=packet[81];actor->guildId=Read32(packet+82);ApplyPlayerCombatState(*actor);actor->level=Read32(packet+86);
                 actor->alignment=Signed16(packet+90);actor->pkMode=packet[92];actor->mountVnum=Read32(packet+93);++actorStats.updated;
                 if(oldWeapon!=actor->parts[1]||oldMount!=actor->mountVnum)actor->basicSwing={};
                 if(target.requestedVid==vid)++target.revision;
@@ -1043,7 +1205,7 @@ struct GameClient::Impl {
         }
         if(header==0x0208){
             ForgetTarget(vid);
-            if(!OwnActor(vid)){if(actors.erase(vid))++actorStats.removed;else ++actorStats.unknown;}return true;
+            if(!OwnActor(vid)){pendingSkillAims.erase(vid);if(actors.erase(vid))++actorStats.removed;else ++actorStats.unknown;}return true;
         }
         if(header==0x0219){
             if(packet[8]>1){Fail("PROTOCOL_ERROR","Modo de movimiento incompatible.");return false;}
@@ -1052,11 +1214,12 @@ struct GameClient::Impl {
         }
         if(OwnActor(vid)){
             if(header==0x0216 || header==0x0217){
-                if(header==0x0216)combat.stunned=true;else{combat.dead=true;++combat.ownDeathPackets;ClearTargetSelection();}
+                if(header==0x0216)combat.stunned=true;else{combat.dead=true;++combat.ownDeathPackets;DropTargetOnDeath();}
                 movement.moving=false;++combat.revision;
             }else if(header==0x0209 || header==0x020a){
+                world.SetWarFlag(Read32(packet+23));
                 world.mountVnum=Read32(packet+34);combat.dead=(packet[18]&1u)!=0;
-                if(combat.dead){movement.moving=false;ClearTargetSelection();}
+                if(combat.dead){movement.moving=false;DropTargetOnDeath();}
                 ++combat.revision;
             }
             return true;
@@ -1069,7 +1232,7 @@ struct GameClient::Impl {
                 const auto oldWeapon=actor->parts[1];const auto oldMount=actor->mountVnum;
                 for(unsigned i=0;i<4;++i)actor->parts[i]=Read16(packet+8+2*i);
                 actor->movingSpeed=packet[16];actor->attackSpeed=packet[17];actor->stateFlags=packet[18];
-                actor->affects={Read32(packet+19),Read32(packet+23)};actor->guildId=Read32(packet+27);
+                actor->affects={Read32(packet+19),Read32(packet+23)};actor->guildId=Read32(packet+27);ApplyPlayerCombatState(*actor);
                 if(!ActorHasAffect(*actor,DispelAffectFlag))actor->dispelStartedMs=0;
                 else if(!hadDispel)actor->dispelStartedMs=now;
                 actor->alignment=Signed16(packet+31);actor->pkMode=packet[33];actor->mountVnum=Read32(packet+34);
@@ -1089,24 +1252,46 @@ struct GameClient::Impl {
             ++actorStats.updated;
         }return true;
     }
-    void ReceiveRemoteClassProjectile(GameActor& actor,const unsigned char* packet){
+    // PC can send the aim during wind-up. Android sends poison arrow aim and shot together.
+    static bool WaitForRemoteRelease(unsigned skill){
+        return AimsAtCast(skill)||skill==PoisonArrowSkillId;
+    }
+    void SetRemoteClassAim(GameActor& actor,std::uint32_t target,std::int32_t x,std::int32_t y,std::uint32_t generation){
         auto& projectile=actor.classProjectile;
         if(!projectile.skill||projectile.launched||actor.dead||actor.stunned||!IsPlayerActor(actor))return;
         const auto* rule=OffensiveSkillRule(projectile.skill);
         const auto now=MonotonicMs();
-        const auto target=Read32(packet+8);
-        const auto x=Signed32(packet+12),y=Signed32(packet+16);
         const unsigned launchWindow=rule&&(rule->job==3||rule->id==FireArrowSkillId||
-            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId||AimsAtCast(rule->id))?rule->recoveryMs:1400u;
+            rule->id==SpiritStrikeSkillId||rule->id==DarkOrbSkillId||WaitForRemoteRelease(rule->id))?rule->recoveryMs:1400u;
         if(!rule||std::uint32_t(now-projectile.startedMs)>launchWindow||!target||target==actor.vid||x<0||y<0||
            std::hypot(double(x)-projectile.x,double(y)-projectile.y)>rule->castRange+150.)return;
         projectile.targetX=x;projectile.targetY=y;projectile.target=target;
-        const auto recipient=actors.find(target);
-        projectile.targetGeneration=recipient==actors.end()?0:recipient->second.generation;
+        projectile.targetGeneration=generation;
         const unsigned releaseMs=unsigned(OffensiveFirstImpact(*rule,projectile.grade,actor.race)*1000.+.5);
         const auto elapsed=std::uint32_t(now-projectile.startedMs);
-        projectile.launchedMs=AimsAtCast(rule->id)&&elapsed<releaseMs?projectile.startedMs+releaseMs:now;
+        projectile.launchedMs=WaitForRemoteRelease(rule->id)&&elapsed<releaseMs?projectile.startedMs+releaseMs:now;
         projectile.launched=true;
+    }
+    RemoteSkillMotion& ArrowTargets(GameActor& shooter){
+        const auto now=MonotonicMs();
+        auto& cast=shooter.meleeSkill;
+        if(cast.skill==ArrowShowerSkillId&&std::uint32_t(now-cast.startedMs)<=2000)return cast;
+        auto& pending=pendingSkillAims[shooter.vid];
+        if(std::uint32_t(now-pending.startedMs)>500){pending={};pending.startedMs=now;}
+        return pending;
+    }
+    void ReceiveExtraArrow(const unsigned char* packet){
+        const auto shooter=actors.find(Read32(packet+4));
+        if(shooter==actors.end()||shooter->second.dead||shooter->second.stunned)return;
+        if(!IsPlayerActor(shooter->second)||shooter->second.race%4!=1)return;
+        auto& cast=ArrowTargets(shooter->second);
+        const auto vid=Read32(packet+8);
+        const auto x=Signed32(packet+12),y=Signed32(packet+16);
+        if(cast.fan.size()>=ArrowShowerLimit-1||x<0||y<0||vid==shooter->first)return;
+        if(vid&&(vid==cast.aim.target||std::any_of(cast.fan.begin(),cast.fan.end(),
+           [vid](const auto& a){return a.target==vid;})))return;
+        const auto target=actors.find(vid);
+        cast.fan.push_back({vid,target==actors.end()?0:target->second.generation,x,y,true});
     }
     void ReceiveRemoteFlyTarget(const unsigned char* packet){
         const auto shooter=actors.find(Read32(packet+4));
@@ -1123,9 +1308,27 @@ struct GameClient::Impl {
             aim={targetVid,recipient==actors.end()?0:recipient->second.generation,aimX,aimY,true};
         }
         auto& motion=shooter->second.meleeSkill;
+        if(aim.valid&&shooter->second.race%4==3){
+            const auto now=MonotonicMs();
+            if(motion.skill==LightningCallSkillId&&!motion.aim.valid&&std::uint32_t(now-motion.startedMs)<=500)
+                motion.aim=aim;
+            else if(!shooter->second.classProjectile.skill&&motion.skill!=DragonShotSkillId){
+                auto& pending=pendingSkillAims[shooter->first];
+                pending.startedMs=now;
+                pending.aim=aim;
+            }
+        }
+        if(aim.valid&&shooter->second.race%4==1){
+            auto& volley=ArrowTargets(shooter->second);
+            if(!volley.skill||!volley.aim.valid){
+                volley.aim=aim;
+                if(aim.target)volley.fan.erase(std::remove_if(volley.fan.begin(),volley.fan.end(),
+                    [&](const auto& a){return a.target==aim.target;}),volley.fan.end());
+            }
+        }
         if(motion.skill==RepeatedShotSkillId&&!motion.aim.valid&&aim.valid&&
            std::uint32_t(MonotonicMs()-motion.startedMs)<=2000u)motion.aim=aim;
-        ReceiveRemoteClassProjectile(shooter->second,packet);
+        if(aim.valid)SetRemoteClassAim(shooter->second,aim.target,aim.x,aim.y,aim.targetGeneration);
         auto& cast=shooter->second.swordCast;
         if(!cast.active||std::uint32_t(MonotonicMs()-cast.startedMs)>1400)return;
         const auto target=Read32(packet+8);
@@ -1142,6 +1345,14 @@ struct GameClient::Impl {
             Fail("PROTOCOL_ERROR","Datos del mundo recibidos fuera de orden.");return false;
         }
         ++world.packetsReceived;
+        if(header>=0x0710&&header<=0x0716)return ReceiveParty(header,packet);
+        if(header==0x0731&&size==4){social.canFound=!social.guildId;return true;}
+        if(header==0x0811||(header>=0x0830&&header<=0x0833)){ReceiveMarket(header,packet,size);return true;}
+        if(header==0x051e){SmithQuote(packet,size);return true;}
+        if(header==0x051c){ReceiveTrade(packet,size);return true;}
+        if(header==0x0741){ReceiveFriends(packet,size);return true;}
+        if(header==0x0730){ReceiveGuild(packet,size);return true;}
+        if(header==0x0604)return ReceiveWhisper(packet,size);
         if(header==MainPacket){
             if(state!=GameState::Loading || world.mainCharacterReady || !Read32(packet+4) || packet[116]<1 || packet[116]>3 || packet[117]>2 || !Text(packet+10,65,world.name,true)){
                 Fail("PROTOCOL_ERROR","Personaje principal incompatible.");return false;
@@ -1161,13 +1372,19 @@ struct GameClient::Impl {
                 return false;
             }
             world.empire=packet[116];world.skillGroup=packet[117];world.mainCharacterReady=true;
-            actors.erase(world.vid);
+            for(auto& entry:actors)if(entry.second.type==6)ApplyPlayerCombatState(entry.second);
+            pendingSkillAims.erase(world.vid);actors.erase(world.vid);
             std::array<unsigned char,70> version{};Write16(version.data(),0x000d);Write16(version.data()+2,version.size());
             std::memcpy(version.data()+4,"Metin2Android",13);std::memcpy(version.data()+37,"1215955205",10);
             if(!Queue(version.data(),version.size()))return false;
         }else if(header==PointsPacket){
             if(!world.mainCharacterReady){Fail("PROTOCOL_ERROR","Atributos recibidos antes del personaje.");return false;}
             for(std::size_t i=0;i<world.points.size();++i)world.points[i]=Signed32(packet+4+4*i);
+            // The destination has confirmed the character and its attributes.
+            // Terrain and model preparation on Android can outlast the network
+            // handshake budget. Only the first snapshot opens this window.
+            if(transfer.pending && state==GameState::Loading && !world.pointsReady)
+                transferDeadline=Clock::now()+std::chrono::seconds(60);
             world.pointsReady=true;playerHud.ReceivePoints(world.points);ObserveAttributeUpgrade();
         }else if(header==PointChangePacket){
             if(world.mainCharacterReady && Read32(packet+4)==world.vid && packet[8]<world.points.size()){
@@ -1184,7 +1401,8 @@ struct GameClient::Impl {
             if(!ReceiveTarget(packet))return false;
         }else if(header==0x0410){ReceiveDamage(packet);
         }else if(header==0x0411){ReceiveRemoteFlyTarget(packet);
-        }else if(header==0x0413){ReceiveExperienceFlight(packet);ReceiveFlameSpiritFlight(packet);
+        }else if(header==0x0412){ReceiveExtraArrow(packet);
+        }else if(header==0x0413){ReceiveExperienceFlight(packet);ReceiveSkillFlight(packet);
         }else if(header==0x0414){
             const auto source=Read32(packet+4),destination=Read32(packet+8);
             if(world.vid&&source&&destination&&packet[12]<=3&&source!=destination&&(source==world.vid||destination==world.vid)){
@@ -1244,6 +1462,8 @@ struct GameClient::Impl {
         }else if(header==0x0511||header==0x0510||header==0x0514){
             std::string error;if(!ApplyInventoryPacket(packet,size,inventory,error)){Fail("PROTOCOL_ERROR","Objeto de inventario incompatible.");return false;}
             if(header==0x0511)++world.itemsSeen;
+        }else if(header==0x0b10||header==0x0308){
+            FieldEvent(header,packet,size);
         }else if(header==0x0603){
             if(!ItemChat(packet,size))return false;
             ReceiveChat(packet,size);
@@ -1257,8 +1477,13 @@ struct GameClient::Impl {
         return true;
     }
     bool Parse(){
-        while(Connected() && input.size()>=4){
-            const auto header=Read16(input.data()),size=Read16(input.data()+2);lastPacketHeader=header;lastPacketLength=size;std::size_t expected=0;bool worldPacket=false;
+        // World handlers consume the bytes synchronously. Compact once per
+        // burst, retaining any partial header or body for the next read.
+        std::size_t consumed=0;
+        while(Connected() && input.size()-consumed>=4){
+            const auto* frame=input.data()+consumed;
+            const auto available=input.size()-consumed;
+            const auto header=Read16(frame),size=Read16(frame+2);lastPacketHeader=header;lastPacketLength=size;std::size_t expected=0;bool worldPacket=false;
             switch(header){case GC::PHASE:expected=5;break;case GC::PING:expected=8;break;case GC::KEY_CHALLENGE:expected=72;break;case GC::KEY_COMPLETE:expected=76;break;
                 case LoginSuccess3:expected=375;break;case LoginSuccess4:expected=496;break;case LoginFailure:expected=13;break;case EmpirePacket:expected=5;break;
                 case 0x020c:expected=109;break;case 0x020d:expected=(size==5 || size==13)?size:5;break;
@@ -1270,19 +1495,27 @@ struct GameClient::Impl {
             if(size!=expected){Trace(header,size);Fail("PROTOCOL_ERROR","Respuesta incompleta o incompatible del canal.");return false;}
             std::size_t frameSize=size;
             if(header==0x0912){
-                if(input.size()<7)return true;
+                if(available<7)break;
                 // The existing PC receiver reads quest fields from the flags.
                 // Legacy questpc.cpp copies its seven-byte header to the
                 // output buffer before increasing length for those fields.
-                frameSize=QuestInfoSize(input[6]);
+                frameSize=QuestInfoSize(frame[6]);
                 if(!frameSize){Trace(header,size);Fail("PROTOCOL_ERROR","Campos de misión incompatibles.");return false;}
                 if(size!=7 && size!=frameSize){Trace(header,size);Fail("PROTOCOL_ERROR","Longitud de misión incompatible.");return false;}
             }
-            if(input.size()<frameSize)return true;
+            if(available<frameSize)break;
             Trace(header,size);
-            std::vector<unsigned char> packet(input.begin(),input.begin()+frameSize);input.erase(input.begin(),input.begin()+frameSize);
-            if(worldPacket){if(!WorldPacket(header,packet.data(),packet.size()))return false;
-            }else if(header==GC::KEY_CHALLENGE){
+            if(worldPacket){
+                if(!WorldPacket(header,frame,frameSize))return false;
+                if(input.empty())return Connected(); // A transfer may close the transport.
+                consumed+=frameSize;
+                continue;
+            }
+            // Control frames can change the interpretation of the entire tail.
+            std::vector<unsigned char> packet(frame,frame+frameSize);
+            input.erase(input.begin(),input.begin()+consumed+frameSize);
+            consumed=0;
+            if(header==GC::KEY_CHALLENGE){
                 if(cipher.active || loginSent){Fail("PROTOCOL_ERROR","Intercambio de claves repetido.");return false;}
                 TPacketGCKeyChallenge challenge{};TPacketCGKeyResponse response{};std::memcpy(&challenge,packet.data(),sizeof(challenge));
                 if(!cipher.Challenge(challenge,response)){Fail("KEY_EXCHANGE","No se pudo negociar una conexión segura.");return false;}if(!Queue(&response,sizeof(response)))return false;
@@ -1306,7 +1539,7 @@ struct GameClient::Impl {
                     // PHASE_DEAD keeps the main channel and arrives before
                     // GC_DEAD in the original server's CHARACTER::Dead.
                     if(state!=GameState::World||!cipher.active||!world.mainCharacterReady||!world.pointsReady){Fail("PROTOCOL_ERROR","Muerte recibida fuera del mundo.");return false;}
-                    combat.dead=true;movement.moving=false;++combat.deathPhases;++combat.revision;CancelMeleeCombo();ClearTargetSelection();
+                    combat.dead=true;movement.moving=false;++combat.deathPhases;++combat.revision;CancelMeleeCombo();DropTargetOnDeath();
                 }else if(phase==5){
                     const bool restart=state==GameState::World&&(combat.dead||revival.pending);
                     if((state!=GameState::Entering&&!restart) || !enterSent || !world.mainCharacterReady || !world.pointsReady){Fail("PROTOCOL_ERROR","Entrada al mundo recibida fuera de orden.");return false;}
@@ -1351,6 +1584,7 @@ struct GameClient::Impl {
                 Finish(GameState::Rejected,failure.c_str(),failure=="ALREADY"?"La cuenta ya está conectada.":failure=="NOID"?"La sesión caducó. Vuelve a entrar.":"El canal rechazó la sesión.");return false;
             }
         }
+        if(consumed)input.erase(input.begin(),input.begin()+consumed);
         return Connected();
     }
 };
@@ -1387,7 +1621,9 @@ bool GameClient::EnterWorld(){
     auto& a=*impl_;if(a.state!=State::Loading || !a.world.mainCharacterReady || !a.world.pointsReady || a.enterSent)return false;
     std::array<unsigned char,4> packet{};Write16(packet.data(),0x0204);Write16(packet.data()+2,packet.size());
     if(!a.Queue(packet.data(),packet.size()))return false;
-    a.enterSent=true;a.state=State::Entering;a.code="WORLD_ENTERING";a.message="Entrando al mundo...";a.deadline=Clock::now()+std::chrono::seconds(15);return true;
+    a.enterSent=true;a.state=State::Entering;a.code="WORLD_ENTERING";a.message="Entrando al mundo...";a.deadline=Clock::now()+std::chrono::seconds(15);
+    if(a.transfer.pending)a.transferDeadline=a.deadline;
+    return true;
 }
 bool GameClient::SendMove(std::int32_t x,std::int32_t y,float heading){return impl_->SendMovement(x,y,heading,false);}
 bool GameClient::SendStop(std::int32_t x,std::int32_t y,float heading){return impl_->SendMovement(x,y,heading,true);}
@@ -1399,18 +1635,104 @@ void GameClient::CancelBowAttack(){impl_->CancelBowAttack();}
 bool GameClient::SendBowAttack(std::uint32_t vid,std::uint32_t bowVnum){return impl_->SendBowAttack(vid,bowVnum);}
 bool GameClient::PickUpItem(std::uint32_t vid){return impl_->PickUpItem(vid);}
 const GameGroundItems& GameClient::GroundItems()const{return impl_->ground;}
-bool GameClient::ReviveHere(){return impl_->ReviveHere();}
+bool GameClient::ReviveHere(){return impl_->RequestRevival(false);}
+bool GameClient::ReviveAtTown(){return impl_->RequestRevival(true);}
 const GameRevival& GameClient::Revival()const{return impl_->revival;}
 bool GameClient::BeginMeleeCombo(std::uint32_t vid,unsigned step,float heading,m2::input::SwordStyle style){return impl_->BeginMeleeCombo(vid,step,heading,style);}
-bool GameClient::ResolveFreeMeleeImpact(std::uint32_t preferredVid){return impl_->ResolveFreeMeleeImpact(preferredVid);}
+bool GameClient::ResolveFreeMeleeImpact(std::uint32_t preferredVid,bool selectOnContact){return impl_->ResolveFreeMeleeImpact(preferredVid,selectOnContact);}
 bool GameClient::SyncMeleePosition(std::int32_t x,std::int32_t y,float heading){return impl_->SyncMeleePosition(x,y,heading);}
 void GameClient::CancelMeleeCombo(){impl_->CancelMeleeCombo();}
 const GameCombat& GameClient::Combat()const{return impl_->combat;}
 const std::deque<GameDamagePopup>& GameClient::DamagePopups()const{return impl_->damagePopups;}
 const std::deque<GameExperienceFlight>& GameClient::ExperienceFlights()const{return impl_->experienceFlights;}
+const std::deque<GameSkillFlight>& GameClient::LightningJumps()const{return impl_->lightningJumps;}
 const std::deque<GameFlameSpiritFlight>& GameClient::FlameSpiritFlights()const{return impl_->flameSpiritFlights;}
+const FieldState& GameClient::Field()const{return impl_->field;}
+const LadderState& GameClient::Ladder()const{return impl_->war;}
+bool GameClient::LadderRequest(LadderAction action,std::uint32_t id){return impl_->LadderRequest(action,id);}
+bool GameClient::TrainPet(unsigned role,unsigned slot,int rank){return impl_->TrainPet(role,slot,rank);}
+bool GameClient::FieldRequest(FieldAction action,std::uint32_t argument){return impl_->FieldRequest(action,argument);}
 bool GameClient::SendLocalChat(const std::string& text){return impl_->SendLocalChat(text);}
+const GameActor* GameClient::PendingDuel()const{return impl_->PendingDuel();}
 bool GameClient::RequestDuel(std::uint32_t vid){return impl_->RequestDuel(vid);}
+const PartyState& GameClient::Party()const{return impl_->party;}
+bool GameClient::InviteParty(std::uint32_t vid){return impl_->PartyAction(0x0701,vid);}
+bool GameClient::AnswerParty(std::uint32_t inviter,bool accept){return impl_->PartyAction(0x0702,inviter,accept);}
+bool GameClient::LeaveParty(){return impl_->PartyAction(0x0703,impl_->party.self);}
+bool GameClient::SendPartyChat(const std::string& text){return impl_->SendLocalChat(text,3);}
+unsigned GameClient::ShoutCooldownSeconds()const{return impl_->ShoutCooldownSeconds(Clock::now());}
+bool GameClient::SendShoutChat(const std::string& text){return impl_->SendLocalChat(text,6);}
+bool GameClient::SendGuildChat(const std::string& text){return impl_->SendLocalChat(text,4);}
+const SocialState& GameClient::Social()const{return impl_->social;}
+const ArenaResult* GameClient::LastArenaResult()const{
+    const auto& a=*impl_;
+    const auto& r=a.arenaResult;
+    return r.character&&a.state==State::World&&r.character==a.characters[a.selectedSlot].id&&
+           r.guild==a.social.guildId?&r:nullptr;
+}
+bool GameClient::RequestFriend(const std::string& peer){return impl_->FriendAction(peer,false);}
+bool GameClient::RemoveFriend(const std::string& peer){return impl_->FriendAction(peer,true);}
+bool GameClient::AnswerFriend(const std::string& peer,bool accept){return impl_->AnswerFriend(peer,accept);}
+bool GameClient::FoundGuild(const std::string& name){return impl_->FoundGuild(name);}
+std::uint16_t GameClient::GuildWarLetter(std::uint32_t rival)const{
+    const auto& s=Social();
+    const auto it=s.wars.find(rival);
+    if(!s.guildId||it==s.wars.end()||it->second.phase!=GuildWarPhase::Active||
+       (it->second.type!=1&&it->second.type!=2))return 0;
+    // The deployed quest sends a localized QUESTBUTTON with no stable numeric ID.
+    // Never substitute an unrelated quest or guess between two active wars.
+    for(const auto& other:s.wars)
+        if(other.first!=rival&&other.second.phase==GuildWarPhase::Active)return 0;
+    std::uint16_t letter=0;
+    for(const auto& entry:Quests().entries){
+        const auto& title=entry.second.letterTitle;
+        if(title!="Pedir permiso para entrar"&&title!="Pedir permiso para entrar ")continue;
+        if(letter)return 0;
+        letter=entry.first;
+    }
+    return letter;
+}
+std::string SocialState::WarAction(const std::string& command)const{
+    if(!leader||!guildId)return {};
+    const bool refuse=command.compare(0,7,"/nowar ")==0;
+    if(!refuse&&(command.compare(0,5,"/war ")!=0||command.size()<9||
+       command[command.size()-2]!=' '||command.back()<'0'||command.back()>'2'))return {};
+    const auto name=refuse?command.substr(7):command.substr(5,command.size()-7);
+    if(name.size()<2||name.size()>12||name==guildName||!std::all_of(name.begin(),name.end(),[](unsigned char c){
+        return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9');
+    }))return {};
+    bool incoming=false;
+    for(const auto& entry:wars){
+        if(!refuse&&entry.second.phase==GuildWarPhase::Active)return {};
+        const auto it=guildNames.find(entry.first);
+        if(it==guildNames.end()||it->second!=name)continue;
+        if(entry.second.phase!=GuildWarPhase::Received)return {};
+        if(!refuse&&entry.second.type!=unsigned(command.back()-'0'))return {};
+        incoming=true;
+    }
+    if(refuse&&!incoming)return {};
+    return std::string(refuse?"Rechazar":incoming?"Aceptar":"Declarar")+" guerra con "+name;
+}
+bool GameClient::SendGuildWarCommand(const std::string& command){return impl_->SendLocalChat(command,0,true);}
+bool GameClient::SetGuildGrade(std::uint32_t pid,unsigned grade){return impl_->SetGuildGrade(pid,grade);}
+const TradeState& GameClient::Trade()const{return impl_->trade;}
+bool GameClient::StartTrade(std::uint32_t vid){return impl_->StartTrade(vid);}
+bool GameClient::OfferItem(ItemPosition pos,const InventoryItem& expected,unsigned height){return impl_->OfferItem(pos,expected,height);}
+bool GameClient::OfferYang(unsigned amount){return impl_->OfferYang(amount);}
+const MarketState& GameClient::Market()const{return impl_->market;}
+bool GameClient::RequestStorage(){return impl_->MarketReady()&&impl_->MarketSend("/inventario almacen");}
+bool GameClient::UnlockStorage(const std::string& password){return impl_->UnlockStorage(password);}
+bool GameClient::CloseStorage(){return impl_->CloseStorage();}
+bool GameClient::MoveStorage(bool deposit,unsigned bag,unsigned slot,const InventoryItem& item){return impl_->MoveStorage(deposit,bag,slot,item);}
+bool GameClient::PublishShop(const std::string& title,const std::vector<ShopListing>& items){return impl_->PublishShop(title,items);}
+bool GameClient::VisitShop(std::uint32_t vid){return impl_->VisitShop(vid);}
+bool GameClient::EndShop(){return impl_->market.signs.count(impl_->world.vid)&&impl_->MarketSend("/close_shop");}
+bool GameClient::AcceptTrade(std::uint64_t revision){return impl_->AcceptTrade(revision);}
+bool GameClient::CancelTrade(){return impl_->trade.peer&&impl_->TradePacket(5);}
+bool GameClient::InviteGuild(std::uint32_t vid){return impl_->GuildAction(vid,-1);}
+bool GameClient::AnswerGuild(std::uint32_t id,bool accept){return impl_->GuildAction(id,accept);}
+bool GameClient::SendWhisper(const std::string& peer,const std::string& message){return impl_->SendWhisper(peer,message);}
+const std::deque<WhisperLine>& GameClient::Whispers()const{return impl_->whispers;}
 const std::deque<GameChatLine>& GameClient::ChatLines()const{return impl_->chatLines;}
 const GameSkills& GameClient::Skills()const{return impl_->skills;}
 bool GameClient::UseSelfSkill(unsigned id,float heading){return impl_->UseSelfSkill(id,heading,0);}
@@ -1439,7 +1761,7 @@ const GameSkillEffect* GameClient::SkillEffect(unsigned id)const{return impl_->S
 unsigned GameClient::SkillCastMs()const{return impl_->SkillCastMs();}
 bool GameClient::UpgradeSkill(unsigned id){return impl_->UpgradeSkill(id);}
 bool GameClient::PrepareWarriorCharge(std::uint32_t victim){return impl_->PrepareWarriorCharge(victim);}
-bool GameClient::BeginOffensiveSkill(unsigned id,std::uint32_t vid,float heading){return impl_->BeginOffensive(id,vid,heading);}
+bool GameClient::BeginOffensiveSkill(unsigned id,std::uint32_t vid,float heading,const std::vector<std::uint32_t>& visible){return impl_->BeginOffensive(id,vid,heading,visible);}
 double GameClient::OffensiveElapsed()const{
     return std::chrono::duration<double>(Clock::now()-impl_->offensiveStarted).count();
 }
@@ -1456,17 +1778,30 @@ bool GameClient::SyncQuickAttackWarp(std::uint32_t vid,std::uint32_t generation,
 bool GameClient::PulseOffensiveSkill(const std::vector<std::uint32_t>& visible,unsigned event){return impl_->PulseOffensive(visible,event);}
 void GameClient::CancelOffensiveSkill(){impl_->CancelOffensive();}
 const GameOffensiveSkill& GameClient::OffensiveSkill()const{return impl_->offensive;}
+bool GameClient::GiveTowerKey(unsigned vid,unsigned slot,const InventoryItem& item){return impl_->GiveTowerKey(vid,slot,item);}
 bool GameClient::ClickNpc(std::uint32_t vid){return impl_->ClickNpc(vid);}
 bool GameClient::AnswerDialogue(unsigned answer){return impl_->AnswerDialogue(answer);}
+bool GameClient::CancelDialogue(){return impl_->CancelDialogue();}
+bool GameClient::SubmitQuestText(std::uint32_t rev,const std::string& text){return impl_->SubmitQuestText(rev,text);}
+bool GameClient::SubmitQuestItem(std::uint32_t rev,unsigned cell,const InventoryItem& item){return impl_->SubmitQuestItem(rev,cell,item);}
 bool GameClient::CloseDialogue(){return impl_->CloseDialogue();}
 bool GameClient::CloseShop(){return impl_->CloseShop();}
 const GameNpcInteraction& GameClient::NpcInteraction()const{return impl_->npc;}
 const GameInventory& GameClient::Inventory()const{return impl_->inventory;}
+const WorkshopState& GameClient::Workshop()const{return impl_->workshop;}
+bool GameClient::AskSmith(unsigned vid,unsigned slot,const InventoryItem& expected,unsigned scrollSlot){return impl_->AskSmith(vid,slot,expected,scrollSlot);}
+bool GameClient::PrepareCraft(unsigned index){return impl_->PrepareCraft(index);}
+bool GameClient::ConfirmWorkshop(unsigned revision){return impl_->ConfirmWorkshop(revision);}
+void GameClient::CancelWorkshop(){impl_->CloseWorkshop();}
 bool GameClient::SyncInventory(){return impl_->SyncInventory();}
 bool GameClient::UseItem(ItemPosition pos,const InventoryItem& expected){return impl_->UseItem(pos,expected);}
+bool GameClient::SplitTradeStack(ItemPosition from,ItemPosition to,const InventoryItem& expected,unsigned amount){
+    return impl_->MoveItem(from,to,amount,&expected);
+}
 bool GameClient::MoveItem(ItemPosition from,ItemPosition to){return impl_->MoveItem(from,to);}
 bool GameClient::BuyShopItem(unsigned p,std::uint32_t v,std::uint32_t price){return impl_->BuyShopItem(p,v,price);}
-bool GameClient::QuoteSale(ItemPosition p){return impl_->QuoteSale(p);}
+bool GameClient::QuoteSale(ItemPosition p){return impl_->QuoteBatchSale({p});}
+bool GameClient::QuoteBatchSale(const std::vector<ItemPosition>& rows){return impl_->QuoteBatchSale(rows);}
 bool GameClient::ConfirmSale(std::uint32_t token){return impl_->ConfirmSale(token);}
 bool GameClient::SortInventory(){return impl_->SortInventory();}
 bool GameClient::ExpandInventory(unsigned rank){return impl_->ExpandInventory(rank);}
@@ -1492,6 +1827,11 @@ bool GameClient::DeleteCharacter(std::uint8_t slot,const std::string& social){
     a.operation=Impl::Operation::Delete;a.operationSlot=slot;a.state=State::ManagingCharacter;a.code="CHARACTER_DELETING";a.message="Eliminando el personaje...";a.deadline=Clock::now()+std::chrono::seconds(15);return true;
 }
 void GameClient::Poll(){
+    if(impl_->trade.waiting&&Clock::now()>impl_->tradeDeadline){
+        impl_->trade.waiting=false;impl_->trade.unsupported=true;impl_->trade.revision=++impl_->tradeSerial;
+    }
+    if(impl_->social.invitation&&Clock::now()>=impl_->guildDeadline){impl_->social.invitation=0;impl_->social.invitedBy.clear();}
+    if(impl_->party.inviter&&Clock::now()>=impl_->inviteUntil){impl_->party.inviter=0;++impl_->party.revision;}
     impl_->CheckSkills();impl_->CheckOffensive();
     auto& a=*impl_;if(!a.Connected())return;
     if(a.transfer.pending && Clock::now()>=a.transferDeadline){a.Fail("WORLD_TRANSFER_TIMEOUT","El traslado tardó demasiado. Vuelve a entrar.");return;}
@@ -1499,6 +1839,7 @@ void GameClient::Poll(){
         if(a.transferApproved && Clock::now()>=a.reconnectAt)a.ConnectTransport(a.transfer.port,10000);
         return;
     }
+    a.CheckWorkshop();
     a.CheckQuestRoute();
     if(a.attributeUpgrade.state==AttributeUpgrade::Pending && Clock::now()>=a.attributeUpgrade.deadline)
         a.attributeUpgrade.state=AttributeUpgrade::Unconfirmed;
@@ -1527,10 +1868,12 @@ void GameClient::Poll(){
     if(FD_ISSET(a.socket,&errors)){a.Fail("SOCKET_ERROR","Falló la conexión con el servidor.");return;}
     if(FD_ISSET(a.socket,&readable))for(unsigned attempt=0;attempt<8 && a.Connected();++attempt){
         std::array<unsigned char,4096> buffer{};
-        const int count=::recv(a.socket,reinterpret_cast<char*>(buffer.data()),static_cast<int>(buffer.size()),0);
+        // Leave subsequent frames in TCP until Parse frees the current frame.
+        if(a.input.size()>=MaxBuffer){a.Fail("BUFFER_LIMIT","El servidor envió demasiados datos.");return;}
+        const auto capacity=std::min(buffer.size(),MaxBuffer-a.input.size());
+        const int count=::recv(a.socket,reinterpret_cast<char*>(buffer.data()),static_cast<int>(capacity),0);
         if(count==0){a.Fail("DISCONNECTED","El servidor cerró la conexión.");return;}
         if(count<0){if(!WouldBlock())a.Fail("SOCKET_ERROR","No se pudo recibir la respuesta.");break;}
-        if(a.input.size()+static_cast<std::size_t>(count)>MaxBuffer){a.Fail("BUFFER_LIMIT","El servidor envió demasiados datos.");return;}
         if(a.cipher.active)a.cipher.Apply(buffer.data(),count,false);
         a.input.insert(a.input.end(),buffer.begin(),buffer.begin()+count);
         if(!a.Parse())return;

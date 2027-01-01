@@ -7,6 +7,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 namespace {
 using Bytes=std::vector<std::uint8_t>;using Scene=m2::world::TerrainScene;using Point=m2::world::TerrainPoint;
@@ -18,7 +19,7 @@ Bytes Text(const std::string& text){return {text.begin(),text.end()};}
 Bytes Image(){Bytes b(136);Put32(b,0,0x20534444);Put32(b,4,124);Put32(b,8,0x1007);Put32(b,12,4);Put32(b,16,4);Put32(b,76,32);Put32(b,80,4);Put32(b,84,0x31545844);Put32(b,108,0x1000);Put16(b,128,0xf800);return b;}
 std::string Prefix(unsigned x,unsigned y){char code[16];std::snprintf(code,sizeof(code),"%06u",x*1000+y);return std::string("OutdoorA1.pck/metin2_map_a1/")+code+"/";}
 struct Fixture {
-    std::map<std::string,Bytes> files;mutable unsigned reads=0;
+    std::map<std::string,Bytes> files;std::multiset<std::string> reads;
     Fixture(){
         files["root.pck/atlasinfo.txt"]=Text("metin2_map_a1 409600 896000 4 5\n");
         files["OutdoorA1.pck/metin2_map_a1/setting.txt"]=Text("ScriptType MapSetting\nCellScale 200\nHeightScale 0.5\nMapSize 4 5\nBasePosition 409600 896000\n");
@@ -29,7 +30,7 @@ struct Fixture {
             files[prefix+"tile.raw"].resize(258*258);files[prefix+"minimap.dds"]=Image();
         }
     }
-    m2::world::ResourceReader Reader(){return [this](const auto& pack,const auto& entry,auto& out,auto& error){++reads;const auto it=files.find(pack+"/"+entry);if(it==files.end()){error="missing";return false;}out=it->second;return true;};}
+    m2::world::ResourceReader Reader(){return [this](const auto& pack,const auto& entry,auto& out,auto& error){reads.insert(pack+"/"+entry);const auto it=files.find(pack+"/"+entry);if(it==files.end()){error="missing";return false;}out=it->second;return true;};}
     void Block(unsigned cellX,unsigned cellY,unsigned x,unsigned y){files.at(Prefix(cellX,cellY)+"attr.atr").at(6+y*256+x)=1;}
 };
 void Contracts(){
@@ -50,8 +51,13 @@ void Contracts(){
     Check(scene.Path(start,goal,path,error,edge)&&path.size()>3,"Object wall did not force a route detour");
     Point edgePrevious=start;for(auto p:path){Check(edge(edgePrevious,p),"A* edge crossed an object wall");edgePrevious=p;}
     Check(!scene.Path({2*S+10.f,2*S+550.f},{2*S+20.f,2*S+550.f},path,error,[](Point,Point){return false;}),"Exact short path skipped object collision");
+    f.reads.clear();
     Check(scene.Update(f.Reader(),BX+2*S+20,BY+2*S+500,error),error);
-    Check(f.reads-reads==18&&scene.Cells().size()==9&&scene.Center().cellX==2,"update should load exactly three cells");
+    // The atlas and map settings stay cached while only the east column enters the window.
+    std::multiset<std::string> expected;
+    for(unsigned y=1;y<=3;++y)
+        for(auto file:{"height.raw","attr.atr","tile.raw","minimap.dds"})expected.insert(Prefix(3,y)+file);
+    Check(f.reads==expected&&scene.Cells().size()==9&&scene.Center().cellX==2,"update should read only the three new cells");
     Check(scene.Cells().at({1,2}).vertices.data()==retained&&scene.Cells().find({0,2})==scene.Cells().end(),"retained buffer copied or old cell not evicted");
     const auto second=scene.Revision();const auto* central=scene.Center().vertices.data();
     f.files.erase(Prefix(1,4)+"height.raw");

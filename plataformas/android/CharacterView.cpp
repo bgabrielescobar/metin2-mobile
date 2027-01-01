@@ -1,4 +1,5 @@
 #include "CharacterView.h"
+#include <m2/model/GpuPose.h>
 #include "DynamicShadowView.h"
 #include "EffectGlState.h"
 #include <m2/assets/TextureDecoder.h>
@@ -24,18 +25,19 @@ void Enabled(GLenum state,GLboolean value){if(value)glEnable(state);else glDisab
 // d3dlite caches GL state. Each scope restores the state its operation writes.
 struct ArrayBufferBinding {
     GLint buffer=0;
-    ArrayBufferBinding(){glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);}
+    explicit ArrayBufferBinding(bool world=false){if(!world)glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);}
     ~ArrayBufferBinding(){glBindBuffer(GL_ARRAY_BUFFER,buffer);}
 };
 struct VertexBindings {
     ArrayBufferBinding array;
     GLint vao=0;
-    VertexBindings(){glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);}
+    explicit VertexBindings(bool world=false):array(world){if(!world)glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao);}
     ~VertexBindings(){glBindVertexArray(vao);} // The VAO also restores its index buffer.
 };
 struct TextureUnitZeroBinding {
     GLint active=0,texture=0,sampler=0;
-    TextureUnitZeroBinding(){
+    explicit TextureUnitZeroBinding(bool world=false){
+        if(world){active=GL_TEXTURE0;return;}
         glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
         glActiveTexture(GL_TEXTURE0);
         glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);
@@ -64,30 +66,42 @@ std::array<float,16> ModelMatrix(const std::array<float,3>& position,float angle
     return {c,s,0,0,-s,c,0,0,0,0,1,0,position[0],position[1],position[2],1};
 }
 }
-CharacterView::DrawPass::DrawPass(int width,int height){
+CharacterView::DrawPass::DrawPass(int width,int height,const m2fxgl::State* entry){
     if(width<=0||height<=0||eglGetCurrentContext()==EGL_NO_CONTEXT)return;
     width_=width;
     height_=height;
-    glGetIntegerv(GL_CURRENT_PROGRAM,&program_);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao_);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array_);
-    glGetIntegerv(GL_ACTIVE_TEXTURE,&activeTexture_);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture_);
-    glGetIntegerv(GL_SAMPLER_BINDING,&sampler_);
-    glGetIntegerv(GL_VIEWPORT,viewport_);
-    glGetIntegerv(GL_DEPTH_FUNC,&depthFunction_);
-    glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask_);
-    glGetBooleanv(GL_COLOR_WRITEMASK,colorMask_);
-    glGetFloatv(GL_DEPTH_RANGE,depthRange_);
-    depth_=glIsEnabled(GL_DEPTH_TEST);
-    blend_=glIsEnabled(GL_BLEND);
-    cull_=glIsEnabled(GL_CULL_FACE);
-    scissor_=glIsEnabled(GL_SCISSOR_TEST);
-    stencil_=glIsEnabled(GL_STENCIL_TEST);
-    discard_=glIsEnabled(GL_RASTERIZER_DISCARD);
-    offset_=glIsEnabled(GL_POLYGON_OFFSET_FILL);
-
+    if(entry){
+        program_=entry->program;vao_=entry->vao;array_=entry->array;
+        activeTexture_=entry->active;texture_=entry->texture;sampler_=entry->sampler;
+        std::copy_n(entry->viewport,4,viewport_);
+        std::copy_n(entry->colorMask,4,colorMask_);
+        std::copy_n(entry->depthRange,2,depthRange_);
+        depthFunction_=entry->depthFunction;depthMask_=entry->depthMask;
+        depth_=entry->depth;blend_=entry->blend;cull_=entry->cull;
+        scissor_=entry->scissorTest;stencil_=entry->stencil;
+        discard_=entry->discard;offset_=entry->offset;
+        glActiveTexture(GL_TEXTURE0);
+    }else{
+        glGetIntegerv(GL_CURRENT_PROGRAM,&program_);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&vao_);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&array_);
+        glGetIntegerv(GL_ACTIVE_TEXTURE,&activeTexture_);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture_);
+        glGetIntegerv(GL_SAMPLER_BINDING,&sampler_);
+        glGetIntegerv(GL_VIEWPORT,viewport_);
+        glGetIntegerv(GL_DEPTH_FUNC,&depthFunction_);
+        glGetBooleanv(GL_DEPTH_WRITEMASK,&depthMask_);
+        glGetBooleanv(GL_COLOR_WRITEMASK,colorMask_);
+        glGetFloatv(GL_DEPTH_RANGE,depthRange_);
+        depth_=glIsEnabled(GL_DEPTH_TEST);
+        blend_=glIsEnabled(GL_BLEND);
+        cull_=glIsEnabled(GL_CULL_FACE);
+        scissor_=glIsEnabled(GL_SCISSOR_TEST);
+        stencil_=glIsEnabled(GL_STENCIL_TEST);
+        discard_=glIsEnabled(GL_RASTERIZER_DISCARD);
+        offset_=glIsEnabled(GL_POLYGON_OFFSET_FILL);
+    }
     glViewport(0,0,width,height);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
@@ -175,6 +189,11 @@ struct CharacterView::Impl {
                     const m2::model::FrameSample&,int width,int height,const std::array<float,16>* attachment,
                     const std::array<float,3>& tint,const Transition&,bool skeletal=false,const DrawPass* pass=nullptr);
     bool ShadowSample(const std::string&,const DynamicShadowPass&,const std::array<float,3>&,float,const m2::model::FrameSample&,const std::array<float,16>* attachment,const Transition&,bool skeletal=false);
+    static void UploadPacked(const m2::model::ModelData& data,std::size_t offset,std::size_t bytes){
+        m2::model::PackPoseRange(data.poses.data(),offset,bytes,[](auto start,auto size,const auto* block){
+            glBufferSubData(GL_ARRAY_BUFFER,start,size,block);
+        });
+    }
     // The caller owns the GL state scope and has validated this clip.
     bool UploadPoseBuffer(const std::string& name,const m2::model::ModelData& data,std::string& error){
         const auto [entry,inserted]=poseBuffers.emplace(name,0);
@@ -183,7 +202,8 @@ struct CharacterView::Impl {
         glGenBuffers(1,&poses);
         if(poses){
             glBindBuffer(GL_ARRAY_BUFFER,poses);
-            glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::PoseVertex),data.poses.data(),GL_STATIC_DRAW);
+            glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::GpuPose),nullptr,GL_STATIC_DRAW);
+            UploadPacked(data,0,data.poses.size()*sizeof(m2::model::PoseVertex));
         }
         const auto status=glGetError();
         if(!poses||status!=GL_NO_ERROR){
@@ -198,6 +218,7 @@ struct CharacterView::Impl {
     void UpdateStats(){
         stats.motion=animations.Current();stats.motionChanges=animations.Changes();
         stats.animations=static_cast<std::uint32_t>(animations.Count());stats.poseBytes=animations.PoseBytes();
+        stats.staticPoseGpuBytes=stats.poseBytes/sizeof(m2::model::PoseVertex)*sizeof(m2::model::GpuPose);
         if(const auto* clip=animations.CurrentClip()){stats.frames=clip->frames;stats.duration=clip->duration;}
     }
     void Destroy(){
@@ -407,7 +428,8 @@ bool CharacterView::LoadDecoded(const m2::model::ModelData& data,const DecodedTe
 }
 CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& view,ClipModels& clips,
     std::size_t idleIndex,DecodedTextures& images,const std::vector<bool>& cutouts,
-    std::size_t maxBytes,std::string& error){
+    std::size_t maxBytes,std::string& error,const m2fxgl::State* entry){
+    const bool world=entry&&entry->WorldSurface();
     auto& idle=clips[idleIndex].second;
     constexpr std::size_t MaxBlocks=8;
     std::size_t blocks=0;
@@ -425,7 +447,7 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
             const auto bytes=std::min(maxBytes,end-geometryOffset_);
             const auto offset=indices?geometryOffset_-uvBytes:geometryOffset_;
             const auto kind=indices?GeometryBuffer::Indices:GeometryBuffer::TexCoords;
-            if(!view.UploadGeometryChunk(kind,idle,offset,bytes,error))return UploadProgress::Failed;
+            if(!view.UploadGeometryChunk(kind,idle,offset,bytes,error,world))return UploadProgress::Failed;
             geometryOffset_+=bytes;
             consume(bytes);
         }
@@ -444,7 +466,7 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
         }
         const auto rows=static_cast<unsigned>(std::min(maxBytes/rowBytes,std::size_t(image.height-textureRow_)));
         if(!rows)return UploadProgress::Pending;
-        if(!view.UploadTextureRows(image,textureRow_,rows,texture_,error))return UploadProgress::Failed;
+        if(!view.UploadTextureRows(image,textureRow_,rows,texture_,error,world))return UploadProgress::Failed;
         textureRow_+=rows;
         consume(rows*rowBytes);
         if(textureRow_==image.height){
@@ -463,7 +485,7 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
         auto& [name,data]=clips[clip_];
         const auto size=data.poses.size()*sizeof(m2::model::PoseVertex);
         const auto bytes=std::min(maxBytes,size-poseOffset_);
-        if(!view.UploadPoseChunk(name,data,poseOffset_,bytes,error))return UploadProgress::Failed;
+        if(!view.UploadPoseChunk(name,data,poseOffset_,bytes,error,world))return UploadProgress::Failed;
         poseOffset_+=bytes;
         consume(bytes);
         if(poseOffset_==size){
@@ -480,7 +502,7 @@ CharacterView::UploadProgress CharacterView::UploadBatch::Step(CharacterView& vi
     return UploadProgress::Complete;
 }
 bool CharacterView::UploadGeometryChunk(GeometryBuffer kind,const m2::model::ModelData& data,std::size_t offset,
-                                        std::size_t bytes,std::string& error){
+                                        std::size_t bytes,std::string& error,bool world){
     auto& a=*impl_;
     const bool indices=kind==GeometryBuffer::Indices;
     const auto total=indices?data.indices.size()*sizeof(std::uint32_t):data.texCoords.size()*sizeof(m2::model::TexCoord);
@@ -488,7 +510,7 @@ bool CharacterView::UploadGeometryChunk(GeometryBuffer kind,const m2::model::Mod
         error="Bloque de geometría del actor inválido.";
         return false;
     }
-    VertexBindings bindings;
+    VertexBindings bindings(world);
     glBindVertexArray(a.vao);
     const GLenum target=indices?GL_ELEMENT_ARRAY_BUFFER:GL_ARRAY_BUFFER;
     glBindBuffer(target,indices?a.indices:a.uv);
@@ -501,7 +523,7 @@ bool CharacterView::UploadGeometryChunk(GeometryBuffer kind,const m2::model::Mod
     return true;
 }
 bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,unsigned firstRow,unsigned rows,
-                                      unsigned& texture,std::string& error){
+                                      unsigned& texture,std::string& error,bool world){
     auto& a=*impl_;
     const auto rowBytes=std::uint64_t(image.width)*4;
     const bool continuing=firstRow!=0;
@@ -510,8 +532,8 @@ bool CharacterView::UploadTextureRows(const m2::assets::DecodedTexture& image,un
         error="Bloque de textura del actor inválido.";
         return false;
     }
-    TextureUnitZeroBinding textures;
-    m2fxgl::TextureUnpackState unpack;
+    TextureUnitZeroBinding textures(world);
+    m2fxgl::TextureUnpackState unpack(world);
     if(!continuing){
         GLint limit=0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE,&limit);
@@ -549,14 +571,14 @@ bool CharacterView::FinishPreparedMaterials(const std::vector<m2::model::Materia
     return true;
 }
 bool CharacterView::UploadPoseChunk(const std::string& name,const m2::model::ModelData& data,std::size_t offset,
-                                    std::size_t bytes,std::string& error){
+                                    std::size_t bytes,std::string& error,bool world){
     auto& a=*impl_;
     const auto total=data.poses.size()*sizeof(m2::model::PoseVertex);
     if(!a.program||!a.program->MatchesContext()||!bytes||offset>total||bytes>total-offset){
         error="Bloque de poses del actor inválido.";
         return false;
     }
-    ArrayBufferBinding binding;
+    ArrayBufferBinding binding(world);
     auto entry=a.poseBuffers.find(name);
     if(offset==0){
         const auto [created,inserted]=a.poseBuffers.emplace(name,0);
@@ -565,7 +587,7 @@ bool CharacterView::UploadPoseChunk(const std::string& name,const m2::model::Mod
         glGenBuffers(1,&entry->second);
         if(entry->second){
             glBindBuffer(GL_ARRAY_BUFFER,entry->second);
-            glBufferData(GL_ARRAY_BUFFER,total,nullptr,GL_STATIC_DRAW);
+            glBufferData(GL_ARRAY_BUFFER,data.poses.size()*sizeof(m2::model::GpuPose),nullptr,GL_STATIC_DRAW);
         }
     }else if(entry!=a.poseBuffers.end()){
         glBindBuffer(GL_ARRAY_BUFFER,entry->second);
@@ -574,8 +596,7 @@ bool CharacterView::UploadPoseChunk(const std::string& name,const m2::model::Mod
         error="No se pudo reservar el buffer de poses del actor.";
         return false;
     }
-    const auto* source=reinterpret_cast<const unsigned char*>(data.poses.data())+offset;
-    glBufferSubData(GL_ARRAY_BUFFER,offset,bytes,source);
+    Impl::UploadPacked(data,offset,bytes);
     if(glGetError()!=GL_NO_ERROR){error="No se pudo subir el bloque de poses del actor.";return false;}
     return true;
 }
@@ -735,14 +756,15 @@ bool CharacterView::Impl::SampleExternalClip(const std::string& name,double seco
     return clip&&seconds>=0&&m2::model::SampleExternalFrames(clip->frames,clip->duration,seconds,loop,sample);
 }
 void CharacterView::Impl::BindPose(GLuint buffer,const m2::model::FrameSample& sample,unsigned first,unsigned second,bool normals)const{
-    const auto stride=sizeof(m2::model::PoseVertex);
+    const bool packed=buffer!=localBuffer;
+    const auto stride=packed?sizeof(m2::model::GpuPose):sizeof(m2::model::PoseVertex);
     const auto a=std::size_t(sample.first)*stats.vertices*stride,b=std::size_t(sample.second)*stats.vertices*stride;
     glBindBuffer(GL_ARRAY_BUFFER,buffer);
     glVertexAttribPointer(first,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(a));
     glVertexAttribPointer(second,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(b));
     if(normals){
-        glVertexAttribPointer(first+1,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(a+12));
-        glVertexAttribPointer(second+1,3,GL_FLOAT,GL_FALSE,stride,reinterpret_cast<void*>(b+12));
+        glVertexAttribPointer(first+1,3,packed?GL_BYTE:GL_FLOAT,packed?GL_TRUE:GL_FALSE,stride,reinterpret_cast<void*>(a+12));
+        glVertexAttribPointer(second+1,3,packed?GL_BYTE:GL_FLOAT,packed?GL_TRUE:GL_FALSE,stride,reinterpret_cast<void*>(b+12));
     }
 }
 void CharacterView::Impl::BindTransition(const Transition& transition,GLint alpha,GLint weight,bool normals)const{
@@ -830,15 +852,15 @@ bool CharacterView::Impl::DrawSample(const std::string& name,const std::array<fl
     if(!pass)pass=&standalone.emplace(width,height);
     if(!pass->Matches(width,height))return false;
     const auto& shader=*a.program;
-    glUseProgram(shader.id);
-    shader.fog.Bind(a.fog);
-    shader.lighting.Bind(a.light);
-    glUniformMatrix4fv(shader.camera,1,GL_FALSE,worldToClip.data());
+    const auto changes=pass->uniforms_.Update(shader.id,a.fog,a.light,worldToClip);
+    if(changes.program){glUseProgram(shader.id);glUniform1i(shader.diffuse,0);}
+    if(changes.fog)shader.fog.Bind(a.fog);
+    if(changes.light)shader.lighting.Bind(a.light);
+    if(changes.camera)glUniformMatrix4fv(shader.camera,1,GL_FALSE,worldToClip.data());
     auto model=ModelMatrix(position,headingDegrees);
     if(attachment)model=m2::model::ComposeAttachment(model,*attachment);
     glUniformMatrix4fv(shader.model,1,GL_FALSE,model.data());
     glUniform1f(shader.blend,skeletal?0.f:sample.alpha);
-    glUniform1i(shader.diffuse,0);
     glUniform3fv(shader.tint,1,tint.data());
     glBindVertexArray(a.vao);
     const Transition active=skeletal?Transition{}:transition;

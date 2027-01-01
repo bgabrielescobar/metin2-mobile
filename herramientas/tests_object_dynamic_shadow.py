@@ -15,7 +15,12 @@ class ObjectDynamicShadowContracts(unittest.TestCase):
     def test_receiver_uses_original_world_position_and_shared_projection(self):
         self.assertIn('vec4 world=model*vec4(position,1.0)', self.view)
         self.assertIn('dynamicUV=(dynamicMatrix*world).xy', self.view)
-        self.assertIn('objectView.SetDynamicShadow(ok?dynamicShadow.Texture():0,dynamicShadow.Pass().projection.texture)', self.resources)
+        self.assertIn('const auto& pass=dynamicShadow.Pass()', self.resources)
+        # Limited cadence skips diagnostic readback, but still publishes the shadow texture.
+        self.assertIn('if(dynamicShadow.End(qaTerrainControls&&!shadowCadence.limited))texture=dynamicShadow.Texture()', self.resources)
+        self.assertIn('shadowReusable=texture!=0', self.resources)
+        for view in ('terrainView', 'objectView'):
+            self.assertIn(view+'.SetDynamicShadow(texture,pass.projection.texture)', self.resources)
 
     def test_receiver_modulates_before_fog_with_white_fog_equivalent(self):
         self.assertIn('vec3 base=texel.rgb*light', self.view)
@@ -38,9 +43,6 @@ class ObjectDynamicShadowContracts(unittest.TestCase):
         self.assertIn('if(a.dynamicTexture)++a.stats.dynamicShadowDraws', self.view)
         self.assertIn('dynamic_shadow_object_draws', self.resources)
 
-    def test_android_version_identifies_receiver_build(self):
-        manifest = (PROJECT / 'plataformas/android/AndroidManifest.xml').read_text(encoding='utf-8')
-        self.assertIn('android:versionCode="238" android:versionName="1.0.136"', manifest)
 
 
 if __name__ == '__main__':

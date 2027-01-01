@@ -18,7 +18,7 @@ struct GameGroundItems {
     std::deque<GroundReward> recentRewards;
 };
 struct GameRevival {
-    bool pending=false;
+    bool pending=false,atTown=false;
     std::uint32_t requestsQueued=0,requestsSent=0,closeCommands=0,confirmed=0,timeouts=0,revision=0;
 };
 }

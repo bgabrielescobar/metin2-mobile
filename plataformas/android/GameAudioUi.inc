@@ -91,7 +91,11 @@
     }
 
     static std::string GradedCueName(const std::string& clip,unsigned id,unsigned grade){
-        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId||id==m2::net::RollingDaggerSkillId||id==m2::net::PoisonCloudSkillId))
+        if(id==m2::net::LightningClawSkillId)return grade?"pokroe_"+std::to_string(grade+1):"pokroe";
+        if(id==m2::net::LightningCallSkillId)return grade?"byeorak_"+std::to_string(grade+1):"byeorak";
+        if(id==m2::net::DragonRoarSkillId)return grade?"paeryong_"+std::to_string(grade+1):"paeryong";
+        if(id==m2::net::DragonShotSkillId)return grade?"yongpa_"+std::to_string(grade+1):"yongpa";
+        if(grade&&(id==m2::net::ThreeWayCut||id==m2::net::WarriorCharge||id==m2::net::QuickAttackSkillId||id==m2::net::RollingDaggerSkillId||id==m2::net::PoisonCloudSkillId||id==m2::net::ArrowShowerSkillId||id==m2::net::PoisonArrowSkillId))
             return clip+"_"+std::to_string(grade+1);
         return clip;
     }
@@ -109,11 +113,12 @@
         soundAnimation=clip;nextAnimationSound=0;soundAnimationStarted=modelSeconds;
     }
 
-    bool PlayNearbyGameSound(unsigned clip,float gain){
+    bool PlayNearbyGameSound(unsigned clip,m2audio::NearbyMix mix){
+        if(!(mix.gain>0))return false;
         m2::android::JavaCall call(activity);
         if(!call.type)return false;
-        const auto method=call.env->GetMethodID(call.type,"playNearbyGameSound","(IF)V");
-        if(method)call.env->CallVoidMethod(activity->clazz,method,static_cast<jint>(clip),static_cast<jfloat>(gain));
+        const auto method=call.env->GetMethodID(call.type,"playNearbyGameSound","(IFF)V");
+        if(method)call.env->CallVoidMethod(activity->clazz,method,static_cast<jint>(clip),static_cast<jfloat>(mix.gain),static_cast<jfloat>(mix.pan));
         return call.Result("playNearbyGameSound","M2Audio")&&method;
     }
 
@@ -239,12 +244,10 @@
         unsigned remaining=4;
         const auto play=[&](unsigned clip,double x,double y){
             if(!remaining)return false;
-            constexpr double nearDistance=300.,farDistance=1800.;
-            const auto distance=std::hypot(playerX-x,playerY-y);
-            if(distance>=farDistance)return false;
-            const auto gain=.65f*float(std::min((farDistance-distance)/(farDistance-nearDistance),1.));
+            const auto mix=m2audio::Nearby(x-playerX,y-playerY,terrainView.WorldToClip());
+            if(!mix.gain)return false;
             --remaining;
-            return PlayNearbyGameSound(clip,gain);
+            return PlayNearbyGameSound(clip,mix);
         };
         for(const auto& [vid,actor]:game.Actors()){
             const auto& swing=actor.basicSwing;
@@ -276,10 +279,10 @@
                     else remoteWarriorSoundRequests+=requests;
                 }
             }else if(const auto& cast=actor.meleeSkill;
-                     cast.skill==m2::net::FlameStrikeSkillId||cast.skill==m2::net::DragonSwirlSkillId){
+                     cast.skill==m2::net::FlameStrikeSkillId||cast.skill==m2::net::DragonSwirlSkillId||cast.skill==m2::net::DragonShotSkillId||cast.skill==m2::net::DragonRoarSkillId||cast.skill==m2::net::LightningCallSkillId){
                 const auto age=std::uint32_t(now-cast.startedMs);
-                if(age>=1500u||actor.dead||actor.stunned)continue;
-                if(const auto* cues=AnimationSoundCues(actor.race,OriginalClassSkillMotion(cast.skill))){
+                if(age>=m2::net::OffensiveSkillRule(cast.skill)->recoveryMs||actor.dead||actor.stunned)continue;
+                if(const auto* cues=AnimationSoundCues(actor.race,GradedCueName(OriginalClassSkillMotion(cast.skill),cast.skill,cast.grade))){
                     auto& sound=RemoteSoundCursor(vid,actor.generation,cast.startedMs,cast.skill);
                     remoteClassSoundRequests+=ConsumeSoundCues(*cues,sound.next,age/1000.,[&](unsigned clip){
                         return play(clip,cast.x,cast.y);
@@ -303,6 +306,15 @@
                     SeekLoopSound(*cues,frame,cursor.loopPass,cursor.next);
                     remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,frame.clipTime,[&](unsigned clip){
                         return play(clip,cast.x,cast.y);
+                    });
+                }
+            }else if(const auto& claw=actor.classProjectile;claw.skill==m2::net::LightningClawSkillId){
+                const auto age=std::uint32_t(now-claw.startedMs);
+                if(age>=1500||actor.dead||actor.stunned||claw.poseInterrupted)continue;
+                if(const auto* cues=AnimationSoundCues(actor.race,GradedCueName("shoot",claw.skill,claw.grade))){
+                    auto& cursor=RemoteSoundCursor(vid,actor.generation,claw.startedMs,claw.skill);
+                    remoteClassSoundRequests+=ConsumeSoundCues(*cues,cursor.next,age/1000.,[&](unsigned clip){
+                        return play(clip,claw.x,claw.y);
                     });
                 }
             }else if(const auto event=RemoteClassSound(actor,now)){
@@ -331,10 +343,9 @@
         auto& cursor=remoteBowSteps[actor.vid];
         if(cursor.generation!=actor.generation){cursor.generation=actor.generation;cursor.sound.Reset();}
         cursor.sound.Consume(*cues,frame.elapsed,track->second.bones.duration,[&](unsigned sample){
-            const double distance=std::hypot(GlobalX()-pose.x,GlobalY()-pose.y);
-            if(!remoteBowStepBudget||distance>=1800.)return false;
-            const float gain=.65f*float(std::min((1800.-distance)/1500.,1.));
-            if(!PlayNearbyGameSound(sample,gain))return false;
+            if(!remoteBowStepBudget)return false;
+            const auto mix=m2audio::Nearby(double(pose.x)-GlobalX(),double(pose.y)-GlobalY(),terrainView.WorldToClip());
+            if(!PlayNearbyGameSound(sample,mix))return false;
             --remoteBowStepBudget;return true;
         });
     }

@@ -1,5 +1,5 @@
 // Original static weapon mesh transformed by the body's sampled equip bones.
-    std::set<std::uint32_t> shamanWeapons;
+    std::set<std::uint32_t> shamanWeapons,shamanFans;
     bool LoadShamanWeapons(){
         std::vector<std::uint8_t> bytes;
         std::string error;
@@ -8,16 +8,17 @@
         doc.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(doc.HasParseError()||!doc.IsObject()||!doc.HasMember("format")||!doc["format"].IsString()||
            std::string(doc["format"].GetString())!="m2shaman-weapons-v1")return false;
-        std::set<std::uint32_t> items;
+        std::set<std::uint32_t> items,fans;
         for(const auto* kind:{"bells","fans"}){
             if(!doc.HasMember(kind)||!doc[kind].IsArray()||doc[kind].Empty()||doc[kind].Size()>20000)return false;
             for(const auto& entry:doc[kind].GetArray()){
                 if(!entry.IsUint())return false;
+                if(std::string_view(kind)=="fans")fans.insert(entry.GetUint());
                 const auto weapon=weaponCatalog.find(entry.GetUint());
                 if(weapon==weaponCatalog.end()||weapon->second.hands!=1||!items.insert(entry.GetUint()).second)return false;
             }
         }
-        shamanWeapons=std::move(items);
+        shamanWeapons=std::move(items);shamanFans=std::move(fans);
         return true;
     }
     bool LoadWeaponCatalog(){
@@ -26,7 +27,7 @@
         rapidjson::Document d;d.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
         if(d.HasParseError()||!d.IsObject()||!d.HasMember("format")||!d["format"].IsString()||std::string(d["format"].GetString())!="m2weapons-v1"||
             !d.HasMember("models")||!d["models"].IsObject()||d["models"].MemberCount()>512||!d.HasMember("items")||!d["items"].IsArray()||d["items"].Size()>20000)return false;
-        weaponCatalog.clear();weaponModels.clear();shamanWeapons.clear();
+        weaponCatalog.clear();weaponModels.clear();shamanWeapons.clear();shamanFans.clear();
         const auto hex=[](const std::string& s){return s.size()==16&&std::all_of(s.begin(),s.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});};
         for(auto i=d["models"].MemberBegin();i!=d["models"].MemberEnd();++i){const std::string key=i->name.GetString();
             if(!hex(key)||!i->value.IsObject()||!i->value.HasMember("file")||!i->value["file"].IsString()||std::string(i->value["file"].GetString())!="models/"+key+".m2model")return false;
@@ -212,14 +213,18 @@
         }
         return true;
     }
-    LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose,const CharacterView::PreparedPose& animation)const{
+    LocalWeaponFrame SampleLocalWeaponFrame(const LocalRenderPose& pose,const CharacterView::PreparedPose& animation,
+                                            const std::string& mountedGait={})const{
         LocalWeaponFrame frame;
         if(!weaponView.HasModel(weaponKey)||weaponTracks.size()<3||!LocalWeaponEquipped())return frame;
         const auto& sample=animation.Sample();
         frame.sampledFrame=sample.first;
         for(unsigned hand=0;hand<2;++hand)if(weaponHands&(1u<<hand)){
             m2::model::Matrix4 local;
-            if(!SampleWeaponAttachment(hand,sample,local,&animation))continue;
+            if(!mountedGait.empty()){
+                const auto track=weaponTracks.find("ride_"+mountedGait);
+                if(track==weaponTracks.end()||!m2::model::SampleAttachment(track->second,sample,hand,local))continue;
+            }else if(!SampleWeaponAttachment(hand,sample,local,&animation))continue;
             frame.attachments[frame.count++]=pose.tilt?m2::model::ComposeAttachment(*pose.tilt,local):local;
         }
         return frame;

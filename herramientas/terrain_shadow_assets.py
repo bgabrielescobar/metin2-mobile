@@ -18,7 +18,12 @@ def parse_light(text,role='Background'):
         rows=re.findall(r'^\s*'+key+r'\s+([^\r\n]+)',body,re.M|re.I)
         if len(rows)!=1:raise ValueError('Campo de luz ausente o duplicado')
         v=list(map(float,rows[0].split()))
-        if len(v)!=n or any(not math.isfinite(f) or abs(f)>100 for f in v) or color and any(not 0<=f<=1 for f in v):raise ValueError('Valor de luz inválido')
+        # Trent02 adds 0.15 to the background ambient. Clamp the final lit
+        # color like D3D, never the individual light before material modulation.
+        limit=1.15 if body is selected and role=='Character' and key=='Ambient' else 1.
+        if (len(v)!=n or any(not math.isfinite(f) or abs(f)>100 for f in v)
+                or color and (not 0<=v[3]<=1 or any(not 0<=f<=limit for f in v[:3]))):
+            raise ValueError('Valor de luz inválido')
         return v
     enabled,=values(selected,'Enable',1)
     if enabled not in (0,1):raise ValueError('Enable de luz inválido')

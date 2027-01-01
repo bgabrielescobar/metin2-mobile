@@ -68,7 +68,8 @@
         }
         creationSlot=FreeCreationSlot();
         if(creationSlot<0){creationMessage="No hay espacios libres.";return;}
-        if(CanChooseCreationEmpire()&&creationEmpire!=game.Empire()){
+        // Empty accounts receive a random suggestion, not a persisted empire.
+        if(CanChooseCreationEmpire()){
             if(!game.ChooseEmpire(static_cast<std::uint8_t>(creationEmpire))){
                 creationMessage="No se pudo elegir el reino.";return;
             }
@@ -84,7 +85,7 @@
         }
         if(creationChoosingEmpire){
             creationChoosingEmpire=false;
-            if(game.Code()=="EMPIRE_SELECTED")QueueCharacterCreation();
+            if(game.Code()=="EMPIRE_SELECTED"&&game.Empire()==creationEmpire)QueueCharacterCreation();
             else creationMessage=game.Message();
             return;
         }
@@ -179,10 +180,32 @@
         if(key==AKEYCODE_TAB||key==AKEYCODE_DPAD_DOWN||key==AKEYCODE_DPAD_RIGHT)direction=1;
         else if(key==AKEYCODE_DPAD_UP||key==AKEYCODE_DPAD_LEFT)direction=-1;
         if(!direction)return;
-        for(int i=0;i<CreationSubmit;++i){
-            creationFocus=(creationFocus-1+direction+CreationSubmit)%CreationSubmit+1;
+        static constexpr int order[]={CreationName,CreationSex,CreationFemale,CreationEmpire,
+                                     CreationSubmit,CreationBack,CreationPrevClass,CreationNextClass};
+        const int count=int(std::size(order));
+        int pos=0;
+        while(pos<count&&order[pos]!=creationFocus)++pos;
+        for(int i=0;i<count;++i){
+            pos=(pos+direction+count)%count;
+            creationFocus=order[pos];
             if(CreationControlEnabled(creationFocus))break;
         }
+        Report();
+    }
+    void CreationDiagnostics(std::ostringstream& out)const{
+        out<<",\"creation_open\":"<<(creationOpen?"true":"false");
+        if(!creationOpen)return;
+        out<<",\"creation_race\":"<<CreationRace(creationClass,creationFemale)
+           <<",\"creation_empire\":"<<creationEmpire<<",\"creation_focus\":"<<creationFocus
+           <<",\"creation_length\":"<<creationName.size();
+        const auto box=[&](const char* key,int id){
+            const auto b=CharacterCreationBox(id);
+            out<<",\"create_"<<key<<"\":["<<originX+b.x*scale<<','<<originY+b.y*scale
+               <<','<<b.w*scale<<','<<b.h*scale<<']';
+        };
+        box("name",CreationName);box("male",CreationSex);box("female",CreationFemale);
+        box("empire",CreationEmpire);box("submit",CreationSubmit);box("cancel",CreationBack);
+        box("prev",CreationPrevClass);box("next",CreationNextClass);
     }
     void DrawCharacterCreation(d3dlite::Device& dev){
         const auto b=CreationBoard();constexpr float s=1.45f;
@@ -241,5 +264,9 @@
         OriginalButton(dev,"large",CharacterCreationBox(CreationBack),"Cancelar",pressed(CreationBack),CreationControlEnabled(CreationBack));
         DrawSprite(dev,creationPressed==CreationPrevClass?"select_prev_down":"select_prev",CharacterCreationBox(CreationPrevClass));
         DrawSprite(dev,creationPressed==CreationNextClass?"select_next_down":"select_next",CharacterCreationBox(CreationNextClass));
+        if(!creationPending&&CreationControlEnabled(creationFocus)){
+            const auto marker=CharacterCreationBox(creationFocus);
+            Blit(dev,solid,{marker.x+3,marker.y+marker.h+1,marker.w-6,2},0xffedcd8c);
+        }
         if(!creationMessage.empty())Text(dev,creationMessage,b.x+b.w/2,b.y+b.h+26,.64f,0xffffbd8d);
     }

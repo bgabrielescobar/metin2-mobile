@@ -368,6 +368,9 @@
             active.emplace_back(path,age);
         }
         if(active.empty())return;
+        // All orbs use device sprites. Blend changes flush glow and core
+        // batches in order before the final additive burst.
+        dev.BeginUiPass();
         if(experienceArtReady)AdditiveBlend(dev,true);
         for(const auto& [path,age]:active){
             for(unsigned i=0;i<ExpOrbCount;++i){
@@ -418,4 +421,5 @@
             }
         }
         if(experienceArtReady)AdditiveBlend(dev,false);
+        dev.EndUiPass();
     }

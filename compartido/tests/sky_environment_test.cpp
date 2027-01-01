@@ -22,6 +22,18 @@ int main(int argc,char** argv){try{
     Check(std::abs(CloudOffset(e,250.5)[0]-.002)<.00001,"cloud scrolling wraps with elapsed time");
     Check(CloudOffset(e,std::numeric_limits<double>::infinity())[0]==0,"nonfinite time ignored");
     for(std::size_t i=0;i<bytes.size();++i){SkyEnvironment bad;Check(!DecodeSkyEnvironment(bytes.data(),i,bad,error)&&bad.bands.empty(),"truncated input rejected atomically");}
+    auto texture=bytes;texture[7]='5';
+    Check(DecodeSkyEnvironment(texture.data(),texture.size(),e,error)&&e.textured,"textured mode");
+    const auto textured=BuildSkyMesh(e);
+    Check(textured.size()==30,"five original faces");
+    const float starts[5][3]={{1,-1,-1},{-1,1,-1},{1,1,-1},{-1,-1,-1},{1,-1,1}};
+    for(unsigned i=0;i<5;++i){
+        const auto& a=textured.at(6*i);const auto& b=textured.at(6*i+4);
+        Check(a.x==3500*starts[i][0]&&a.y==3500*starts[i][1]&&a.z==3500*starts[i][2],"PC face orientation");
+        Check(a.u==0&&a.v==1&&b.u==1&&b.v==0,"face UV order");
+    }
+    texture[7]='6';
+    Check(!DecodeSkyEnvironment(texture.data(),texture.size(),e,error),"unknown texture mode");
     auto bad=bytes;bad.push_back(0);Check(!DecodeSkyEnvironment(bad.data(),bad.size(),e,error),"trailing input rejected");
     bad=bytes;bad[8]=255;Check(!DecodeSkyEnvironment(bad.data(),bad.size(),e,error),"unbounded bands rejected");
     bad=bytes;bad[18]=128;bad[19]=127;Check(!DecodeSkyEnvironment(bad.data(),bad.size(),e,error),"infinite scale rejected");

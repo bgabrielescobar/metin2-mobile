@@ -1,4 +1,5 @@
 #pragma once
+namespace m2fxgl {struct State;}
 #include "CharacterView.h"
 #include "MapGpuUpload.h"
 #include <m2/world/TreeGeometry.h>
@@ -8,6 +9,7 @@
 #include <memory>
 struct TreeViewStats {
     static constexpr unsigned MaxLods=8;
+    std::uint64_t visibilityBuilds=0,visibilityHits=0,instanceUploads=0,instanceBatches=0;
     unsigned models=0,textures=0,placements=0,visible=0,cellCulls=0,frustumCulls=0;
     std::uint64_t frames=0,draws=0,instances=0,leafDraws=0,shadowDraws=0,fogDraws=0,poseChanges=0,lodChanges=0;
     std::uint64_t geometryBytes=0,textureBytes=0,leafTableBytes=0,drawnIndices=0,windUpdates=0,windChanges=0,windVertices=0,windWeightedVertices=0;
@@ -50,7 +52,7 @@ public:
     static bool PreparePlacements(const std::vector<m2::world::WorldObject>&,const std::vector<PreparedMesh>&,
                                   std::vector<Placement>&,std::string&,const std::atomic_bool*);
     bool PublishPlacements(std::vector<Placement>&&,std::string&);
-    bool Draw(const std::array<float,16>&,const m2::world::TerrainScene::CellMap&,int,int,const m2::world::FogEnvironment&,const std::array<float,3>& eye,float time);
+    bool Draw(const std::array<float,16>&,const m2::world::TerrainScene::CellMap&,int,int,const m2::world::FogEnvironment&,const std::array<float,3>& eye,float time,const m2fxgl::State* entry=nullptr);
     bool Ready()const;void Destroy();const TreeViewStats& Stats()const;
 private:struct Impl;std::unique_ptr<Impl> impl_;
 };

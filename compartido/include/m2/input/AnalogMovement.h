@@ -10,6 +10,11 @@ inline std::array<float,2> CameraRelativeAxis(std::array<float,2> axis,float yaw
     const float a=yaw*.01745329252f,c=std::cos(a),s=std::sin(a);
     return {axis[0]*c+axis[1]*s,-axis[0]*s+axis[1]*c};
 }
+// Ignore sub-degree stick rounding only when choosing a wall slide axis.
+// A near-normal push must stop even on long frames at low refresh rates.
+inline bool WallSlideAxis(float component,float other,float displacement){
+    return std::abs(displacement)>.01f&&std::abs(component)>.015f*std::abs(other);
+}
 // Short swept steps, no diagonal corner cutting, no path finding each frame.
 // Check all crossed original attribute cells, including diagonal side cells.
 template<class Walkable> bool AnalogStepFree(float x,float y,float nx,float ny,Walkable free){

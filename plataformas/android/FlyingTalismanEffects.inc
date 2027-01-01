@@ -162,7 +162,7 @@
             const auto source=shot.grade==0&&layer==1?Blend::One:shot.grade==2&&layer==2?Blend::Color:Blend::Alpha;
             auto particles=m2::effects::SampleBakedEffect(talismanFlyTracks[shot.grade][layer],elapsed,source==Blend::Alpha);
             const bool attached=layer!=2;
-            if(!attached)PlaceFlightParticles(particles,shot,baseX,baseY);
+            if(!attached)PlaceFlightParticles(particles,shot.emitterFrames,baseX,baseY);
             flyingTalismanFlightView.Draw(particles,camera,{},0.f,attached?local:identity,width,height,false,source);
         }
     }

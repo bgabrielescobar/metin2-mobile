@@ -218,7 +218,7 @@ void BindLooper(ALooper* looper) {
 }
 
 bool Show(ANativeActivity* activity,Field field,const std::string& text,bool secret,int maxChars) {
-    if(field<Field::Username || field>Field::CharacterName)return false;
+    if(field<Field::Username || field>Field::QuestAnswer)return false;
     if(text.size()>1024 || maxChars<1 || maxChars>128)return false;
     JavaCall call(activity);if(!call.env || !call.type)return false;
     const jmethodID method=call.env->GetMethodID(call.type,"showTextInput","(ILjava/lang/String;ZI)V");
@@ -358,7 +358,7 @@ void CloseTestInput() {
 extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nativeTextChanged(
         JNIEnv* env,jclass,jint field,jstring text,jint start,jint end,jint composingStart,jint composingEnd) {
     using namespace m2::input;
-    if(field<static_cast<int>(Field::Username)||field>static_cast<int>(Field::CharacterName))return;
+    if(field<static_cast<int>(Field::Username)||field>static_cast<int>(Field::QuestAnswer))return;
     Event event;event.type=EventType::Changed;event.field=static_cast<Field>(field);event.text=FromJava(env,text);
     if(env->ExceptionCheck()){env->ExceptionClear();return;}
     const int length=text?env->GetStringLength(text):0;
@@ -372,7 +372,7 @@ extern "C" JNIEXPORT void JNICALL Java_dev_metin2local_portable_GameActivity_nat
     if(action!=static_cast<int>(EventType::Next) && action!=static_cast<int>(EventType::Done) &&
        action!=static_cast<int>(EventType::Hidden) && action!=static_cast<int>(EventType::Background))return;
     Event event;event.type=static_cast<EventType>(action);
-    event.field=(field>=static_cast<int>(Field::Username)&&field<=static_cast<int>(Field::CharacterName))?static_cast<Field>(field):Field::None;
+    event.field=(field>=static_cast<int>(Field::Username)&&field<=static_cast<int>(Field::QuestAnswer))?static_cast<Field>(field):Field::None;
     if(event.type==EventType::Background) {
         keyboardVisible.store(false,std::memory_order_release);
         testAllowed.store(false,std::memory_order_release);

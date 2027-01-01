@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <string>
 namespace m2::ui {
 struct HudGauge {
     std::int32_t current=0,maximum=0;
@@ -24,6 +25,16 @@ public:
 private:
     std::array<std::int32_t,9> source_{};
     PlayerHudState state_;
+};
+// Standard LAN rules. The result always comes from the server, never from this display.
+struct ArenaHud {
+    unsigned type=~0u;
+    float ourProgress=0,rivalProgress=0;
+    std::int32_t ours=0,theirs=0;
+    int goal=0;
+    bool carrying=false;
+    std::string title,score;
+    bool Update(unsigned mode,std::int32_t local,std::int32_t rival,bool flag);
 };
 struct HudBox {float x=0,y=0,w=0,h=0;};
 struct PlayerHudLayout {

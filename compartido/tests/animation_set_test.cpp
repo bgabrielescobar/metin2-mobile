@@ -1,4 +1,5 @@
 #include <m2/model/AnimationSet.h>
+#include <m2/model/GpuPose.h>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -103,7 +104,30 @@ void Originals(const std::filesystem::path& root){
     }
 }
 }
+static void PackedPoses(){
+    std::vector<PoseVertex> vertices(5001);
+    vertices[0]={1,-2,3,0,0,0};
+    for(unsigned i=1;i<vertices.size();++i)
+        vertices[i]={float(i),-float(i),.125f,std::sin(float(i)),std::cos(float(i)),0};
+    std::vector<GpuPose> result;
+    const auto total=vertices.size()*sizeof(PoseVertex);
+    for(std::size_t offset=0;offset<total;){
+        const auto size=std::min<std::size_t>(offset?65537:11,total-offset);
+        PackPoseRange(vertices.data(),offset,size,[&](auto start,auto bytes,const auto* block){
+            Check(start==result.size()*sizeof(GpuPose)&&bytes<=32768,"contiguous bounded uploads");
+            result.insert(result.end(),block,block+bytes/sizeof(GpuPose));
+        });
+        offset+=size;
+    }
+    Check(result.size()==vertices.size()&&result.size()*sizeof(GpuPose)*3==total*2,"packed size");
+    for(unsigned i=0;i<vertices.size();++i){
+        const auto& v=vertices[i];const auto& p=result[i];
+        Check(p.x==v.x&&p.y==v.y&&p.z==v.z,"preserve positions");
+        Check(std::abs(p.nx/127.f-v.nx)<.004f&&std::abs(p.ny/127.f-v.ny)<.004f&&p.nz==0,"normal precision");
+    }
+    Check(PackPose({0,0,0,0,0,-2}).nz==-127,"signed direction");
+}
 int main(int argc,char** argv){
-    try{Contracts();if(argc>1)Originals(argv[1]);std::cout<<"animation collection contracts passed\n";return 0;}
+    try{PackedPoses();Contracts();if(argc>1)Originals(argv[1]);std::cout<<"animation collection contracts passed\n";return 0;}
     catch(const std::exception& failure){std::cerr<<failure.what()<<'\n';return 1;}
 }

@@ -12,7 +12,13 @@
 namespace {
 using Key=m2::world::TerrainScene::CellKey;
 void Need(bool b,const char* e){if(!b)throw std::runtime_error(e);}
-struct State {m2fxgl::State common;GLint array=0;State(){glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&array);}~State(){glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D_ARRAY,array);}};
+struct State {
+    m2fxgl::State common;GLint array=0;
+    explicit State(const m2fxgl::State* entry=nullptr):common(entry){
+        if(!common.WorldSurface())glGetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY,&array);
+    }
+    ~State(){glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D_ARRAY,array);}
+};
 GLuint Shader(GLenum type,const std::string& source){auto id=glCreateShader(type);const auto* s=source.c_str();glShaderSource(id,1,&s,nullptr);glCompileShader(id);GLint ok=0;glGetShaderiv(id,GL_COMPILE_STATUS,&ok);if(!ok){glDeleteShader(id);return 0;}return id;}
 float Anisotropy(){GLint count=0;glGetIntegerv(GL_NUM_EXTENSIONS,&count);for(GLint i=0;i<count;++i){const auto* s=reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS,i));if(s&&std::string(s)=="GL_EXT_texture_filter_anisotropic"){GLfloat maximum=1;glGetFloatv(0x84ff,&maximum);return std::clamp(maximum,1.f,4.f);}}return 1;}
 }
@@ -98,7 +104,7 @@ struct WaterView::Impl {
 WaterView::WaterView():impl_(new Impl){}WaterView::~WaterView(){Destroy();}
 bool WaterView::Ready()const{return impl_->program&&!impl_->map.empty()&&!impl_->meshes.empty();}
 const WaterViewStats& WaterView::Stats()const{return impl_->stats;}
-void WaterView::Destroy(){auto& a=*impl_;a.CancelNeighbors();if(a.OwnsContext()){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);glDeleteProgram(a.program);}a=Impl{};}
+void WaterView::Destroy(){auto& a=*impl_;a.CancelNeighbors();if(a.OwnsContext()){for(auto& [key,m]:a.meshes)a.Release(m);glDeleteTextures(1,&a.texture);if(a.program)glDeleteProgram(a.program);}a=Impl{};}
 bool WaterView::Begin(std::string& error){
     Destroy();error.clear();if(eglGetCurrentContext()==EGL_NO_CONTEXT){error="No hay contexto para el agua";return false;}State state;auto& a=*impl_;
     a.context=eglGetCurrentContext();a.display=eglGetCurrentDisplay();
@@ -112,7 +118,18 @@ void main(){vec3 p=position+vec3(0.0,0.0,waterHeight);gl_Position=camera*vec4(p,
 precision highp float;uniform highp sampler2DArray surface;uniform float frame;uniform bool textured;
 in vec2 uv;in vec4 color;out vec4 outputColor;
 )")+m2foggl::Fragment+R"(
-void main(){vec3 rgb=textured?texture(surface,vec3(uv,frame)).rgb:color.rgb;outputColor=vec4(ApplyFog(rgb),color.a);}
+void main(){
+    vec3 rgb=color.rgb;
+    if(textured){
+        // A texture array does not filter between layers. Wrap the last
+        // pair explicitly, preserving the original 70 ms keyframes.
+        float layer=floor(frame);
+        float nextLayer=layer>=29.0?0.0:layer+1.0;
+        rgb=mix(texture(surface,vec3(uv,layer)).rgb,
+                texture(surface,vec3(uv,nextLayer)).rgb,fract(frame));
+    }
+    outputColor=vec4(ApplyFog(rgb),color.a);
+}
 )";
     const auto vs=Shader(GL_VERTEX_SHADER,vertex),fs=Shader(GL_FRAGMENT_SHADER,fragment);if(!vs||!fs){if(vs)glDeleteShader(vs);if(fs)glDeleteShader(fs);error="No se compiló el agua";return false;}
     a.program=glCreateProgram();glAttachShader(a.program,vs);glAttachShader(a.program,fs);glLinkProgram(a.program);glDeleteShader(vs);glDeleteShader(fs);GLint ok=0;glGetProgramiv(a.program,GL_LINK_STATUS,&ok);
@@ -214,7 +231,7 @@ bool WaterView::PublishInitial(const m2::world::TerrainScene& scene,std::string&
     return true;
 }
 m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,const m2::world::WaterCell& data,
-                                          m2mapgl::TransferBudget& budget,std::string& error){
+                                          m2mapgl::TransferBudget& budget,std::string& error,const m2fxgl::State* entry){
     using m2mapgl::Progress;
     auto& a=*impl_;
     const Key key{cell.cellX,cell.cellY};
@@ -230,7 +247,7 @@ m2mapgl::Progress WaterView::StepNeighbor(const m2::world::TerrainData& cell,con
         }
         auto& pending=*a.partialNeighbor;
         Need(pending.key==key,"La precarga de agua cambió de celda");
-        State state;
+        State state(entry);
         if(!a.StepMesh(data.vertices,pending.mesh,pending.offset,budget))return Progress::Pending;
         pending.mesh.patches=data.patches;
         a.neighbors.emplace(key,std::move(pending.mesh));
@@ -322,7 +339,7 @@ void WaterView::PublishWindow(const m2::world::TerrainScene& scene){
     }
     a.Publish(scene);
 }
-bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment& fog,float split,m2::world::WaterPose pose){
+bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,int width,int height,const m2::world::FogEnvironment& fog,float split,m2::world::WaterPose pose,const m2fxgl::State* entry){
     auto& a=*impl_;a.stats.visible=a.stats.culled=0;if(!Ready()||width<=0||height<=0||!m2::world::ValidFog(fog)||!std::isfinite(split)||split<=0||pose.frame>=FrameCount||!std::isfinite(pose.height)||pose.height< -15||pose.height>0)return false;
     for(float f:matrix)if(!std::isfinite(f))return false;for(float f:eye)if(!std::isfinite(f))return false;
     auto& draws=a.draws;
@@ -341,9 +358,9 @@ bool WaterView::Draw(const std::array<float,16>& matrix,std::array<float,3> eye,
         if(x.distance==y.distance)return x.order<y.order;
         return x.distance<y.distance;
     });
-    State state;
+    State state(entry);
     glViewport(0,0,width,height);glDisable(GL_SCISSOR_TEST);glDisable(GL_STENCIL_TEST);glDisable(GL_RASTERIZER_DISCARD);glDisable(GL_POLYGON_OFFSET_FILL);glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);glDepthFunc(GL_LEQUAL);glDepthMask(GL_FALSE);glDepthRangef(0,1);glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
-    glUseProgram(a.program);glUniformMatrix4fv(a.camera,1,GL_FALSE,matrix.data());a.fog.Bind(fog);glUniform1i(a.surface,0);glUniform1f(a.frame,float(pose.frame));glUniform1f(a.height,pose.height);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
+    glUseProgram(a.program);glUniformMatrix4fv(a.camera,1,GL_FALSE,matrix.data());a.fog.Bind(fog);glUniform1i(a.surface,0);glUniform1f(a.frame,float(pose.frame)+pose.blend);glUniform1f(a.height,pose.height);glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glBindTexture(GL_TEXTURE_2D_ARRAY,a.texture);
     glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA,GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     bool near=true;glEnable(GL_BLEND);glUniform1i(a.textured,1);
     GLuint boundVao=0;

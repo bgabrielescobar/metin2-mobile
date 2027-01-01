@@ -119,7 +119,7 @@
         ++groundLoads;
         groundRetry.erase(key);
     }
-    void UpdateGroundLoads(const std::vector<GroundCandidate>& candidates){
+    void UpdateGroundLoads(const std::vector<GroundCandidate>& candidates,const m2fxgl::State& worldEntry){
         if(groundLoadJob&&groundLoadJob->result.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         ReapCancelledGroundLoad();
         if((groundLoadJob||groundUpload)&&DeferModelUpload(ModelUpload::Ground))return;
@@ -130,6 +130,7 @@
             const auto& key=*candidate.modelKey;
             auto viewKey="drop_"+key;
             if(groundView.HasModel(viewKey)){
+                groundView.MarkNeeded(viewKey);
                 keep.insert(std::move(viewKey));
                 if(++residentDraws==MaxGroundDraws)break;
                 continue;
@@ -137,7 +138,7 @@
             if(groundUpload){
                 if(groundUpload->Key()!=viewKey)continue;
                 std::string error;
-                const auto progress=StepStreamedModel(ModelUpload::Ground,groundView,*groundUpload,error);
+                const auto progress=StepStreamedModel(ModelUpload::Ground,groundView,*groundUpload,error,&worldEntry);
                 if(progress!=ActorView::UploadProgress::Pending){
                     groundUpload.reset();
                     if(progress==ActorView::UploadProgress::Complete)PublishGroundModel(key);
@@ -213,7 +214,7 @@
         std::sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.distance==b.distance?a.item->vid<b.item->vid:a.distance<b.distance;});
         return candidates;
     }
-    void DrawGroundItems(const std::vector<GroundCandidate>& candidates){
+    void DrawGroundItems(const std::vector<GroundCandidate>& candidates,const m2fxgl::State& worldEntry){
         struct DrawModel {
             std::string key;
             std::optional<CharacterView::PreparedPose> pose;
@@ -229,7 +230,7 @@
                 model.pose=groundView.PrepareAnimation(model.key,"idle",0,false,nullptr);
             }
             if(!model.pose)continue;
-            if(!pass)pass.emplace(width,height);
+            if(!pass)pass.emplace(width,height,&worldEntry);
             const auto tint=ActorTint(candidate.x,candidate.y);
             if(groundView.DrawPrepared(model.key,*model.pose,terrainView.WorldToClip(),{candidate.x,-candidate.y,candidate.z},
                                        0,width,height,tint,nullptr,&*pass)){

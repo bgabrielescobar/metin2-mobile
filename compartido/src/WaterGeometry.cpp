@@ -52,7 +52,7 @@ unsigned WaterFrame(std::uint64_t ms){return unsigned((ms/70)%30);}
 unsigned WaterAnimation::Next(unsigned lo,unsigned hi){random_^=random_<<13;random_^=random_>>17;random_^=random_<<5;return lo+random_%(hi-lo+1);}
 void WaterAnimation::Reset(){random_=seed_;last_=previous_=0;duration_=300;begin_=end_=0;initialized_=false;pose_={};}
 WaterPose WaterAnimation::Update(std::uint64_t ms){
-    if(initialized_&&ms<previous_)Reset();previous_=ms;pose_.frame=WaterFrame(ms);
+    if(initialized_&&ms<previous_)Reset();previous_=ms;pose_.frame=WaterFrame(ms);pose_.blend=float(ms%70)/70.f;
     if(!initialized_){initialized_=true;last_=ms;return pose_;}
     if(ms-last_>duration_){duration_=Next(1000,3000);end_=end_==0?-float(Next(0,15)):0;begin_=pose_.height;last_=ms;++pose_.transitions;}
     pose_.height=begin_+(end_-begin_)*(float(ms-last_)/duration_);return pose_;

@@ -33,7 +33,7 @@ import java.util.List;
  * and text remain drawn from the original game resources by the native client. */
 public final class GameActivity extends NativeActivity {
     static {System.loadLibrary("m2portable");}
-    private static final int NONE=0, USERNAME=1, PASSWORD=2, CHAT=3, INVENTORY_SEARCH=4, CHARACTER_NAME=5;
+    private static final int NONE=0, USERNAME=1, PASSWORD=2, CHAT=3, INVENTORY_SEARCH=4, CHARACTER_NAME=5, WHISPER_PEER=6, WHISPER_BODY=7, GUILD_NAME=8, YANG=9, SHOP_TITLE=10, STORAGE_KEY=11, QUEST_ANSWER=12;
     private static final int NEXT=1, DONE=2, HIDDEN=3, BACKGROUND=5;
     private BridgeEditText editor;
     private GameAudio audio;
@@ -42,8 +42,14 @@ public final class GameActivity extends NativeActivity {
     private int activeField=NONE;
     private boolean suppress=false, paused=false;
     private boolean lastImeVisible=false;
-    private final Runnable finishHiddenSearch=()-> {
-        if(!paused&&activeField==INVENTORY_SEARCH&&!lastImeVisible)hideOnUiThread();
+    // Some keyboards dismiss without delivering KEYCODE_BACK to onKeyPreIme.
+    // Keep the draft, release focus and never send a chat or an offer on dismissal.
+    private boolean isGameEditor() {
+        return activeField==CHAT || activeField==INVENTORY_SEARCH ||
+                (activeField>=WHISPER_PEER && activeField<=QUEST_ANSWER);
+    }
+    private final Runnable finishHiddenEditor=()-> {
+        if(!paused&&isGameEditor()&&!lastImeVisible)hideOnUiThread();
     };
     private int lastImeBottom=-1;
     private ViewTreeObserver.OnGlobalLayoutListener layoutListener;
@@ -125,7 +131,7 @@ public final class GameActivity extends NativeActivity {
                     action==EditorInfo.IME_ACTION_SEARCH || enter) {
                 finishComposition();
                 nativeAction(activeField==USERNAME?NEXT:DONE,activeField);
-                if(activeField==PASSWORD||activeField==INVENTORY_SEARCH||activeField==CHARACTER_NAME)hideOnUiThread(false);
+                if(activeField==PASSWORD||activeField==INVENTORY_SEARCH||activeField==CHARACTER_NAME||activeField==WHISPER_PEER||activeField>=GUILD_NAME)hideOnUiThread(false);
                 return true;
             }
             return false;
@@ -139,8 +145,8 @@ public final class GameActivity extends NativeActivity {
     /** Called by JNI from the game thread; the actual widget work runs on UI. */
     public void showTextInput(final int field,final String value,final boolean password,final int maxChars) {
         runOnUiThread(()-> {
-            if(paused||editor==null||field<USERNAME||field>CHARACTER_NAME)return;
-            editor.removeCallbacks(finishHiddenSearch);
+            if(paused||editor==null||field<USERNAME||field>QUEST_ANSWER)return;
+            editor.removeCallbacks(finishHiddenEditor);
             View focused=getCurrentFocus();
             if(focused!=null&&focused!=editor)restoreFocus=focused;
             suppress=true;
@@ -149,13 +155,14 @@ public final class GameActivity extends NativeActivity {
             editor.setFocusableInTouchMode(true);
             editor.setFilters(new InputFilter[]{controlFilter,new InputFilter.LengthFilter(Math.max(1,Math.min(128,maxChars)))});
             int type=InputType.TYPE_CLASS_TEXT;
-            if(field==CHAT)type|=InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
-            else if(field==INVENTORY_SEARCH||field==CHARACTER_NAME)type|=InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            if(field==YANG)type=InputType.TYPE_CLASS_NUMBER;
+            else if(field==CHAT)type|=InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
+            else if(field==QUEST_ANSWER||field==INVENTORY_SEARCH||field==CHARACTER_NAME||field==GUILD_NAME||field==WHISPER_PEER||field==WHISPER_BODY)type|=InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             else type|=InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS|
                     (password?InputType.TYPE_TEXT_VARIATION_PASSWORD:InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
             editor.setInputType(type);
             editor.setTransformationMethod(password?PasswordTransformationMethod.getInstance():null);
-            editor.setImeOptions((field==USERNAME?EditorInfo.IME_ACTION_NEXT:field==CHAT?EditorInfo.IME_ACTION_SEND:
+            editor.setImeOptions((field==USERNAME?EditorInfo.IME_ACTION_NEXT:(field==CHAT||field==WHISPER_BODY)?EditorInfo.IME_ACTION_SEND:
                     field==INVENTORY_SEARCH?EditorInfo.IME_ACTION_SEARCH:EditorInfo.IME_ACTION_DONE)
                     |EditorInfo.IME_FLAG_NO_EXTRACT_UI|EditorInfo.IME_FLAG_NO_FULLSCREEN|EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             editor.setText(value==null?"":value);
@@ -196,7 +203,7 @@ public final class GameActivity extends NativeActivity {
 
     private void clearEditor() {
         if(editor==null)return;
-        editor.removeCallbacks(finishHiddenSearch);
+        editor.removeCallbacks(finishHiddenEditor);
         suppress=true;
         activeField=NONE;
         editor.setFocusableInTouchMode(false);
@@ -242,9 +249,9 @@ public final class GameActivity extends NativeActivity {
 
     private void reportIme(boolean visible,int bottom) {
         if(paused){visible=false;bottom=0;}
-        if(activeField==INVENTORY_SEARCH&&visible!=lastImeVisible){
-            editor.removeCallbacks(finishHiddenSearch);
-            if(!visible)editor.postDelayed(finishHiddenSearch,400);
+        if(isGameEditor()&&visible!=lastImeVisible){
+            editor.removeCallbacks(finishHiddenEditor);
+            if(!visible)editor.postDelayed(finishHiddenEditor,400);
         }
         bottom=visible?Math.max(0,bottom):0;
         if(visible!=lastImeVisible||bottom!=lastImeBottom) {
@@ -263,7 +270,7 @@ public final class GameActivity extends NativeActivity {
         WindowInsets stable=decor.getRootWindowInsets();
         if(stable!=null) {
             if(Build.VERSION.SDK_INT>=28)Api28.report(stable);
-            else nativeSystemInsets(stable.getStableInsetLeft(),stable.getSystemWindowInsetTop(),stable.getStableInsetRight(),stable.getStableInsetBottom());
+            else nativeSystemInsets(stable.getStableInsetLeft(),stable.getStableInsetTop(),stable.getStableInsetRight(),stable.getStableInsetBottom());
         }
         Rect visible=new Rect();decor.getWindowVisibleDisplayFrame(visible);
         int[] origin=new int[2];decor.getLocationOnScreen(origin);
@@ -304,7 +311,12 @@ public final class GameActivity extends NativeActivity {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
-        if(level>=TRIM_MEMORY_UI_HIDDEN)nativeRequestModelTrim();
+        if(level>=TRIM_MEMORY_RUNNING_LOW)nativeRequestModelTrim();
+    }
+
+    @Override public void onLowMemory() {
+        super.onLowMemory();
+        nativeRequestModelTrim();
     }
 
     @Override protected void onDestroy() {
@@ -328,9 +340,9 @@ public final class GameActivity extends NativeActivity {
         });
     }
 
-    public void playNearbyGameSound(int clip, float gain) {
+    public void playNearbyGameSound(int clip, float gain, float pan) {
         runOnUiThread(() -> {
-            if (!paused && audio != null) audio.playNearby(clip, gain);
+            if (!paused && audio != null) audio.playNearby(clip, gain, pan);
         });
     }
 
@@ -388,7 +400,7 @@ public final class GameActivity extends NativeActivity {
         static void report(WindowInsets insets) {
             android.view.DisplayCutout cutout=insets.getDisplayCutout();
             nativeSystemInsets(Math.max(insets.getStableInsetLeft(),cutout==null?0:cutout.getSafeInsetLeft()),
-                Math.max(insets.getSystemWindowInsetTop(),cutout==null?0:cutout.getSafeInsetTop()),
+                Math.max(insets.getStableInsetTop(),cutout==null?0:cutout.getSafeInsetTop()),
                 Math.max(insets.getStableInsetRight(),cutout==null?0:cutout.getSafeInsetRight()),
                 Math.max(insets.getStableInsetBottom(),cutout==null?0:cutout.getSafeInsetBottom()));
         }
@@ -401,8 +413,9 @@ public final class GameActivity extends NativeActivity {
         static void report(GameActivity activity,WindowInsets insets) {
             activity.reportIme(insets.isVisible(WindowInsets.Type.ime()),insets.getInsets(WindowInsets.Type.ime()).bottom);
             android.graphics.Insets safe=insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
-            int top=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()).top;
-            nativeSystemInsets(safe.left,top,safe.right,safe.bottom);
+            // Immersive mode can overlay a transient status bar without reporting
+            // it as visible. Keep the top toolbar outside its touch region.
+            nativeSystemInsets(safe.left,safe.top,safe.right,safe.bottom);
         }
         static void install(GameActivity activity,View target) {
             target.setOnApplyWindowInsetsListener((view,insets)-> {report(activity,insets);return insets;});

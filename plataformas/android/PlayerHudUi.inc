@@ -69,12 +69,51 @@
                                                 HudSafeArea()[1],width/2.f,scale);
         return HudRect(box);
     }
+    mutable m2::ui::ArenaHud arenaHud;
+    const m2::ui::ArenaHud& ArenaDisplay(const m2::net::GuildWarStatus& war)const{
+        arenaHud.Update(war.type,war.ours,war.theirs,game.World().carryingWarFlag&&!game.Combat().dead);
+        return arenaHud;
+    }
     void DrawCompass(d3dlite::Device& dev)const{
         const auto box=CompassRect();
         if(box.w<=0)return;
         const float center=box.x+box.w/2;
         const float bearing=camera.ViewBearing();
         ThinBoard(dev,box);
+        if(DrawWarHud(dev,box))return;
+        const auto* war=game.Social().ArenaWar(terrainScene.Center().mapName);
+        if(war){
+            const auto& hud=ArenaDisplay(*war);
+            const auto fit=[&](const std::string& text,float size){
+                return std::min(size,(box.w-20)/std::max(1.f,TextWidth(text)));
+            };
+            const auto color=hud.ours>hud.theirs?0xffa1efbf:hud.ours<hud.theirs?0xffffaa8d:0xffffffff;
+            Text(dev,hud.title,center,box.y+18,fit(hud.title,.60f),hud.carrying?0xff9cf8ad:0xffffe1a4);
+            Text(dev,hud.score,center,box.y+35,fit(hud.score,.66f),color);
+            if(hudArtReady&&hud.goal){
+                // Pair of mirrored tracks, aligned with our score on the left.
+                const float span=box.w*.5f-16.f;
+                const float bottom=box.y+box.h-7.f;
+                const auto track=[&](float left,float fill,bool right){
+                    Blit(dev,hudGloss,{left,bottom,span,2.5f},0xff594c40);
+                    const auto length=span*fill;
+                    if(length>0)Blit(dev,hudGloss,{right?left+span-length:left,bottom,length,2.5f},
+                                     right?0xffed896a:0xff71e5b1);
+                };
+                track(center-span-4,hud.ourProgress,false);
+                track(center+4,hud.rivalProgress,true);
+            }
+            return;
+        }
+        if(const auto* rival=DuelNotice()){
+            DrawSprite(dev,duelNoticePressed==rival->vid?"button_over":"button",box);
+            const auto title=rival->duel==m2::net::DuelState::Revenge?"Ver revancha":"Ver desafío";
+            Text(dev,title,center,box.y+20,.64f,0xffffdc99);
+            const auto name=rival->name.empty()?std::string("Rival"):rival->name;
+            const float size=std::min(.60f,(box.w-24)/std::max(1.f,TextWidth(name)));
+            Text(dev,name,center,box.y+38,size,0xfff4f0e7);
+            return;
+        }
         Text(dev,std::to_string(int(std::lround(bearing))%360)+"°",center,box.y+18,.62f,0xffffe1a4);
         constexpr std::array<const char*,8> directions{{"N","NE","E","SE","S","SO","O","NO"}};
         const int nearest=int(std::lround(bearing/45));
@@ -132,10 +171,12 @@
         const float u=12.f/32.f;
         const float xs[4]={r.x,r.x+corner,r.x+r.w-corner,r.x+r.w},ys[4]={r.y,r.y+corner,r.y+r.h-corner,r.y+r.h};
         const float us[4]={0,u,1-u,1};
+        QuadBatch pieces(*this,dev,s.texture);
         for(unsigned j=0;j<3;++j)for(unsigned i=0;i<3;++i){
             if(xs[i+1]-xs[i]<=0||ys[j+1]-ys[j]<=0)continue;
-            Blit(dev,{s.texture,us[i],us[j],us[i+1],us[j+1]},{xs[i],ys[j],xs[i+1]-xs[i],ys[j+1]-ys[j]},color);
+            pieces.Add({s.texture,us[i],us[j],us[i+1],us[j+1]},{xs[i],ys[j],xs[i+1]-xs[i],ys[j+1]-ys[j]},color);
         }
+        pieces.Flush();
     }
     struct MobileHudLayout {Rect bounds,panel,portrait,level,hp,sp,stamina,exp;float unit=0;};
     MobileHudLayout MobileHud()const{
@@ -148,11 +189,11 @@
         l.portrait={x,y,84*u,84*u};
         l.panel={x+42*u,y+6*u,312*u,86*u};
         l.bounds={x,y,354*u,94*u};
-        const float bx=x+92*u,bw=252*u;
-        l.hp={bx,y+12*u,bw,24*u};
-        l.sp={bx,y+40*u,bw,18*u};
-        l.stamina={bx,y+61*u,bw*.62f,6*u};
-        l.exp={bx,y+70*u,bw,17*u};
+        const float bx=x+80*u,bw=272*u;
+        l.hp={bx,y+6*u,bw,30*u};
+        l.sp={bx,y+34*u,bw,26*u};
+        l.stamina={bx+22*u,y+59*u,bw-37*u,6*u};
+        l.exp={bx,y+65*u,bw,25*u};
         l.level={x+12*u,y+70*u,60*u,22*u};
         return l;
     }
@@ -180,9 +221,8 @@
         Blit(dev,{s.texture,s.l+uc,s.t,s.r-uc,s.b},{r.x+cap,r.y,r.w-2*cap,r.h},color);
         Blit(dev,{s.texture,s.r-uc,s.t,s.r,s.b},{r.x+r.w-cap,r.y,cap,r.h},color);
     }
-    // Original black value box (parameter_slot) with a light rim.
     void UiField(d3dlite::Device& dev,Rect r,bool focused)const{
-        if(const auto* s=FindSprite("value_slot"))Slice3(dev,*s,r,4,focused?0xffffe0a0:0xffffffff);
+        EnamelBar(dev,r,focused?Enamel::Focus:Enamel::Field);
     }
     void ButtonLabel(d3dlite::Device& dev,Rect r,const std::string& label,float size,std::uint32_t color)const{
         const float w=TextWidth(label,size);
@@ -190,20 +230,12 @@
         const float baseline=r.y+r.h/2+8.5f*size;
         Text(dev,label,r.x+r.w/2,baseline,size,color);
     }
-    // Large pill button; selected/active tabs glow gold, disabled ones are grey.
-    // Original stone button (xlarge_button 01/02/03), stretched by three slices.
     void PillButton(d3dlite::Device& dev,Rect r,const std::string& label,bool pressed,bool active=false,bool enabled=true,float size=.66f)const{
-        const auto* s=FindSprite(pressed?"stone_button_down":active?"stone_button_over":"stone_button");
-        if(!s){NpcButton(dev,r,label,pressed||active);return;}
-        Slice3(dev,*s,r,7,enabled?0xffffffff:0xff7a7a7a);
-        ButtonLabel(dev,r,label,size,!enabled?0xff8f8a80:active||pressed?0xffffe2a0:0xfff3e6cc);
+        EnamelBar(dev,r,pressed?Enamel::Red:active?Enamel::Active:Enamel::Bronze,enabled?0xffffffff:0xff7a7a7a);
+        ButtonLabel(dev,r,label,size,!enabled?0xffaaa398:active||pressed?0xffffebaf:0xffffedcf);
     }
-    // Original window tab (tab_button_large); the selected one is the light stone.
     void TabButton(d3dlite::Device& dev,Rect r,const std::string& label,bool pressed,bool active,bool enabled=true,float size=.7f)const{
-        const auto* s=FindSprite(active?"window_tab_active":pressed?"window_tab_over":"window_tab");
-        if(!s){PillButton(dev,r,label,pressed,active,enabled,size);return;}
-        Slice3(dev,*s,r,5,enabled?0xffffffff:0xff6e6e6e);
-        ButtonLabel(dev,r,label,size,!enabled?0xff8f8a80:active?0xff2a1c0c:0xfff3e6cc);
+        PillButton(dev,r,label,pressed,active,enabled,size);
     }
     // Round icon-free button (for "+" and the close "X").
     // "+" uses the original btn_bigplus; "X" the original close button.
@@ -214,9 +246,8 @@
         const auto* s=FindSprite(key);
         if(!s){NpcButton(dev,r,glyph,pressed||focused);return;}
         if(close){
-            // The original close glyph is small: give it a dark stone backing.
-            ThinBoard(dev,r);
-            Blit(dev,*s,{r.x+r.w*.22f,r.y+r.h*.22f,r.w*.56f,r.h*.56f});
+            const float side=std::min(r.w,r.h);
+            Blit(dev,Jade(454,444,96,96),{r.x+(r.w-side)/2,r.y+(r.h-side)/2,side,side},pressed?0xffc7af89:0xffffffff);
             return;
         }
         Blit(dev,*s,r,enabled?0xffffffff:0xff5c5c5c);
@@ -253,10 +284,8 @@
         if(h.level!=hudExpLevel||hudExpShown<0||expFill<hudExpShown){hudExpLevel=h.level;hudExpShown=expFill;}
         else approach(hudExpShown,expFill,6.f);
 
-        NineSlice(dev,hudRound,l.panel,14*u,0xa6080605);
-        NineSlice(dev,hudRing,l.panel,14*u,0x8cb39560);
-        // Portrait inside the original metal orb.
-        ControlDisc(dev,sprites.at("stick_ring"),l.portrait,0xffffffff);
+        Blit(dev,Jade(0,540,604,100),l.panel,0xeaffffff);
+        Medal(dev,l.portrait,0);
         const auto race=game.World().race;
         const float pad=l.portrait.w*.17f;
         const Rect face{l.portrait.x+pad,l.portrait.y+pad,l.portrait.w-2*pad,l.portrait.h-2*pad};
@@ -267,27 +296,21 @@
             ControlDisc(dev,hudRound,face,(std::uint32_t(70+70*pulse)<<24)|0xd02020);
         }
         // Level badge.
-        NineSlice(dev,hudRound,l.level,10*u,0xf0201810);
-        NineSlice(dev,hudRing,l.level,10*u,0xffd9b46a);
+        EnamelBar(dev,l.level,Enamel::Active);
         HudValueText(dev,"Nv. "+std::to_string(h.level),l.level,.58f*u);
 
         const auto value=[](const m2::ui::HudGauge& g){return g.known?std::to_string(std::max(0,g.current))+" / "+std::to_string(g.maximum):std::string("--");};
-        const std::uint32_t hpFrame=low?((std::uint32_t(140+115*(.5f+.5f*std::sin(float(frameActorSeconds)*7.f)))<<24)|0xff4a3a):0xffb39560;
-        HudBar(dev,l.hp,hudHpShown,0xffd8333a,hudHpTrail,hpFrame);
-        HudValueText(dev,value(h.hp),l.hp,.64f*u);
-        HudBar(dev,l.sp,hudSpShown,0xff2f6fe0);
-        HudValueText(dev,value(h.sp),l.sp,.52f*u);
-        HudBar(dev,l.stamina,h.stamina.fill,0xffe9c94a,0,0x99b39560);
-        // EXP: gold bar, quarter ticks, and a flash when kill orbs arrive.
+        const auto hpTint=low?0xffff8585u:0xffffffffu;
+        JewelGauge(dev,l.hp,Resource::Life,hudHpShown,hudHpTrail,hpTint);
+        HudValueText(dev,value(h.hp),l.hp,.63f*u);
+        JewelGauge(dev,l.sp,Resource::Mana,hudSpShown);
+        HudValueText(dev,value(h.sp),l.sp,.57f*u);
+        HudBar(dev,l.stamina,h.stamina.fill,0xff69d7b0,0,0x99b39560);
         const auto arrival=ExperienceArrivalAge();
         const float flash=arrival<700?1.f-arrival/700.f:0.f;
-        const std::uint32_t expColor=flash>0?0xff000000|(std::uint32_t(230+25*flash)<<16)|(std::uint32_t(179+70*flash)<<8)|std::uint32_t(58+150*flash):0xffe6b33a;
-        HudBar(dev,l.exp,hudExpShown,expColor,0,flash>0?0xfffff0b0:0xffb39560);
-        const Sprite solid{{0,1,1},0,0,1,1};
-        for(unsigned i=1;i<4;++i)Blit(dev,solid,{l.exp.x+l.exp.w*i/4.f-.75f,l.exp.y+2.5f,1.5f,l.exp.h-5},0xb0000000);
+        JewelGauge(dev,l.exp,Resource::Experience,hudExpShown,0,0xffffffff,flash);
         std::ostringstream percent;percent.setf(std::ios::fixed);percent.precision(2);percent<<h.experienceFill*100;
-        if(flash>0)NineSlice(dev,hudRound,{l.exp.x+2,l.exp.y+2,(l.exp.w-4)*hudExpShown,l.exp.h-4},6*u,(std::uint32_t(80*flash)<<24)|0xfff6c8);
-        HudValueText(dev,"EXP "+percent.str()+"%",l.exp,.5f*u);
+        HudValueText(dev,"EXP "+percent.str()+"%",l.exp,.54f*u);
         ++hudDraws;
     }
     void DrawPlayerHud(d3dlite::Device& dev){

@@ -84,7 +84,7 @@ public:
     std::uint64_t AvailableModelBytes(const std::set<std::string>& keep)const;
     std::unique_ptr<PendingUpload> BeginPreparedUpload(const std::string& key,PreparedModel&&,
         const std::set<std::string>& keep,std::string& error,bool* retryable,const std::vector<bool>& cutouts);
-    UploadProgress StepPreparedUpload(PendingUpload&,std::size_t maxBytes,std::string& error);
+    UploadProgress StepPreparedUpload(PendingUpload&,std::size_t maxBytes,std::string& error,const m2fxgl::State* entry=nullptr);
     bool HasModel(const std::string& key)const;
     bool HasAnimation(const std::string& key,const std::string& clip)const;
     std::optional<CharacterView::PreparedPose> PrepareAnimation(const std::string& key,const std::string& clip,
@@ -105,6 +105,8 @@ public:
     void SetFog(const m2::world::FogEnvironment&);
     bool SetLighting(const m2::world::TerrainShadowLight&);
     void BeginFrame();
+    void MarkNeeded(const std::string& key);
+    std::uint64_t TrimColdModel();
     std::uint64_t TrimUnusedModels();
     void Destroy();
     void Clear(){Destroy();}

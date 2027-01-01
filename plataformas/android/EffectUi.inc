@@ -305,10 +305,8 @@
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
         const auto& cell=terrainScene.Center();
         unsigned draws=0;
-        for(const auto vid:actorVisibleLast){
-            const auto found=game.Actors().find(vid);
-            if(found==game.Actors().end())continue;
-            const auto& actor=found->second;
+        for(const auto* item:visiblePlayers){
+            const auto& actor=*item->actor;
             const auto& cast=actor.meleeSkill;
             const auto* rule=m2::net::OffensiveSkillRule(cast.skill);
             if(!rule||rule->job||!m2::net::IsPlayerActor(actor)||actor.dead||actor.stunned)continue;

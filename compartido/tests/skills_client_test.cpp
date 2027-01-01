@@ -306,8 +306,8 @@ void ExerciseCooldownReset(unsigned id){
     next();Check(client.SendTarget(5002),"Reset fixture selects a live target");next();
     if(self)Check(id==DarkAuraSkillId?client.UseAimedSkill(id,469300,964600,960000,90):client.UseSelfSkill(id,90),
                   "Reset fixture queues the original self or ground skill");
-    else Check(client.BeginOffensiveSkill(id,attack->delivery==OffensiveDelivery::SelfArea?0:5002,90),
-               "Reset fixture queues the original offensive skill");
+    else if(!client.BeginOffensiveSkill(id,attack->delivery==OffensiveDelivery::SelfArea?0:5002,90))
+        throw std::runtime_error("Cooldown reset could not cast skill "+std::to_string(id));
     next();
     const bool cooldown=id!=EnchantedBladeSkillId;
     Check(bool(client.SkillCooldownMs(id))==cooldown,"Original cast starts its own cooldown");

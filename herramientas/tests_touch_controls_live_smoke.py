@@ -31,4 +31,17 @@ class TouchEvidence(unittest.TestCase):
     def test_counter_limits(self):
         raw=self.state();raw['touch_attack_clicks']=10000001
         with self.assertRaises(t.world.SmokeError):t.controls(raw)
+
+
+
+class FreeContactTests(unittest.TestCase):
+    def test_requires_new_confirmed_target_and_damage_after_clearing(self):
+        event=dict(unselected_at_press=True,requests_before_press=3,acquired_after_contact=True)
+        raw=dict(target_requests=4,combat_target_damage_packets=1)
+        self.assertTrue(t.acquired_on_contact(event,raw))
+        for key in event:
+            self.assertFalse(t.acquired_on_contact(dict(event,**{key:False}),raw))
+        self.assertFalse(t.acquired_on_contact(event,dict(raw,target_requests=3)))
+        self.assertFalse(t.acquired_on_contact(event,dict(raw,combat_target_damage_packets=0)))
+
 if __name__=='__main__':unittest.main()

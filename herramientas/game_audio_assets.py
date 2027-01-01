@@ -78,11 +78,39 @@ def pc_sound_time(time):
     return int(f32(f32(time)/f32(1/60)))/60
 
 
+def whisper_chime():
+    import io,math,struct,wave
+    output=io.BytesIO()
+    rate=24000
+    with wave.open(output,'wb') as wav:
+        wav.setparams((1,2,rate,0,'NONE','not compressed'))
+        samples=[]
+        for i in range(rate//4):
+            t=i/rate
+            tone=0.
+            for start,hz in ((0.,740.),(.065,988.)):
+                age=t-start
+                if age>=0:
+                    tone+=math.sin(math.tau*hz*age)*min(1.,age/.006)*math.exp(-22*age)
+            samples.append(int(6200*tone*min(1.,(.25-t)/.018)))
+        wav.writeframes(struct.pack('<%dh'%len(samples),*samples))
+    return output.getvalue()
+
+
 def package_game_audio(archive):
     samples = {}
     files = {}
     cues = {}
-    missing_samples = []
+    substitutions = []
+
+    def ninja_voice(animation, time, requested, alternate):
+        # Resolve only these two missing PC2 voices. Defer extra IDs so all
+        # other animation samples retain their existing numbers.
+        try:
+            return add_sample(requested)
+        except FileNotFoundError:
+            substitutions.append(dict(animation=animation, time=time, requested=requested, source=alternate))
+            return None
 
     def add_sample(name):
         if name not in samples:
@@ -121,27 +149,20 @@ def package_game_audio(archive):
             clip = 'attack_dagger' if step == 1 else f'attack_dagger{step}'
             cue = cues[f'{race}/{clip}'] = []
             for time, name in sound_cues(base / f'combo_{step:02}.mss'):
-                try:
+                if (race, step, name) == (5, 7, 'sound/pc2/assassin/dualhand_sword/combo7.wav'):
+                    sample = ninja_voice('5/attack_dagger7', time, name, 'sound/pc2/assassin/onehand_sword/combo7.wav')
+                else:
                     sample = add_sample(name)
-                except FileNotFoundError:
-                    # The PC script references a voice absent from its own packs.
-                    if (race, step, name) != (5, 7, 'sound/pc2/assassin/dualhand_sword/combo7.wav'):
-                        raise
-                    missing_samples.append(dict(animation=f'{race}/{clip}', time=time, file=name))
-                    continue
                 cue.append((time, sample))
 
     for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
         script = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin/bow/attack.mss'
         cue = cues[f'{race}/attack_bow'] = []
         for time, name in sound_cues(script):
-            try:
+            if (race, name) == (5, 'sound/pc2/assassin/bow/attack1.wav'):
+                sample = ninja_voice('5/attack_bow', time, name, 'sound/pc2/assassin/bow/attack.wav')
+            else:
                 sample = add_sample(name)
-            except FileNotFoundError:
-                if (race, name) != (5, 'sound/pc2/assassin/bow/attack1.wav'):
-                    raise
-                missing_samples.append(dict(animation=f'{race}/attack_bow', time=time, file=name))
-                continue
             cue.append((time, sample))
 
     for race,pack,pc in ((1,'sound_m','pc'),(5,'sound2','pc2')):
@@ -220,6 +241,13 @@ def package_game_audio(archive):
                 name = clip + suffix
                 cues[f'{race}/{name}'] = [(pc_sound_time(t), add_sample(sample))
                                            for t, sample in sound_cues(base / (name+'.mss'))]
+    for race, pack, pc in ((3, 'sound_m', 'pc'), (7, 'sound2', 'pc2')):
+        base = CLIENT / 'assets' / pack / 'sound' / pc / 'shaman/skill'
+        for clip in ('yongpa', 'paeryong', 'byeorak', 'pokroe'):
+            for suffix in ('', '_2', '_3', '_4'):
+                name = clip + suffix
+                cues[f'{race}/{name}'] = [(pc_sound_time(t), add_sample(sample))
+                                          for t, sample in sound_cues(base / (name+'.mss'))]
     for race, pack, pc in ((1, 'sound_m', 'pc'), (5, 'sound2', 'pc2')):
         base = CLIENT / 'assets' / pack / 'sound' / pc / 'assassin/skill'
         for name in ('gungsin', 'charyun', 'sangong', 'yeonsa', 'gwangyeok', 'dokgigung'):
@@ -230,7 +258,11 @@ def package_game_audio(archive):
                     continue
                 cues[f'{race}/{name}{suffix}'] = [
                     (pc_sound_time(t), add_sample(sample)) for t, sample in sound_cues(script)]
-    manifest = {'animations': cues, 'files': {}, 'missing_samples': missing_samples}
+    for replacement in substitutions:
+        sequence = cues[replacement['animation']]
+        index = sequence.index((replacement['time'], None))
+        sequence[index] = (replacement['time'], add_sample(replacement['source']))
+    manifest = {'animations': cues, 'files': {}, 'missing_samples': [], 'substitutions': substitutions}
     for key, catalog, base in (
         ('skill_releases', OFFENSIVE_RELEASE_FILES, RELEASE_SOUND_BASE),
         ('skill_arrivals', OFFENSIVE_ARRIVAL_FILES, ARRIVAL_SOUND_BASE),
@@ -248,6 +280,10 @@ def package_game_audio(archive):
         payload = source.read_bytes()
         archive.writestr(f'assets/audio/{path}', payload, compress_type=ZIP_STORED)
         manifest['files'][path] = hashlib.sha256(payload).hexdigest()
+    if 'sfx/999.wav' in files:raise ValueError('Whisper sample ID collision')
+    tone=whisper_chime()
+    archive.writestr('assets/audio/sfx/999.wav',tone,compress_type=ZIP_STORED)
+    manifest['files']['sfx/999.wav']=hashlib.sha256(tone).hexdigest()
     archive.writestr('assets/audio/manifest.json', json.dumps(manifest, indent=2) + '\n')
-    return {'tracks': len(MUSIC), 'samples': len(files) - len(MUSIC), 'animations': len(cues),
+    return {'tracks': len(MUSIC), 'samples': len(files) + 1 - len(MUSIC), 'animations': len(cues),
             'skill_releases': len(OFFENSIVE_RELEASE_FILES), 'skill_arrivals': len(OFFENSIVE_ARRIVAL_FILES)}

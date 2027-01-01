@@ -7,7 +7,9 @@ namespace m2::world {
 bool ValidTerrainShadow(const TerrainShadowLight& s){
     float length=0;for(float v:s.direction){if(!std::isfinite(v)||std::abs(v)>100)return false;length+=v*v;}
     if(length<.000001f)return false;
-    for(const auto& c:{s.ambient,s.diffuse,s.materialDiffuse,s.materialAmbient,s.emissive})for(float f:c)if(!std::isfinite(f)||f<0||f>1)return false;
+    // Original character lights may add 0.15 to ambient before modulation.
+    for(float f:s.ambient)if(!std::isfinite(f)||f<0||f>1.15f)return false;
+    for(const auto& c:{s.diffuse,s.materialDiffuse,s.materialAmbient,s.emissive})for(float f:c)if(!std::isfinite(f)||f<0||f>1)return false;
     return true;
 }
 bool DecodeTerrainShadow(const void* bytes,std::size_t size,TerrainShadowLight& out,std::string& error){

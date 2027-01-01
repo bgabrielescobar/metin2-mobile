@@ -5,10 +5,11 @@ from skybox_assets import MAPS
 
 LIMIT=64*1024*1024
 # The archive is streamed per model independently from the CPU/GPU limit.
-PACKAGED_LIMIT=192*1024*1024
+PACKAGED_LIMIT=272*1024*1024
 PACKS={'npc':'NPC.pck','monster':'Monster.pck','season1':'season1.pck','stone':'Monster.pck'}
 FORMATS=('m2actors-v1','m2actors-v2','m2actors-v3','m2actors-v4','m2actors-v5','m2actors-v6')
-MAX_MODELS=64
+MAX_MODELS=88
+ACTOR_MAPS=(*MAPS,'metin2_map_milgyo','metin2_map_deviltower1')
 
 def actor_roster(manifest,map_name):
     if manifest['format'] not in ('m2actors-v4','m2actors-v5','m2actors-v6'):
@@ -66,6 +67,8 @@ def actor_files(root):
                 raise RuntimeError('Faltan el reposo o la destrucción del Metin.')
         elif format in ('m2actors-v3','m2actors-v4','m2actors-v5','m2actors-v6'):
             expected={'idle','run','attack','damage','dead'} if category=='monster' else {'idle'}
+            if declared and category=='npc' and re.fullmatch(r'(pony|horse2?)_(normal|member|master)',key):
+                expected={'idle','walk','run'}
             if not expected<=set(animations) or (category!='monster' and set(animations)!=expected):
                 raise RuntimeError('Faltan movimientos originales del actor.')
         root_prefix={'season1':'season1/npc/','stone':'ymir work/monster/metinstone/'}.get(category,'ymir work/'+category+'/')
@@ -144,7 +147,7 @@ def actor_files(root):
                 files.append((path,name))
     if scoped:
         rosters=manifest.get('rosters')
-        if not isinstance(rosters,dict) or 'default' not in rosters or set(rosters)-set(MAPS)-{'default'}:
+        if not isinstance(rosters,dict) or 'default' not in rosters or set(rosters)-set(ACTOR_MAPS)-{'default'}:
             raise RuntimeError('Mapas de actores inválidos.')
         covered=set()
         for roster in rosters.values():
@@ -154,7 +157,7 @@ def actor_files(root):
         if measured:
             streamed=manifest.get('streamed_maps')
             if (not isinstance(streamed,list) or not streamed
-                or any(not isinstance(name,str) or name not in MAPS or name not in rosters for name in streamed)
+                or any(not isinstance(name,str) or name not in ACTOR_MAPS or name not in rosters for name in streamed)
                 or len(set(streamed))!=len(streamed)):
                 raise RuntimeError('Mapas de carga dinámica de actores inválidos.')
         if covered!=keys:

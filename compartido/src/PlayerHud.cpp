@@ -42,6 +42,29 @@ PlayerHudLayout MakePlayerHudLayout(float left,float top,float right,float botto
     for(unsigned i=0;i<4;++i)out.orbs[i]={out.experience.x+(5+25*i)*unit,out.experience.y+9*unit,19*unit,19*unit};
     return out;
 }
+bool ArenaHud::Update(unsigned mode,std::int32_t local,std::int32_t rival,bool flag){
+    const bool carrier=mode==2&&flag;
+    if(type==mode&&ours==local&&theirs==rival&&carrying==carrier)return false;
+    type=mode;ours=local;theirs=rival;carrying=carrier;
+    goal=type==1?100:type==2?10:0;
+    const auto progress=[&](std::int32_t points){
+        return goal?std::clamp(float(points)/goal,0.f,1.f):0.f;
+    };
+    ourProgress=progress(ours);
+    rivalProgress=progress(theirs);
+    if(type>2){title.clear();score.clear();return true;}
+    title=type==0?"Guerra de campo":type==1?"Batalla · Meta 100":"Bandera · Meta 10";
+    if(carrying)title="Vuelve a tu base";
+    else if(goal&&ours<goal&&theirs<goal){
+        if(ours==goal-1&&theirs==goal-1)title="Punto decisivo";
+        else if(ours==goal-1)title=type==2?"Una captura más":"Una baja más";
+        else if(theirs==goal-1)title=type==2?"Defiende tu base":"Rival a un punto";
+    }
+    score=std::to_string(ours)+" - "+std::to_string(theirs);
+    const auto lead=std::int64_t(ours)-theirs;
+    if(lead&&lead>=-999&&lead<=999)score+=(lead>0?"  (+":"  (")+std::to_string(lead)+")";
+    return true;
+}
 HudBox MakeCompassLayout(HudBox playerHud,float rightColumnLeft,float safeTop,float center,float uiScale){
     if(uiScale<=0||playerHud.w<=0)return {};
     const float left=playerHud.x+playerHud.w+12*uiScale;

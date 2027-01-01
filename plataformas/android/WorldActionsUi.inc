@@ -9,7 +9,15 @@
     Rect LootHistoryButtonRect()const {const auto r=LootRect();return {r.x+24,r.y+9,124,40};}
     Rect NearestLootButtonRect()const {const auto r=LootRect();return {r.x+r.w-180,r.y+9,124,40};}
     Rect LootFilterButtonRect()const {const auto r=LootRect();return {r.x+r.w/2-86,r.y+43,172,30};}
-    Rect ReviveRect(unsigned side)const {return {312+224.f*side,394,176,42};}
+    // Both revive actions share one row. Keep logout separate from the respawn choices.
+    Rect RevivePanel()const{return {252,257,520,254};}
+    Rect ReviveRect(unsigned slot)const{
+        const auto p=RevivePanel();
+        if(slot==2)return {p.x+(p.w-202)/2,p.y+182,202,44};
+        const float width=(p.w-80)/2;
+        return {p.x+32+slot*(width+16),p.y+111,width,52};
+    }
+    std::uint32_t timeoutsAtDeath=0;
     bool lootHistoryOpen=false,lootAvailableOnly=false;
     unsigned lootHistoryPage=0;
     std::uint32_t lootButtonApproach=0;
@@ -150,7 +158,7 @@
     void UpdateWorldActions(){
         if(page!=4||game.GetState()!=m2::net::GameState::World)return;
         const bool dead=DeathModal();
-        if(dead&&!wasDeathModal){CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();camera.CancelGesture();
+        if(dead&&!wasDeathModal){timeoutsAtDeath=game.Revival().timeouts;CancelMobileControls();CancelCombat();CancelNpcApproach();CancelLootApproach();StopMovement();camera.CancelGesture();
             StopInventorySearch();
             lootOpen=lootHistoryOpen=inventoryOpen=inventoryComparing=false;itemConfirm=0;actionFocus=actionPressed=0;lootPressedVid=0;
             groundPressed=settingsButtonPressed=worldBackPressed=targetClosePressed=talkPressed=attackPressed=false;Report();}
@@ -179,7 +187,14 @@
         const unsigned index=lootPage*5+unsigned(control-10);return !lootHistoryOpen&&control>=10&&control<15&&index<lootRows.size()?lootRows[index]:0;
     }
     int WorldActionControl(float x,float y)const {
-        if(DeathModal()){if(Inside(ReviveRect(0),x,y))return 1;if(Inside(ReviveRect(1),x,y))return 2;return 0;}
+        if(DeathModal()){
+            if(Inside(ReviveRect(2),x,y))return 2;
+            if(!game.Revival().pending){
+                if(Inside(ReviveRect(0),x,y))return 1;
+                if(Inside(ReviveRect(1),x,y))return 9;
+            }
+            return 0;
+        }
         if(!lootOpen)return 0;
         if(Inside(LootCloseRect(),x,y))return 3;
         if(Inside(LootHistoryButtonRect(),x,y))return 6;
@@ -193,7 +208,10 @@
     void ActivateWorldAction(int control,std::uint32_t vid=0){
         if(DeathModal()){
             if(control==2){LeaveSelection();return;}
-            if(control==1&&!game.Revival().pending)game.ReviveHere();
+            if(!game.Revival().pending){
+                if(control==1)game.ReviveHere();
+                else if(control==9)game.ReviveAtTown();
+            }
         }else if(lootOpen){
             if(control==3){CloseLoot();return;}
             if(control==6){ToggleLootHistory();return;}
@@ -210,7 +228,7 @@
         WorldReport();Report();
     }
     std::vector<int> WorldActionFocus()const {
-        if(DeathModal())return {1,2};std::vector<int> result;
+        if(DeathModal())return {1,9,2};std::vector<int> result;
         for(unsigned i=0;i<5;++i)if(LootVid(10+i))result.push_back(10+i);
         if(!lootHistoryOpen){result.push_back(7);result.push_back(8);}
         if(CurrentLootPage())result.push_back(4);
@@ -241,11 +259,21 @@
     }
     void DrawWorldActions(d3dlite::Device& dev){
         if(DeathModal()){
-            ThinBoard(dev,{272,276,480,196});Text(dev,"Has caído",512,317,.85f);
-            Text(dev,game.Revival().pending?"Esperando la respuesta del servidor...":"Puedes revivir aquí cuando el servidor lo permita",512,349,.50f);
-            Text(dev,"Si aún no puedes, espera unos segundos y reintenta",512,374,.45f);
-            NpcButton(dev,ReviveRect(0),game.Revival().pending?"Esperando...":"Revivir aquí",actionFocus==0);
-            NpcButton(dev,ReviveRect(1),"Volver",actionFocus==1);return;
+            const auto p=RevivePanel();
+            const float center=p.x+p.w*.5f;
+            const auto& request=game.Revival();
+            const bool arena=game.Social().ArenaWar(terrainScene.Center().mapName)!=nullptr;
+            const bool retry=request.timeouts>timeoutsAtDeath;
+            ThinBoard(dev,p);
+            Text(dev,"Has caído",center,p.y+43,.85f,0xffffdd9b);
+            const char* hint=request.pending?"Esperando al servidor...":retry?"Sin respuesta. Puedes volver a intentarlo.":
+                arena?"Elige dónde volver al combate.":"Elige dónde quieres revivir.";
+            Text(dev,hint,center,p.y+80,.54f,retry&&!request.pending?0xffffba93:0xffeee0ca);
+            NpcButton(dev,ReviveRect(0),request.pending&&!request.atTown?"Esperando...":"Revivir aquí",actionFocus==0);
+            NpcButton(dev,ReviveRect(1),request.pending&&request.atTown?"Esperando...":
+                      arena?"En la base":"En la aldea",actionFocus==1);
+            NpcButton(dev,ReviveRect(2),"Volver al acceso",actionFocus==2);
+            return;
         }
         if(!lootOpen)return;const auto r=LootRect();ThinBoard(dev,r);
         Text(dev,lootHistoryOpen?"Botín recogido":"Objetos cercanos",512,r.y+34,.8f);
@@ -283,7 +311,7 @@
     }
     void WorldActionControls(std::ostringstream& json)const {
         const auto emit=[&](const char* name,Rect r){json<<",\""<<name<<"\":["<<originX+r.x*scale<<','<<originY+r.y*scale<<','<<r.w*scale<<','<<r.h*scale<<']';};
-        emit("world_loot",LootButtonRect());emit("loot_first",LootRowRect(0));emit("loot_close",LootCloseRect());emit("revive_here",ReviveRect(0));emit("revive_exit",ReviveRect(1));
+        emit("world_loot",LootButtonRect());emit("loot_first",LootRowRect(0));emit("loot_close",LootCloseRect());emit("revive_here",ReviveRect(0));emit("revive_town",ReviveRect(1));emit("revive_exit",ReviveRect(2));
         emit("loot_history",LootHistoryButtonRect());
         emit("loot_nearest",NearestLootButtonRect());
         emit("loot_filter",LootFilterButtonRect());
@@ -299,5 +327,5 @@
             <<",\"loot_available_only\":"<<(lootAvailableOnly?"true":"false")
             <<",\"loot_marker_visible\":"<<(lootMarkerVisible?"true":"false")<<",\"loot_marker_draws\":"<<lootMarkerDraws
             <<",\"death_modal\":"<<(DeathModal()?"true":"false")<<",\"own_death_packets\":"<<game.Combat().ownDeathPackets<<",\"death_phases\":"<<game.Combat().deathPhases<<",\"revival_pending\":"<<(r.pending?"true":"false")<<",\"revival_queued\":"<<r.requestsQueued
-            <<",\"revival_sent\":"<<r.requestsSent<<",\"revival_close_commands\":"<<r.closeCommands<<",\"revival_confirmed\":"<<r.confirmed<<",\"revival_timeouts\":"<<r.timeouts;
+            <<",\"revival_town\":"<<(r.atTown?"true":"false")<<",\"revival_sent\":"<<r.requestsSent<<",\"revival_close_commands\":"<<r.closeCommands<<",\"revival_confirmed\":"<<r.confirmed<<",\"revival_timeouts\":"<<r.timeouts;
     }

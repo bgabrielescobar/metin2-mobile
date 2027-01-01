@@ -2,6 +2,18 @@ import unittest
 from unittest.mock import patch
 import world_actions_live_smoke as w
 class WorldActionEvidence(unittest.TestCase):
+    def test_enemy_dying_before_last_swing_only_permits_loot_checks(self):
+        raw=dict(combat_active=False,combat_combo_motions_sent=4,combat_attacks_queued=3,
+                 combat_selected_contacts=3,combat_other_contacts=0)
+        v=dict(combat_attacks_sent=3,target_selected=False,combat_enemy_deaths=1,combat_target_damage_packets=2)
+        complete=w.WorldActionsPhone.encounter_complete
+        self.assertTrue(complete(raw,v,15))
+        self.assertFalse(w.combo.ComboPhone.encounter_complete(raw,v,15))
+        for field,value in [('combat_enemy_deaths',0),('combat_target_damage_packets',0),('target_selected',True)]:
+            self.assertFalse(complete(raw,dict(v,**{field:value}),15))
+        for field,value in [('combat_other_contacts',1),('combat_active',True),('combat_attacks_queued',4)]:
+            self.assertFalse(complete(dict(raw,**{field:value}),v,15))
+
     def state(self):return dict({k:False for k in w.FLAGS},**{k:0 for k in w.COUNTS})
     def test_deleted_ground_alone_cannot_certify_reward(self):
         before=dict(pickup_rewards_observed=0,ground_removed=0,pickup_sent=0,inventory_yang=0)

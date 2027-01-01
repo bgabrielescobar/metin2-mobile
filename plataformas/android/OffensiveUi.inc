@@ -144,7 +144,7 @@
         const double playerX=GlobalX(),playerY=GlobalY();
         for(const auto& [vid,actor]:game.Actors()){
             const auto& cast=actor.classProjectile;
-            if(!cast.launched||!m2::net::IsPlayerActor(actor)||actor.dead||
+            if(!cast.launched||!m2::net::IsPlayerActor(actor)||actor.dead||HasOriginalClassFlight(cast.skill)||
                std::hypot(double(cast.x)-playerX,double(cast.y)-playerY)>3000.)continue;
             const auto age=std::uint32_t(now-cast.launchedMs);
             const auto duration=ClassFlightMs(cast);
@@ -395,6 +395,18 @@
     bool RemoteNinjaMelee(const m2::net::GameActor& actor)const{
         return RemoteNinjaDaggers(actor)||(m2::input::IsNinjaSwordRace(actor.race)&&battleSwords.count(actor.parts[WeaponPart]));
     }
+    std::optional<RiderStyle> RemoteMountedStyle(const m2::net::GameActor& actor)const{
+        if(actor.race>=8||!m2::net::IsHorseMount(actor.mountVnum)||m2::net::IsBeginnerHorse(actor.mountVnum))return std::nullopt;
+        const auto id=actor.parts[WeaponPart];
+        if(actor.race%4==3){
+            if(!shamanWeapons.count(id))return std::nullopt;
+            return shamanFans.count(id)?RiderStyle::MountedFan:RiderStyle::MountedBell;
+        }
+        if(RemoteNinjaDaggers(actor))return RiderStyle::MountedDual;
+        if(actor.race%4==0&&battleGreatswords.count(id))return RiderStyle::MountedTwo;
+        if(battleSwords.count(id))return RiderStyle::MountedOne;
+        return std::nullopt;
+    }
     std::optional<RemoteSwingFrame> ActiveRemoteBasicSwing(const m2::net::GameActor& actor,std::uint32_t now)const{
         const auto& swing=actor.basicSwing;
         if(!swing.step||actor.dead||actor.stunned||!m2::net::IsPlayerActor(actor))return std::nullopt;
@@ -404,8 +416,13 @@
         if(age>0x7fffffffu)return std::nullopt;
         const float elapsed=age/1000.f*std::clamp(actor.attackSpeed/100.f,.5f,2.f);
         float duration=.68f,impact=.21f;
-        if(actor.race%4==0){
-            const auto style=battleGreatswords.count(actor.parts[WeaponPart])?m2::input::SwordStyle::TwoHand:m2::input::SwordStyle::OneHand;
+        if(actor.mountVnum){
+            const auto style=RemoteMountedStyle(actor);
+            if(!style||swing.step>3)return std::nullopt;
+            const auto& step=m2::input::SwordComboForRace(actor.race,*style)[swing.step-1];
+            duration=float(step.duration);impact=float(step.impact);
+        }else if(actor.race%4==0){
+            const auto style=battleGreatswords.count(actor.parts[WeaponPart])?RiderStyle::TwoHand:RiderStyle::OneHand;
             const auto& step=m2::input::SwordComboForRace(actor.race,style)[std::min(swing.step,4u)-1];
             duration=float(step.duration);impact=float(step.impact);
         }else if(RemoteNinjaBow(actor)){
@@ -481,24 +498,19 @@
     }
     void DrawRemoteBasicSwings(d3dlite::Device& dev,const m2::world::CollisionVec& eye)const{
         if(game.GetState()!=m2::net::GameState::World||!terrainScene.Ready())return;
-        const auto& cell=terrainScene.Center();
         constexpr unsigned duration=125;
         unsigned visible=0;
-        for(const auto vid:actorVisibleLast){
-            const auto found=game.Actors().find(vid);
-            if(found==game.Actors().end())continue;
-            const auto& actor=found->second;
+        for(const auto* item:visiblePlayers){
+            const auto& actor=*item->actor;
             if(m2::input::IsSuraSwordRace(actor.race)||RemoteNinjaMelee(actor)||RemoteNinjaBow(actor))continue;
             const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime);
             if(!swing||swing->elapsed<swing->impact)continue;
             const auto age=std::uint32_t((swing->elapsed-swing->impact)*1000.f);
             if(age>=duration)continue;
-            const auto pose=m2::net::GameClient::SampleActorAt(actor,frameActorTime);
-            if(pose.moving)continue;
-            const float x=pose.x-cell.baseX,y=pose.y-cell.baseY;
-            if(std::hypot(x-localPosition.x,y-localPosition.y)>1800.f)continue;
-            float z=0;
-            if(!WorldHeight(x,y,z)||WorldRayBlocked(eye,{x,-y,z+100.f}))continue;
+            const auto& [pose,x,y,distance]=*item->placement;
+            if(pose.moving||distance>1800.f)continue;
+            const float z=*item->ground;
+            if(WorldRayBlocked(eye,{x,-y,z+100.f}))continue;
             const float angle=actor.basicSwing.heading*3.141592654f/180.f,s=std::sin(angle),c=std::cos(angle);
             const float side=swing->step%2?1.f:-1.f;
             DrawProjectileTrail(dev,{frameActorTime-age,duration,{x+70*s-side*82*c,-y-70*c-side*82*s,z+72.f},
@@ -629,7 +641,7 @@
         }
         if(const auto* clip=OriginalClassSkillMotion(rule.id)){
             StartOriginalClassSkillMotion(clip);
-            if(rule.id==m2::net::RepeatedShotSkillId){
+            if(rule.id==m2::net::RepeatedShotSkillId||rule.id==m2::net::ArrowShowerSkillId){
                 repeatedShotSeen=game.OffensiveSkill().shotsQueued;
                 repeatedFlightGrade=game.Skills().levels[rule.id].master;
                 repeatedShotStarted=modelSeconds;
@@ -637,7 +649,9 @@
                 classSkillMotionEnds+=m2::net::RepeatedShotExtension(repeatedShotCount);
                 StartAnimationSound(clip,rule.id,game.Skills().levels[rule.id].master);
             }
-            if(rule.id==m2::net::PoisonCloudSkillId)BeginPoisonCloud(clip);
+            if(rule.id==m2::net::PoisonCloudSkillId||rule.id==m2::net::PoisonArrowSkillId)BeginPoisonCast(clip,rule.id);
+            if(rule.id==m2::net::DragonShotSkillId)BeginDragonShot();
+            if(rule.id==m2::net::DragonRoarSkillId)BeginDragonRoar();
             if(rule.id==m2::net::QuickAttackSkillId)BeginQuickAttack();
             if(rule.id==m2::net::RollingDaggerSkillId)BeginRollingDagger();
             if(rule.id==m2::net::FingerStrikeSkillId)BeginFingerStrikeEffect();
@@ -649,6 +663,10 @@
                 BeginClassSkillFlight(rule.id);
             }
             if(rule.id==m2::net::FireArrowSkillId)fireArrowGrade=game.Skills().levels[rule.id].master;
+            if(rule.id==m2::net::LightningClawSkillId){
+                BeginClassSkillFlight(rule.id);
+                StartAnimationSound(clip,rule.id,game.Skills().levels[rule.id].master);
+            }
             if(rule.id==m2::net::LightningShotSkillId){
                 lightningShotGrade=game.Skills().levels[rule.id].master;
                 BeginClassSkillFlight(rule.id);
@@ -775,9 +793,12 @@
                 }
                 const auto target=offensiveEnemy;CancelOffensiveApproach();
                 heading=std::atan2(pose.x-GlobalX(),pose.y-GlobalY())*180.f/3.141592654f;if(heading<0)heading+=360;
-                if(game.BeginOffensiveSkill(rule->id,target,heading)){
+                std::vector<std::uint32_t> visible;
+                if(rule->id==m2::net::ArrowShowerSkillId)visible.assign(actorVisibleLast.begin(),actorVisibleLast.end());
+                if(game.BeginOffensiveSkill(rule->id,target,heading,visible)){
                     StartOffensiveAnimation(*rule);
-                    if(rule->job&&rule->id!=m2::net::QuickAttackSkillId&&rule->id!=m2::net::PoisonCloudSkillId&&rule->id!=m2::net::RepeatedShotSkillId)BeginClassOffensiveEffect(*rule,x,y,ground);
+                    if(rule->id==m2::net::LightningCallSkillId)BeginLightningCall(target,actor->generation,pose.x,pose.y);
+                    else if(rule->job&&rule->id!=m2::net::DragonRoarSkillId&&rule->id!=m2::net::DragonShotSkillId&&rule->id!=m2::net::QuickAttackSkillId&&rule->id!=m2::net::PoisonCloudSkillId&&rule->id!=m2::net::PoisonArrowSkillId&&rule->id!=m2::net::RepeatedShotSkillId&&rule->id!=m2::net::ArrowShowerSkillId)BeginClassOffensiveEffect(*rule,x,y,ground);
                     else if(rule->id==m2::net::SwordShotSkillId)BeginSwordShotEffects(target);
                 }else movementMessage="El enemigo se ha movido o no puedes lanzar todavía";
                 WorldReport();Report();
@@ -801,6 +822,7 @@
         if(game.OffensiveSkill().active){
             const auto* rule=m2::net::OffensiveSkillRule(game.OffensiveSkill().id);
             if(!rule||!OffensivePresentationReady(*rule)){game.CancelOffensiveSkill();return;}
+            if(rule->id==m2::net::DragonShotSkillId){UpdateDragonShotContacts(*rule);return;}
             if(rule->id==m2::net::QuickAttackSkillId){UpdateQuickAttack();return;}
             if(rule->id==m2::net::FingerStrikeSkillId){UpdateFingerStrikeContact();return;}
             if(rule->id==m2::net::AmbushSkillId){UpdateAmbushContact();return;}

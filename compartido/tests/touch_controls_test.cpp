@@ -169,6 +169,8 @@ int main(){try{
     axis=CameraRelativeAxis({0,-1},90);Check(axis[0]<-.99&&std::abs(axis[1])<.001,"camera-relative direction rotates");
     axis=CameraRelativeAxis({1,1},0);Check(std::hypot(axis[0],axis[1])<=1.001,"diagonal cannot exceed normal speed");
     auto free=[](float x,float y){return !(x>=100&&x<200&&y<100);};
+    Check(!WallSlideAxis(.008f,1.f,.7f)&&!WallSlideAxis(-.008f,1.f,-.02f),"normal pressure ignores rounded stick drift");
+    Check(WallSlideAxis(-.75f,.65f,-15.f)&&WallSlideAxis(.02f,-1.f,.5f),"intentional slides preserved");
     Check(!AnalogStepFree(95,95,105,105,free),"diagonal corner cut blocked");
     Check(AnalogStepFree(95,195,105,205,free),"free diagonal allowed");
     Check(!AnalogStepFree(90,50,190,50,free),"sweep stops at blocked cell");

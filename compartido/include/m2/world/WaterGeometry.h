@@ -24,7 +24,7 @@ bool BuildWaterCell(const WaterMap&,const void* rawHeights,std::size_t,unsigned 
 std::uint8_t WaterAlpha(std::int32_t level,std::uint16_t terrain,float opaqueDepth=400);
 std::array<float,2> WaterUv(float renderX,float renderY);
 unsigned WaterFrame(std::uint64_t milliseconds);
-struct WaterPose {unsigned frame=0;float height=0;std::uint64_t transitions=0;};
+struct WaterPose {unsigned frame=0;float height=0;std::uint64_t transitions=0;float blend=0;};
 class WaterAnimation {
 public:
     explicit WaterAnimation(std::uint32_t seed=0x4d325754u):seed_(seed?seed:1),random_(seed_){}

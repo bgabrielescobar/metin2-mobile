@@ -47,6 +47,14 @@ def receipt(before,after):
             (after.get('inventory_yang',0)>before.get('inventory_yang',0) or total_items(after)>total_items(before)))
 
 class WorldActionsPhone(combo.ComboPhone):
+    @staticmethod
+    def encounter_complete(raw,v,mask):
+        # A dropped item can be collected even when the final swing has no
+        # living target. Never count that encounter as a complete combo.
+        return combo.completed(raw,v,mask) or (
+            v['combat_attacks_sent']>=2 and v['combat_target_damage_packets']>0 and
+            combo.incomplete_reason(raw,v,mask)=='COMBO_FEWER_CONTACTS_WITH_TARGET_DEAD')
+
     def capture_npc(self,name):
         if name=='combate-reentrada' and hasattr(self,'cycle_test'):
             raw=self.state('world-state.json');a=actions(raw)
@@ -88,6 +96,7 @@ class WorldActionsPhone(combo.ComboPhone):
     def exercise_target(self,initial,fixture,timeout):
         result=super().exercise_target(initial,fixture,timeout)
         if fixture['expected_kind']=='npc':return result
+        result.pop('combo_test',None)
         # A completed normal sword chain may kill a wolf. If needed, fight a
         # few more ordinary wolves; never synthesize a ground reward.
         for attempt in range(5):

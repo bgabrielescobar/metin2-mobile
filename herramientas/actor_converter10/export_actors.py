@@ -82,9 +82,11 @@ def aliases(path):
         rows.setdefault(vnum,name)
     return rows
 
-def motions(path,combat=False,third_attack=False):
+def motions(path,combat=False,third_attack=False,alternate_idle=False):
     kinds={"WAIT":"idle","WALK":"walk","RUN":"run"}
+    if alternate_idle:kinds["WAIT1"]=kinds.pop("WAIT")
     if combat:kinds.update(NORMAL_ATTACK="attack",NORMAL_ATTACK1="attack2",FRONT_DAMAGE="damage",FRONT_DEAD="dead")
+    if path.parent.name=='skeleton_king' and combat:kinds['BACK_DAMAGE']=kinds.pop('FRONT_DAMAGE')
     if combat and third_attack:kinds['NORMAL_ATTACK2']='attack3'
     rows={}
     for raw in path.read_text(encoding='utf-8-sig').splitlines():
@@ -123,7 +125,16 @@ def main():
     parser.add_argument('--metins',action='store_true',help='Add the three original Metin stones of Jayang')
     parser.add_argument('--regional-npcs',action='store_true',help='Add the capital fishermen and missing regional guard models')
     parser.add_argument('--ore-veins',action='store_true',help='Add the original second-city mineral deposits')
+    parser.add_argument('--companions-only',action='store_true')
+    parser.add_argument('--tower-only',action='store_true')
     args=parser.parse_args()
+    if args.tower_only:
+        if args.output.resolve().is_relative_to((PROJECT/"dependencias").resolve()):parser.error("Keep base dependencies intact")
+        if args.output==PROJECT/'build/actor-assets-hito10' or args.companions_only or args.regional_npcs:parser.error('Use a dedicated tower output')
+        args.savages=args.black_wind=args.city2_npcs=args.expanded=args.combat=True
+    if args.companions_only:
+        if args.output==PROJECT/'build/actor-assets-hito10':parser.error('Specify a separate --output')
+        args.savages=args.black_wind=args.city2_npcs=args.expanded=args.combat=True
     if args.ore_veins and not args.savages:parser.error('--ore-veins requiere --savages')
     if args.regional_npcs and not args.savages:parser.error('--regional-npcs requiere --savages')
     if args.metins and not args.white_oath:parser.error('--metins requiere --white-oath')
@@ -148,12 +159,19 @@ def main():
     roster=CATALOG+(EXPANDED if args.expanded else ())+(CITY2_NPCS if args.city2_npcs else ())+(BLACK_WIND if args.black_wind else ())+(SAVAGES if args.savages else ())+(JAYANG_REINFORCEMENTS if args.white_oath else ())+(JAYANG_METINS if args.metins else ())
     if args.ore_veins:
         roster+=ORE_VEINS
-    for key,category in roster+(REGIONAL_NPCS if args.regional_npcs else ()):
+    if args.companions_only:
+        roster=tuple((names[v],'npc') for v in range(20101,20110))+(('wolf_blue','monster'),)
+    if args.tower_only:
+        tower_ids=[*range(1001,1005),*range(1031,1042),*range(1061,1070),1091,1092,1093,*range(8015,8020),20073]
+        roster=tuple(dict.fromkeys((names[v], 'stone' if 8015<=v<=8019 else 'npc' if v==20073 else 'monster') for v in tower_ids))
+    for key,category in roster+(REGIONAL_NPCS if args.regional_npcs and not args.companions_only else ()):
         season=category=='season1'
         stone=category=='stone'
         vein=(key,category) in ORE_VEINS
         sampling=['--fps','10'] if (key,category) in CITY2_NPCS+REGIONAL_NPCS else []
-        if vein:
+        if args.companions_only:
+            base='ymir work/'+category+'/'+key.split('_')[0]
+        elif vein:
             base='ymir work/npc/mineral'
         elif stone:
             base='ymir work/monster/metinstone'
@@ -163,8 +181,15 @@ def main():
         msm=source(base+'/'+script+'.msm');motlist=source(base+'/motlist.txt')
         msm_text=msm.read_text(encoding='utf-8-sig')
         body=source(asset_path(prop(msm_text,'BaseModelFileName'),base))
-        motion_rows=motions(motlist,args.combat and category in ('monster','stone'), (key,category) in BLACK_WIND+SAVAGES+JAYANG_REINFORCEMENTS)
-        if stone:
+        motion_rows=motions(motlist,args.combat and category in ('monster','stone'), (key,category) in BLACK_WIND+SAVAGES+JAYANG_REINFORCEMENTS,args.tower_only and key=="spite_ghost")
+        if args.tower_only and not stone:sampling=['--fps','10']
+        if args.companions_only:
+            if 'SourceSkin' in msm_text:
+                shape=block(msm_text,'ShapeData00')
+                sampling=['--skin',asset_path(prop(shape,'SourceSkin'),base)+'='+asset_path(prop(shape,'TargetSkin'),base)]
+            if category=='npc':sampling+=['--fps','12']
+            if category=='npc' and set(motion_rows)!={'idle','walk','run'}:raise RuntimeError('Missing mount gait')
+        elif stone:
             shape=block(msm_text,'ShapeData00')
             original=asset_path(prop(shape,'SourceSkin'),base)
             replacement=asset_path(prop(shape,'TargetSkin'),base)
@@ -174,14 +199,17 @@ def main():
             motion_rows={name:motion_rows[name] for name in ('idle','dead')}
         elif args.expanded and category!='monster':
             motion_rows={'idle':motion_rows['idle']}
-        if category not in ('monster','stone') and set(motion_rows)!={'idle'}:raise RuntimeError('This merchant catalogue expects the original stationary actors')
+        if not args.companions_only and category not in ('monster','stone') and set(motion_rows)!={'idle'}:raise RuntimeError('This merchant catalogue expects the original stationary actors')
         if category=='monster':
             if args.expanded:
                 if not {'idle','run','attack','damage','dead'}<=set(motion_rows):raise RuntimeError('Missing original monster combat clip')
             elif set(motion_rows)!=({'idle','walk','run','attack','attack2','damage','dead'} if args.combat else {'idle','walk','run'}):raise RuntimeError('Missing original monster movement clip')
         original_name='#'+base+'/' if season else key
         races=sorted(vnum for vnum,name in names.items() if name==original_name)
-        if stone:
+        if args.companions_only:races=[v for v in races if 20101<=v<=20109 or v==36005]
+        if args.tower_only:
+            races=[v for v in races if v in tower_ids or v==JAYANG_METIN_RACES.get(key)]
+        elif stone:
             races=[race for race in races if race==JAYANG_METIN_RACES[key]]
         if not races:raise RuntimeError('Original npclist does not declare actor: '+key)
         animations={};all_inputs={};all_textures={};bounds=[]
@@ -194,7 +222,7 @@ def main():
             destination.unlink(missing_ok=True)
             dependencies=[alias_file,msm,motlist,msa,body,motion]
             before={relative(path):record(path) for path in dependencies}
-            clip_options=[*sampling,'--allow-still'] if (stone or vein) and clip=='idle' else sampling
+            clip_options=[*sampling,'--allow-still'] if (stone or vein or key=='seal_stone') and clip=='idle' else sampling
             completed=subprocess.run([str(args.exporter),str(destination),str(body),str(motion),*clip_options],capture_output=True,text=True,timeout=60)
             if completed.returncode:raise RuntimeError('Actor conversion failed '+key+'/'+clip+': '+completed.stderr.strip())
             details=json.loads(destination.with_suffix('.m2model.json').read_text(encoding='utf-8'))
@@ -252,6 +280,11 @@ def main():
             report['rosters'][map_name]=[key for key,_ in roster]+(list(guards) if args.regional_npcs else [])
     if args.black_wind:
         report['streamed_maps']=list(SECOND_CITY_GUARDS)
+    if args.companions_only:
+        report['rosters']={name:[key for key,_ in roster] for name in ['default',*SECOND_CITY_GUARDS]}
+    if args.tower_only:
+        report['rosters']={'default':[key for key,_ in roster],'metin2_map_deviltower1':[key for key,_ in roster]}
+        report['streamed_maps']=['metin2_map_deviltower1']
     report['animation_count']=sum(len(model['animations']) for model in report['models'])
     temporary=output/'manifest.json.tmp';temporary.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');temporary.replace(output/'manifest.json')
     print('OK '+str(output/'manifest.json'),flush=True)

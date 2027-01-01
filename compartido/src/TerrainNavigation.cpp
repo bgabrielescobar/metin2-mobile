@@ -74,14 +74,14 @@ bool ProjectTerrain(const std::array<float,16>& m,float x,float y,float z,float&
     if(!std::isfinite(sx)||!std::isfinite(sy))return false;screenX=sx;screenY=sy;return true;
 }
 bool PickTerrain(const TerrainData& data,const std::array<float,16>& matrix,float screenX,float screenY,TerrainPoint& out){
-    if(!std::isfinite(screenX)||!std::isfinite(screenY)||screenX<0||screenX>1||screenY<0||screenY>1||data.indices.size()%3)return false;
+    if(!std::isfinite(screenX)||!std::isfinite(screenY)||screenX<0||screenX>1||screenY<0||screenY>1||data.Indices().size()%3)return false;
     double inverse[4][4];if(!Inverse(matrix,inverse))return false;
     const auto point=[&](double depth,V& output){const double v[4]={screenX*2-1,1-screenY*2,depth,1};double r[4]{};
         for(unsigned i=0;i<4;++i)for(unsigned k=0;k<4;++k)r[i]+=inverse[i][k]*v[k];
         if(!std::isfinite(r[3])||std::abs(r[3])<1e-12)return false;output={r[0]/r[3],r[1]/r[3],r[2]/r[3]};return std::isfinite(output.x)&&std::isfinite(output.y)&&std::isfinite(output.z);};
     V near{},far{};if(!point(-1,near)||!point(1,far))return false;const auto direction=Sub(far,near);double best=2;
-    for(std::size_t i=0;i<data.indices.size();i+=3){
-        const auto ia=data.indices[i],ib=data.indices[i+1],ic=data.indices[i+2];if(ia>=data.vertices.size()||ib>=data.vertices.size()||ic>=data.vertices.size())return false;
+    for(std::size_t i=0;i<data.Indices().size();i+=3){
+        const auto ia=data.Indices()[i],ib=data.Indices()[i+1],ic=data.Indices()[i+2];if(ia>=data.vertices.size()||ib>=data.vertices.size()||ic>=data.vertices.size())return false;
         const auto& aa=data.vertices[ia];const auto& bb=data.vertices[ib];const auto& cc=data.vertices[ic];
         for(const auto* vertex:{&aa,&bb,&cc})if(!std::isfinite(vertex->x)||!std::isfinite(vertex->y)||!std::isfinite(vertex->z))return false;
         const V a{aa.x,aa.y,aa.z},b{bb.x,bb.y,bb.z},c{cc.x,cc.y,cc.z};const auto e1=Sub(b,a),e2=Sub(c,a),h=Cross(direction,e2);const auto det=Dot(e1,h);

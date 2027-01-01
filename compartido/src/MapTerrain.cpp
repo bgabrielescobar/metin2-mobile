@@ -63,6 +63,7 @@ const SupportedMap& MapResources(const std::string& name){
         {1,"metin2_map_a1","OutdoorA1.pck"},{3,"metin2_map_a3","OutdoorA3.pck"},
         {21,"metin2_map_b1","OutdoorB1.pck"},{23,"metin2_map_b3","OutdoorB3.pck"},
         {41,"metin2_map_c1","OutdoorC1.pck"},{43,"metin2_map_c3","OutdoorC3.pck"},
+#include "MapRegions.inc"
     };
     for(const auto& map:maps)if(name==map.name)return map;
     throw std::runtime_error("Este mapa todavía no está incluido en la base Android.");
@@ -78,10 +79,17 @@ std::int64_t EndY(const Region& r){return r.y+std::int64_t(r.height)*MapTerrain:
 bool Contains(const Region& r,std::int32_t x,std::int32_t y){
     return x>=r.x&&y>=r.y&&x<EndX(r)&&y<EndY(r);
 }
-const Region& FindRegion(const std::vector<Region>& regions,std::int32_t worldX,std::int32_t worldY){
+// The original atlas places the valley before the tower (PC uses find_if).
+// This exact overlap is legal. Neighbor cells stay in the already resolved map.
+bool ValleyTower(const Region& a,const Region& b){
+    return a.name=="map_n_threeway"&&a.x==256000&&a.y==665600&&a.width==6&&a.height==6&&
+           b.name=="metin2_map_deviltower1"&&b.x==204800&&b.y==665600&&b.width==3&&b.height==3;
+}
+const Region& FindRegion(const std::vector<Region>& regions,std::int32_t worldX,std::int32_t worldY,bool towerTransfer=false){
     const Region* found=nullptr;
     for(const auto& region:regions){
         if(!Contains(region,worldX,worldY))continue;
+        if(found&&ValleyTower(*found,region)){if(towerTransfer)found=&region;continue;}
         Require(!found,"Coordenadas ambiguas en atlas.");
         found=&region;
     }
@@ -117,13 +125,13 @@ bool MapTerrain::SupportsPosition(const ResourceReader& reader,std::int32_t worl
     catch(const std::exception&){return false;}
 }
 std::shared_ptr<const MapTerrain::Map> MapTerrain::Resolve(const ResourceReader& reader,std::int32_t worldX,
-    std::int32_t worldY,std::string& error,const std::atomic_bool* cancelled){
+    std::int32_t worldY,std::string& error,const std::atomic_bool* cancelled,bool towerTransfer){
     error.clear();
     try{
         CheckCancellation(cancelled);
         auto map=std::make_shared<Map>();
         const auto atlas=ReadAtlas(reader);
-        const auto& region=FindRegion(atlas,worldX,worldY);
+        const auto& region=FindRegion(atlas,worldX,worldY,towerTransfer);
         map->region=region;
         map->resources=&MapResources(region.name);
         map->settings=Setting(ReadResource(reader,map->resources->pack,region.name+"/setting.txt",MaxText,cancelled));
@@ -133,6 +141,7 @@ std::shared_ptr<const MapTerrain::Map> MapTerrain::Resolve(const ResourceReader&
         // Preserve ambiguous-position checks for neighbor cells using only
         // regions that can overlap the selected map.
         for(const auto& other:atlas){
+            if(ValleyTower(region,other)||ValleyTower(other,region))continue;
             if(&other!=&region&&other.x<EndX(region)&&region.x<EndX(other)&&
                other.y<EndY(region)&&region.y<EndY(other))map->overlaps.push_back(other);
         }
@@ -187,12 +196,19 @@ bool MapTerrain::LoadCell(const ResourceReader& reader,const Map& map,std::int32
             data.vertices.push_back({float(x*CellScale),-float(y*CellScale),z,float(x)/Quads,float(y)/Quads,-dx*inverse,dy*inverse,inverse});
             data.minHeight=std::min(data.minHeight,z);data.maxHeight=std::max(data.maxHeight,z);
         }
-        data.indices.reserve(Quads*Quads*6);
-        for(unsigned y=0;y<Quads;++y)for(unsigned x=0;x<Quads;++x){
-            if(x==0)CheckCancellation(cancelled);
-            const auto top=static_cast<std::uint16_t>(y*(Quads+1)+x),bottom=static_cast<std::uint16_t>(top+Quads+1);
-            for(auto index:{top,bottom,std::uint16_t(bottom+1),top,std::uint16_t(bottom+1),std::uint16_t(top+1)})data.indices.push_back(index);
-        }
+        CheckCancellation(cancelled);
+        static const auto topology=[] {
+            std::vector<std::uint16_t> indices;
+            indices.reserve(Quads*Quads*6);
+            for(unsigned y=0;y<Quads;++y)for(unsigned x=0;x<Quads;++x){
+                const auto top=static_cast<std::uint16_t>(y*(Quads+1)+x),bottom=static_cast<std::uint16_t>(top+Quads+1);
+                for(auto index:{top,bottom,std::uint16_t(bottom+1),top,std::uint16_t(bottom+1),std::uint16_t(top+1)})
+                    indices.push_back(index);
+            }
+            return std::make_shared<const std::vector<std::uint16_t>>(std::move(indices));
+        }();
+        data.grid=topology;
+        CheckCancellation(cancelled);
         // Same top-left -> bottom-right diagonal interpolation as PC GetHeight.
         const auto sx=static_cast<unsigned>(data.spawnX/CellScale),sy=static_cast<unsigned>(data.spawnY/CellScale);
         const float fx=std::fmod(data.spawnX,float(CellScale))/CellScale,fy=std::fmod(data.spawnY,float(CellScale))/CellScale;

@@ -93,7 +93,7 @@ class CharacterPhone(world.PhoneWorld):
         if current['character_stat_points'] != 5 or current['character_attributes'][0] != 249:
             raise world.SmokeError('ATTRIBUTES_ANDROID_SEED_INVALID')
         expected = current['character_attributes'].copy()
-        screenshot = Path(world.PROJECT/'build/telefono')
+        screenshot = getattr(self,'capture_folder',world.PROJECT/'build/telefono')
         screenshot.mkdir(parents=True, exist_ok=True)
         for index in range(4):
             self.tap('character_plus_'+str(index))

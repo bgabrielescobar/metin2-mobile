@@ -179,7 +179,7 @@ def bake(emitters, sample_bone, *, frames=FRAMES, fps=FPS, texture_count=len(TEX
                 if (delay:=e.get('texture_delay')) and age>=part['next_texture']:
                     options=e['texture_options']
                     if e.get('sequential_textures'):
-                        part['texture']=options[(options.index(part['texture'])+1)%len(options)]
+                        part['texture']=options[(options.index(part['texture'])+part['texture_step'])%len(options)]
                     else:
                         part['texture']=rng.choice(options)
                     part['next_texture']+=delay
@@ -239,6 +239,7 @@ def bake(emitters, sample_bone, *, frames=FRAMES, fps=FPS, texture_count=len(TEX
                     initial_rotation+=rng.uniform(*limits)
                 part=dict(id=next_id,birth=time,life=v['LifeTime'],position=origin,velocity=velocity,texture=texture,
                           current=origin,center=center,half_x=v['SizeX'],half_y=v['SizeY'],rotation=initial_rotation,spin=spin,
+                          texture_step=rng.choice((-1,1)) if e.get('random_direction') else 1,
                           next_texture=e.get('texture_delay',0.))
                 live[i].append(part)
                 sx,sy,r,g,b,alpha = (value(keys,0.) for keys in e['appearance'])

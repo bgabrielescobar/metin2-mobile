@@ -104,6 +104,15 @@ bool WorldCollision::Sweep(V a,V b,float radius,CollisionHit& hit)const{
         const auto& s=shapes_[id];bool outside=false;for(unsigned j=0;j<3;++j)if(std::min(a[j],b[j])-radius>s.maximum[j]||std::max(a[j],b[j])+radius<s.minimum[j])outside=true;if(outside)continue;
         const float initial=Distance(s,a)-radius;
         if(initial<=Contact&&length>0){
+            // At a finite wall face, motion along its plane cannot cross the wall.
+            // Compare endpoints in the wall frame, never a rounded one-unit probe.
+            if(s.type==0 && radius>0){
+                const auto n=s.axes[2];
+                const float start=Dot(Sub(a,s.center),n),end=Dot(Sub(b,s.center),n);
+                if(std::abs(start)>=radius-Contact && start*end>0 &&
+                   std::abs(end)>=std::abs(start)-.0001f && std::abs(end)>=radius-Contact)
+                    continue;
+            }
             // Convex distance is increasing along an outward ray; permit escape,
             // but never use the far endpoint to justify crossing a wall.
             const auto probe=Add(a,Mul(delta,std::min(1.f,1.f/length)));

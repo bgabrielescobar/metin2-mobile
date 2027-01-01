@@ -44,15 +44,34 @@ void Reject(const Fixture& fixture,std::int32_t x=409650,std::int32_t y=896150){
 }
 void Contracts(){
     Fixture fixture;Data data;std::string error;
+    {
+        Fixture overlap;
+        overlap.files[Atlas]=Text("map_n_threeway 256000 665600 6 6\nmetin2_map_deviltower1 204800 665600 3 3\n");
+        auto read=[&](const std::string& pack,const std::string& entry,Bytes& bytes,std::string& message){
+            if(entry=="metin2_map_deviltower1/setting.txt"){
+                bytes=Text("ScriptType MapSetting\nCellScale 200\nHeightScale 0.5\nMapSize 3 3\nBasePosition 204800 665600\nTextureSet textureset\\tower.txt\n");
+                return true;
+            }
+            return overlap.Read(pack,entry,bytes,message);
+        };
+        for(int y:{729400,705900,681100}){
+            Check(Loader::SupportsPosition(read,263800,y,64),"valley retains default precedence");
+            Check(!Loader::Resolve(read,263800,y,error),"no accidental tower load");
+            Check(bool(Loader::Resolve(read,263800,y,error,nullptr,true)),"tower transfer resolves upper room");
+        }
+    }
     Check(Loader::Load(fixture.Reader(),409650,896150,data,error),error);
     Check(data.mapName=="metin2_map_a1" && data.packName=="OutdoorA1.pck" && data.cellPath=="metin2_map_a1/000000","Map/cell selection");
-    Check(data.vertices.size()==129*129 && data.indices.size()==128*128*6 && data.attributes.size()==256*256 && data.tiles.size()==258*258,"Terrain dimensions");
+    Check(data.vertices.size()==129*129 && data.Indices().size()==128*128*6 && data.attributes.size()==256*256 && data.tiles.size()==258*258,"Terrain dimensions");
     Check(data.spawnX==50 && data.spawnY==150 && std::abs(data.spawnHeight-52.5f)<.001f,"PC left-triangle height interpolation");
     Check(data.vertices[0].z==10 && data.vertices[0].x==0 && data.vertices[129].y==-200,"Height border offset/axis convention");
-    Check(data.indices[0]==0 && data.indices[1]==129 && data.indices[2]==130 && data.indices[5]==1,"PC triangle diagonal");
+    Check(data.Indices()[0]==0 && data.Indices()[1]==129 && data.Indices()[2]==130 && data.Indices()[5]==1,"PC triangle diagonal");
     Check(data.attributes[100]==1 && data.tiles[100]==7 && data.minimap.width==4 && data.minimap.rgba[0]==255,"Original attributes/tile/texture bytes");
     for(const auto& vertex:data.vertices)Check(std::isfinite(vertex.z) && std::abs(vertex.nx*vertex.nx+vertex.ny*vertex.ny+vertex.nz*vertex.nz-1)<.001f,"Finite unit normal");
+    const auto firstGrid=data.grid;
     Check(Loader::Load(fixture.Reader(),409750,896050,data,error),error);
+    Check(firstGrid && data.grid==firstGrid && data.customIndices.capacity()==0,
+          "Regular terrain cells did not share immutable index storage");
     Check(std::abs(data.spawnHeight-42.5f)<.001f,"PC right-triangle height interpolation");
     {auto bad=fixture;bad.files[Cell+"height.raw"].pop_back();Reject(bad);}
     {auto bad=fixture;bad.files[Cell+"height.raw"].push_back(0);Reject(bad);}
@@ -89,7 +108,7 @@ void Originals(const std::filesystem::path& directory){
         Check(Loader::SupportsPosition(reader,city.x+1234,city.y+5678),"original city accepted for transfer");
         Data data;Check(Loader::Load(reader,city.x+25600+1234,city.y+25600+5678,data,error),error);
         Check(data.mapName==city.name && data.cellX==1 && data.cellY==1 && data.spawnX==1234 && data.spawnY==5678,"Original atlas location");
-        Check(data.vertices.size()==16641 && data.indices.size()==98304 && data.minimap.width==256 && data.minimap.height==256,"Original terrain dimensions");
+        Check(data.vertices.size()==16641 && data.Indices().size()==98304 && data.minimap.width==256 && data.minimap.height==256,"Original terrain dimensions");
         Bytes bytes;Check(reader(data.packName,data.cellPath+"/height.raw",bytes,error),error);
         const float expected=(std::uint16_t(bytes[264])|(std::uint16_t(bytes[265])<<8))*data.heightScale;
         Check(data.vertices[0].z==expected && data.spawnHeight>=data.minHeight && data.spawnHeight<=data.maxHeight,"Original height endian/scale and spawn range");

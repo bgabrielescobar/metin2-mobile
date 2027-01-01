@@ -41,6 +41,10 @@ def safe_inventory(raw):
         value=raw.get(key)
         if type(value) is not int or not low<=value<=high:raise world.SmokeError('INVENTORY_COUNT_INVALID')
         result[key]=value
+    for key,limit in (('sale_marks',8),('sale_stacks',45),('sale_units',45*255)):
+        if key in raw:
+            if type(raw[key]) is not int or not 0<=raw[key]<=limit:raise world.SmokeError('BATCH_COUNT_INVALID')
+            result[key]=raw[key]
     rows=raw.get('inventory_items');seen=set()
     if not isinstance(rows,list) or len(rows)>1500:raise world.SmokeError('INVENTORY_ITEMS_INVALID')
     for row in rows:
@@ -57,6 +61,47 @@ def safe_inventory(raw):
     return result
 
 class InventoryPhone(npc.NpcPhone):
+    batch=False
+
+    def batch_sale(self):
+        self.tap('world_shop_first_item');self.tap('shop_buy')
+        self.wait_inventory(lambda v:v['item_confirmation']==1,'BATCH_SECOND_BUY_DIALOG')
+        self.tap('item_cancel')
+        self.wait_inventory(lambda v:not v['item_confirmation'] and v['inventory_yang']==9500 and
+                            v['inventory_sent_by_kind'][3]==1,'BATCH_CANCEL_BUY')
+        self.tap('shop_buy')
+        self.wait_inventory(lambda v:v['item_confirmation']==1,'BATCH_RETRY_BUY_DIALOG')
+        self.tap('item_confirm')
+        second=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_yang']==9000 and
+                                   v['inventory_sent_by_kind'][3]==2,'BATCH_SECOND_BUY')
+        cells=sorted(r['cell'] for r in second['inventory_items'] if r['vnum']==14000 and r['window']==1 and r['count']==1)
+        if len(cells)!=2 or cells[1]!=44:raise world.SmokeError('BATCH_WRONG_ITEMS')
+        self.tap('shop_inventory')
+        self.wait_inventory(lambda v:v['inventory_open'],'BATCH_OPEN')
+        def mark(cell,n):
+            self.click_cell(cell)
+            self.wait_inventory(lambda v:v['inventory_selected']==cell,'BATCH_SELECTION')
+            self.tap('inventory_action_0')
+            self.wait_inventory(lambda v:v.get('sale_marks')==n,'BATCH_MARK')
+        mark(cells[0],1);mark(cells[0],0)
+        mark(cells[0],1);mark(cells[1],2)
+        self.tap('inventory_action_1')
+        self.wait_inventory(lambda v:v.get('sale_marks')==0,'BATCH_CLEAR')
+        mark(cells[0],1);mark(cells[1],2)
+        self.capture_inventory('lote')
+        for attempt in (1,2):
+            self.tap('inventory_action_2')
+            quote=self.wait_inventory(lambda v:v['item_confirmation']==2 and v['sale_quote_ready'] and
+                v.get('sale_stacks')==2 and v.get('sale_units')==2 and v['inventory_sent_by_kind'][4]==attempt,'BATCH_QUOTE')
+            if quote['inventory_items']!=second['inventory_items'] or quote['inventory_yang']!=9000 or quote['sale_quote_total']!=950:
+                raise world.SmokeError('BATCH_WRONG_QUOTE')
+            if attempt==1:
+                self.tap('item_cancel')
+                self.wait_inventory(lambda v:not v['item_confirmation'] and v['inventory_sent_by_kind'][5]==0 and
+                    v['sale_marks']==2 and v['inventory_items']==second['inventory_items'] and v['inventory_yang']==9000,'BATCH_CANCEL')
+        return quote
+
+
     def wait_inventory(self,predicate,code,seconds=9):
         deadline=time.monotonic()+seconds
         while time.monotonic()<deadline:
@@ -107,14 +152,18 @@ class InventoryPhone(npc.NpcPhone):
         loose=self.item(unequipped,14000);self.click_cell(loose['cell']);self.tap('inventory_action_1');self.click_cell(44)
         moved=self.wait_inventory(lambda v:not v['inventory_action_pending'] and any(r['cell']==44 and r['vnum']==14000 for r in v['inventory_items']),'INVENTORY_MOVE_NOT_CONFIRMED')
         self.tap('inventory_close');self.tap('world_npc_talk');self.wait_inventory(lambda v:v['shop_open'],'INVENTORY_SALE_SHOP_NOT_OPEN')
-        self.tap('shop_inventory');self.click_cell(44);self.tap('inventory_action_2')
-        quote=self.wait_inventory(lambda v:v['item_confirmation']==2 and v['sale_quote_ready'],'INVENTORY_SALE_QUOTE_NOT_READY')
-        if quote['inventory_yang']!=9500 or self.item(quote,14000)['cell']!=44:raise world.SmokeError('INVENTORY_SALE_CHANGED_BEFORE_CONFIRM')
+        balance=9000 if self.batch else 9500
+        if self.batch:
+            quote=self.batch_sale()
+        else:
+            self.tap('shop_inventory');self.click_cell(44);self.tap('inventory_action_2')
+            quote=self.wait_inventory(lambda v:v['item_confirmation']==2 and v['sale_quote_ready'],'INVENTORY_SALE_QUOTE_NOT_READY')
+            if quote['inventory_yang']!=balance or self.item(quote,14000)['cell']!=44:raise world.SmokeError('INVENTORY_SALE_CHANGED_BEFORE_CONFIRM')
         payout=quote['sale_quote_total'];self.capture_inventory('venta');self.tap('item_confirm')
-        sold=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_sent_by_kind'][5]==1 and v['inventory_yang']==9500+payout,'INVENTORY_SALE_NOT_CONFIRMED')
+        sold=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_sent_by_kind'][5]==1 and v['inventory_yang']==balance+payout,'INVENTORY_SALE_NOT_CONFIRMED')
         if any(r['vnum']==14000 for r in sold['inventory_items']):raise world.SmokeError('INVENTORY_SOLD_ITEM_REMAINS')
         self.tap('inventory_action_4');self.wait_inventory(lambda v:v['item_confirmation']==3,'INVENTORY_EXPAND_CONFIRM_NOT_SHOWN');self.tap('item_confirm')
-        expanded=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_capacity']==110 and v['inventory_yang']==4500+payout,'INVENTORY_EXPANSION_NOT_CONFIRMED')
+        expanded=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_capacity']==110 and v['inventory_yang']==balance-5000+payout,'INVENTORY_EXPANSION_NOT_CONFIRMED')
         self.tap('inventory_action_3')
         final=self.wait_inventory(lambda v:not v['inventory_action_pending'] and v['inventory_sent_by_kind'][6]==1,'INVENTORY_SORT_NOT_CONFIRMED')
         self.capture_inventory('final')
@@ -127,7 +176,7 @@ class InventoryPhone(npc.NpcPhone):
         self.tap('inventory_close');self.tap('world_npc_close');closed=self.wait_inventory(lambda v:not v['shop_open'] and not v['shop_closing'],'INVENTORY_FINAL_SHOP_CLOSE_FAILED')
         self.stationary(closed,selected)
         closed.update(animation_verified=selected['animation_verified'],actor_test=selected['actor_test'],target_test=selected['target_test'],npc_test=selected['npc_test'])
-        closed['inventory_test']=dict(initial_yang=10000,buy_price=500,bought_vnum=14000,sale_payout=payout,final_yang=final['inventory_yang'],
+        closed['inventory_test']=dict(initial_yang=10000,buy_price=500,purchases=2 if self.batch else 1,batch_cancel_checked=self.batch,bought_vnum=14000,sale_payout=payout,final_yang=final['inventory_yang'],
             purchase_confirmation_verified=True,purchase_received=True,equip_received=True,unequip_received=True,move_received=True,
             original_details_preserved=True,sale_quote_verified=True,sale_confirmation_verified=True,sale_received=True,
             expansion_received=True,sort_received=True,roundtrip_content_preserved=True,server_inventory_persistence_verified=False,
@@ -138,6 +187,7 @@ class InventoryPhone(npc.NpcPhone):
         result=super().enter_world(account,timeout)
         if 'inventory_test' not in result:return result
         config=json.loads((world.GAME/'network.json').read_bytes());host=config['host'];probe=world.PROJECT/'build/windows/compartido/Release/m2_game_probe.exe'
+        if '--probe' in sys.argv:probe=world.Path(sys.argv[sys.argv.index('--probe')+1]).resolve()
         completed=subprocess.run([str(probe),'--inventory-read',host,'11000','11011','0'],input=account.login+'\n'+account.password+'\n',text=True,capture_output=True,timeout=timeout,cwd=world.GAME)
         try:raw=json.loads(completed.stdout)
         except ValueError:raise world.SmokeError('INVENTORY_PERSISTENCE_PROBE_INVALID') from None
@@ -151,6 +201,8 @@ class InventoryPhone(npc.NpcPhone):
         return result
 
 if __name__=='__main__':
+    if '--batch' in sys.argv:
+        sys.argv.remove('--batch');InventoryPhone.batch=True
     world.TemporaryWorldAccount=CoinAccount;world.PhoneWorld=InventoryPhone
     sys.argv=[sys.argv[0],'--android-only','--verify-target','--timeout','60',*sys.argv[1:]]
     raise SystemExit(world.main())

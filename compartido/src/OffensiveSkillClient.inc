@@ -2,6 +2,7 @@
     Clock::time_point offensiveStarted{},offensiveRecovery{};
     std::array<Clock::time_point,OffensiveRules.size()> offensiveCooldowns{};
     unsigned offensiveGrade=0,nextRepeatedShot=0;
+    bool dragonShotReleased=false;
     int offensiveMana=0;unsigned offensiveWeapon=0,offensiveAreaCooldown=0;
     bool offensiveAreaReleased=false,offensivePlayerTarget=false;
     std::uint32_t offensiveTarget=0,offensiveTargetGeneration=0;
@@ -52,17 +53,78 @@
         const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
         return std::hypot(double(pose.x)-x,double(pose.y)-y)<OffensiveTargetRange(world,rule,victim->race)?victim:nullptr;
     }
+    void SelectArrowShower(const OffensiveRule& rule,const std::vector<std::uint32_t>& visible,int x,int y){
+        const auto now=MonotonicMs();
+        const auto primary=GameClient::SampleActorAt(actors.at(offensiveTarget),now);
+        std::vector<std::pair<double,std::uint32_t>> candidates;
+        for(const auto vid:visible){
+            const auto it=actors.find(vid);
+            if(vid==world.vid||vid==offensiveTarget||it==actors.end()||!IsBasicAttackEnemy(it->second))continue;
+            const auto pose=GameClient::SampleActorAt(it->second,now);
+            const double dx=double(pose.x)-x,dy=double(pose.y)-y,distance=std::hypot(dx,dy);
+            if(distance<SkillTargetRange(world,rule.castRange)&&
+               InArrowShowerFan(double(primary.x)-x,double(primary.y)-y,dx,dy))
+                candidates.emplace_back(distance,vid);
+        }
+        std::sort(candidates.begin(),candidates.end());
+        const unsigned limit=ArrowShowerCount(skills.levels[rule.id].level);
+        for(const auto& candidate:candidates){
+            if(offensive.fan.size()+1>=limit)break;
+            const auto& actor=actors.at(candidate.second);
+            if(!offensive.fan.empty()&&offensive.fan.back().target==actor.vid)continue;
+            offensive.fan.push_back({actor.vid,actor.generation,actor.x,actor.y,true});
+        }
+    }
+    bool QueueArrowShower(const OffensiveRule& rule,const GameActor& main){
+        // Send secondary aims together with SHOOT. The server retains them until that packet.
+        std::array<unsigned char,16*ArrowShowerLimit+5> frames{};
+        WriteFlyTarget(frames.data(),main);
+        const auto x=movement.hasRequestedPosition?movement.lastRequestedX:world.x;
+        const auto y=movement.hasRequestedPosition?movement.lastRequestedY:world.y;
+        std::vector<RemoteFlyTarget> released;
+        const auto now=MonotonicMs();
+        for(const auto& aim:offensive.fan){
+            const auto it=actors.find(aim.target);
+            if(it==actors.end()||it->second.generation!=aim.targetGeneration||!IsBasicAttackEnemy(it->second))continue;
+            const auto pose=GameClient::SampleActorAt(it->second,now);
+            if(std::hypot(double(pose.x)-x,double(pose.y)-y)>=SkillTargetRange(world,rule.castRange))continue;
+            released.push_back({aim.target,aim.targetGeneration,it->second.x,it->second.y,true});
+        }
+        const auto victims=released.size()+1;
+        // Empty slots in the PC fan use coordinate-only targets, never additional damage.
+        const auto total=ArrowShowerCount(skills.levels[rule.id].level);
+        if(!total||victims>total)return false;
+        auto seed=now;
+        while(released.size()+1<total){
+            seed=1664525u*seed+1013904223u;
+            const double angle=offensiveHeading+(double(seed%20001)-10000.)*3.141592653589793/180000.;
+            const auto coordinate=[](double v){return std::int32_t(std::clamp(v,0.,2147483647.));};
+            released.push_back({0,0,coordinate(x+8000.*std::sin(angle)),coordinate(y+8000.*std::cos(angle)),true});
+        }
+        auto* out=frames.data()+16;
+        for(const auto& aim:released){
+            Write16(out,0x0405);Write16(out+2,16);Write32(out+4,aim.target);
+            Write32(out+8,aim.x);Write32(out+12,aim.y);out+=16;
+        }
+        Write16(out,0x0403);Write16(out+2,5);out[4]=ArrowShowerSkillId;
+        if(!Queue(frames.data(),total*16+5))return false;
+        offensive.fan=std::move(released);
+        for(const auto& aim:offensive.fan)if(aim.target)offensiveVictims.insert(aim.target);
+        return true;
+    }
     bool QueueOffensiveShot(const OffensiveRule& rule){
         const auto* victim=OffensiveVictimInRange(rule);
         if(!victim)return false;
-        if(AimsAtCast(rule.id)){
+        if(rule.id==ArrowShowerSkillId){
+            if(!QueueArrowShower(rule,*victim))return false;
+        }else if(AimsAtCast(rule.id)){
             std::array<unsigned char,5> shot{};
             Write16(shot.data(),0x0403);Write16(shot.data()+2,shot.size());shot[4]=static_cast<unsigned char>(rule.id);
             if(!Queue(shot.data(),shot.size()))return false;
         }else if(!QueueTargetedShot(*victim,static_cast<unsigned char>(rule.id)))return false;
         offensiveFrames.push_back({output.size(),3});
         offensiveVictims.insert(offensiveTarget);
-        offensive.latestVictims=1;
+        offensive.latestVictims=unsigned(offensiveVictims.size());
         offensive.shotAimX=victim->x;offensive.shotAimY=victim->y;
         offensive.shotTarget=victim->vid;offensive.shotTargetGeneration=victim->generation;
         ++offensive.shotsQueued;
@@ -86,13 +148,14 @@
         const auto cooldown=OffensiveCooldownDuration(world.points[21],rule.cooldownMs);
         return cooldown&&QueueOffensiveUse(rule,0,cooldown);
     }
-    bool BeginOffensive(unsigned id,std::uint32_t victim,float heading){
+    bool BeginOffensive(unsigned id,std::uint32_t victim,float heading,const std::vector<std::uint32_t>& visible){
+        if(visible.size()>GameClient::MaxActors)return false;
         const auto* rule=OffensiveSkillRule(id);
         const bool charged=id==WarriorCharge&&Remaining(chargeExpiry);
         if(!rule||!SkillContextReady(rule->job,rule->group)||!std::isfinite(heading)||!skills.levels[id].level||
            skills.levels[id].level>=SkillPower.size()||(!charged&&Remaining(OffensiveCooldown(*rule))))return false;
         const bool selfArea=rule->delivery==OffensiveDelivery::SelfArea;
-        const bool deferredArea=selfArea&&rule->id!=FlameStrikeSkillId&&rule->id!=DragonSwirlSkillId;
+        const bool deferredArea=selfArea&&rule->id==StompSkillId;
         const auto found=actors.find(victim);
         const bool freeRoll=id==RollingDaggerSkillId;
         if(selfArea&&victim)return false;
@@ -123,13 +186,15 @@
         CancelMeleeCombo();offensiveVictims.clear();eventVictims.clear();lastContactEvent=0;offensive.active=true;offensive.manaObserved=offensive.windowClosed=false;offensive.latestVictims=0;
         rollingHits=0;rollingMovementOpen=freeRoll;quickAttackWarped=false;
         offensiveStarted=Clock::now();offensiveRecovery=offensiveStarted+std::chrono::milliseconds(rule->recoveryMs+std::lround(1000.*RepeatedShotExtension(count)));
-        offensive.motionCount=count;nextRepeatedShot=0;
+        offensive.motionCount=count;nextRepeatedShot=0;dragonShotReleased=false;
         offensive.id=id;offensiveGrade=grade;offensiveHeading=motion[6]*5.*3.141592653589793/180.;
         offensive.shotAimX=offensive.shotAimY=0;
         offensive.shotTarget=offensive.shotTargetGeneration=0;
-        offensiveAreaReleased=selfArea&&!deferredArea;offensiveAreaCooldown=deferredArea?cooldown:0;
+        offensiveAreaReleased=(selfArea&&!deferredArea)||rule->delivery==OffensiveDelivery::TargetArea;offensiveAreaCooldown=deferredArea?cooldown:0;
         if(offensiveAreaReleased||rule->delivery==OffensiveDelivery::Charge)offensive.windowClosed=true;
         offensiveWeapon=weapon?weapon->vnum:0;offensiveTarget=victim;offensiveTargetGeneration=victim?actors.at(victim).generation:0;offensiveMana=world.points[7];
+        offensive.fan.clear();
+        if(id==ArrowShowerSkillId)SelectArrowShower(*rule,visible,x,y);
         offensivePlayerTarget=victim&&actors.at(victim).type==6;
         ++offensive.revision;return true;
     }
@@ -144,6 +209,17 @@
         }
         if(!offensive.manaObserved&&(rule->delivery!=OffensiveDelivery::SelfArea||offensiveAreaReleased)&&world.points[7]<offensiveMana){offensive.manaObserved=true;++offensive.revision;}
         const double seconds=std::chrono::duration<double>(Clock::now()-offensiveStarted).count();
+        if(rule->id==DragonShotSkillId&&!dragonShotReleased&&seconds>=DragonShotRelease){
+            // YONGBI's SHOOT advances the cast. Damage is reported by the two MSA contacts.
+            if(seconds>rule->areas[0].End()){CancelOffensive();return;}
+            const auto* enemy=OffensiveVictimInRange(*rule);
+            if(!enemy){CancelOffensive();return;}
+            if(!offensive.manaObserved||!QueueTargetedShot(*enemy,DragonShotSkillId))return;
+            offensiveFrames.push_back({output.size(),3});
+            ++offensive.shotsQueued;
+            ++offensive.revision;
+            dragonShotReleased=true;
+        }
         if(rule->id==RepeatedShotSkillId){
             if(!offensive.windowClosed&&seconds>=RepeatedShotRelease){
                 const auto pass=unsigned((seconds-RepeatedShotRelease)/RepeatedShotSpan);
@@ -158,7 +234,7 @@
             return;
         }
         const auto impact=OffensiveFirstImpact(*rule,offensiveGrade,world.race);
-        const auto impactEnd=OffensiveLastImpactEnd(*rule,offensiveGrade);
+        const auto impactEnd=OffensiveLastImpactEnd(*rule,offensiveGrade,world.race);
         if(!offensive.windowClosed&&seconds>=impact&&seconds<=impactEnd){
             if(rule->delivery==OffensiveDelivery::SelfArea&&world.points[7]>=int(OffensiveMana(*rule,skills.levels[rule->id].level))&&
                QueueOffensiveUse(*rule,0,offensiveAreaCooldown)){
@@ -197,6 +273,21 @@
                 ++rollingHits;eventVictims.insert(vid);queued=true;
             }
             if(rollingHits==rule->maxVictims)offensive.windowClosed=true;
+            return queued;
+        }
+        if(rule->id==DragonShotSkillId){
+            if(!dragonShotReleased||event>=2||!rule->areas[event].Active(seconds))return false;
+            if(lastContactEvent!=event){eventVictims.clear();lastContactEvent=event;}
+            bool queued=false;
+            for(auto vid:visibleEnemies){
+                if(eventVictims.size()>=DragonShotAreaLimit||offensiveVictims.size()>=rule->maxVictims)break;
+                const auto it=actors.find(vid);
+                if(vid==world.vid||it==actors.end()||!IsBasicAttackEnemy(it->second)||offensiveVictims.count(vid)||
+                   (vid==offensiveTarget&&it->second.generation!=offensiveTargetGeneration))continue;
+                if(!QueueOffensiveHit(vid))break;
+                eventVictims.insert(vid);
+                queued=true;
+            }
             return queued;
         }
         if(rule->id==FingerStrikeSkillId||rule->id==AmbushSkillId||rule->id==QuickAttackSkillId){

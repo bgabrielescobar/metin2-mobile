@@ -81,12 +81,43 @@
             auto motion=SampleActorFrame(actor,placement.pose,visual);
             auto body=ScaleSummonActor(actor,RemoteSkillRenderPose(actor,placement.pose,
                 {{placement.x,-placement.y,*item.ground},placement.pose.rotation},motion));
+            std::string mountKey;
+            std::optional<CharacterView::PreparedPose> mountPose;
+            if(const auto horse=m2::net::VisibleHorse(actor)){
+                const auto key=actorRaces.find(horse);
+                const std::string gait=placement.pose.moving?(placement.pose.walking?"walk":"run"):"idle";
+                const auto ride="ride_"+gait;
+                if(key!=actorRaces.end()&&actorView.HasModel(key->second)&&visual.view->HasAnimation(visual.key,ride)){
+                    const auto& tracks=actorAssets.at(key->second).saddles;
+                    const auto track=tracks.find(gait);
+                    const double seconds=motion.clip==gait?motion.elapsed:frameActorSeconds;
+                    m2::model::FrameSample sample;
+                    m2::model::Matrix4 seat;
+                    if(track!=tracks.end()&&SampleRemoteHandFrame(track->second,seconds,true,sample)&&
+                       m2::model::SampleAttachment(track->second,sample,0,seat)){
+                        mountPose=actorView.PrepareAnimation(key->second,gait,seconds,true,nullptr);
+                        if(mountPose){
+                            mountKey=key->second;
+                            motion={ride,seconds,true};
+                            if(!placement.pose.moving){
+                                if(const auto swing=ActiveRemoteBasicSwing(actor,frameActorTime)){
+                                    const auto style=*RemoteMountedStyle(actor);
+                                    const auto attack=AttackClip(style,actor.basicSwing.step-1);
+                                    if(visual.view->HasAnimation(visual.key,attack))motion={attack,swing->elapsed,false};
+                                }
+                            }
+                            body={{placement.x,-placement.y,*item.ground},placement.pose.rotation,seat};
+                        }
+                    }
+                }
+            }
             auto weapon=SampleRemoteWeaponPose(actor,motion,body);
             // gungsin's MSA hides the actor and its equipment between these events.
             const bool hidden=motion.clip=="gungsin" && motion.elapsed>=.061538 && motion.elapsed<.457692;
             auto animation=hidden?std::nullopt:
                 visual.view->PrepareAnimation(visual.key,motion.clip,motion.elapsed,motion.loop,&motion.previous);
-            frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon),std::move(animation)});
+            frameActorRenders.push_back({std::move(motion),std::move(body),std::move(weapon),std::move(animation),
+                                         std::move(mountKey),std::move(mountPose)});
             item.renderIndex=frameActorRenders.size()-1;
         }
         return frameActorRenders[*item.renderIndex];
@@ -112,6 +143,9 @@
             const auto& render=ResolveActorFrame(*caster.item,caster.visual);
             const auto& body=render.body;
             const auto& weapon=render.weapon;
+            if(render.mountPose&&render.animation&&actorView.DrawShadow(render.mountKey,*render.mountPose,dynamicShadow.Pass(),
+                                                                      body.position,body.heading,nullptr))
+                dynamicShadow.Count(3);
             if(render.animation&&caster.visual.view->DrawShadow(caster.visual.key,*render.animation,dynamicShadow.Pass(),
                                                                  body.position,body.heading,body.tilt?&*body.tilt:nullptr)){
                 dynamicShadow.Count(m2::net::IsCombatTargetType(actor.type)?2:3);++rendered;
@@ -121,10 +155,13 @@
         }
     }
     void DrawDynamicShadows(const LocalRenderPose& pose,const std::optional<CharacterView::PreparedPose>& animation,
-                            const LocalWeaponFrame& weapon){
+                            const LocalWeaponFrame& weapon,const m2fxgl::State* entry,const std::string& mountKey,
+                            const std::optional<CharacterView::PreparedPose>& horse){
         const auto& pass=dynamicShadow.Pass();
         GLuint texture=0;
-        if(dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80})){
+        if(dynamicShadow.Begin({localPosition.x,-localPosition.y,localHeight+80},entry)){
+            if(horse&&actorView.DrawShadow(mountKey,*horse,pass,pose.position,pose.heading,nullptr))
+                dynamicShadow.Count(2,actorView.ModelStats(mountKey)->shadowFrame);
             if(animation&&characterView.DrawShadow(pass,pose.position,pose.heading,*animation,pose.tilt?&*pose.tilt:nullptr))
                 dynamicShadow.Count(0,characterView.Stats().shadowFrame);
             for(std::size_t i=0;i<weapon.count;++i){
@@ -132,8 +169,9 @@
                     dynamicShadow.Count(1,weapon.sampledFrame);
             }
             DrawActorShadows();
-            if(dynamicShadow.End(qaTerrainControls))texture=dynamicShadow.Texture();
+            if(dynamicShadow.End(qaTerrainControls&&!shadowCadence.limited))texture=dynamicShadow.Texture();
         }
+        shadowReusable=texture!=0;
         terrainView.SetDynamicShadow(texture,pass.projection.texture);
         objectView.SetDynamicShadow(texture,pass.projection.texture);
     }

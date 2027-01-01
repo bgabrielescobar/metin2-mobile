@@ -333,9 +333,11 @@
             if(!shot.impact){
                 shot.impact=frameActorTime;
                 const auto* audio=AnimationSoundCues(2,"muyeong_blow");
-                const float distance=std::hypot(position[0]-local.position[0],position[1]-local.position[1]);
-                if(audio&&!audio->empty()&&distance<2200.f)
-                    PlayNearbyGameSound(audio->front().second,1.f-distance/2200.f);
+                if(audio&&!audio->empty()){
+                    const auto mix=m2audio::Nearby(position[0]-local.position[0],local.position[1]-position[1],
+                                                   terrainView.WorldToClip(),0.,2200.,1.f);
+                    PlayNearbyGameSound(audio->front().second,mix);
+                }
             }
             const double age=std::uint32_t(frameActorTime-*shot.impact)/1000.;
             if(age>=double(flameSpiritImpactTracks[5].frames.size())/60.){

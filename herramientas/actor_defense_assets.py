@@ -1,13 +1,37 @@
 """Read the original defending sphere for each packaged combat model."""
 import json
 import math
+import struct
+import subprocess
+from pathlib import Path
+import tempfile
 
 from flat_effect_assets import block, scalar
 from pulse_effect_assets import vector
 from weapon_assets import GAME, RACES, sha
+from model_converter7.export_models import PROJECT
 
 STONE_MODEL = '1a0edad30c0985c95f78b5c2487485a3a2dc8f3b611806eae47aada083d0631f'
 STONE_IDLE = '5b02ae88429e42ee14340844602178f64680fe707e30aaebf65e5a8245322efa'
+
+
+def idle_bone_center(details):
+    # The mobile defense table stores one center. Sample the original Bip01
+    # translation over the idle cycle, using the same SDK as equipment.
+    exporter=PROJECT/'build/weapon-export15/Release/m2_weapon_export.exe'
+    with tempfile.TemporaryDirectory() as temp:
+        output=Path(temp)/'probe.m2model'
+        subprocess.run([exporter,output,GAME/details['source_model'],GAME/details['source_animation'],
+                        '--attach',GAME/'client/assets/item/ymir work/item/weapon/00010.gr2','Bip01'],
+                       check=True,timeout=45,stdout=subprocess.DEVNULL)
+        raw=output.with_suffix('.m2attach').read_bytes()
+    magic,version,frames,bones=struct.unpack_from('<8sIII',raw)
+    if (magic,version,bones)!=(b'M2ATTACH',1,1) or frames<2 or len(raw)!=32+64*frames:
+        raise ValueError('Invalid idle bone samples')
+    points=[matrix[12:15] for matrix in struct.iter_unpack('<16f',raw[32:])]
+    if any(not math.isfinite(v) or abs(v)>=1000 for p in points for v in p):
+        raise ValueError('Invalid idle bone center')
+    return [sum(axis)/frames for axis in zip(*points)]
 
 
 def defending_sphere(root, row):
@@ -27,6 +51,9 @@ def defending_sphere(root, row):
     if len(center) != 3 or not all(math.isfinite(c) and abs(c) < 1000 for c in center) or not 0 < radius < 1000:
         raise ValueError(f"Invalid original defense sphere: {row['key']}")
     if scalar(defense, 'isAttaching'):
+        if ((row['key'].startswith('skeleton_') or row['key']=='recycle_monster') and center==(0.,0.,0.) and '"Bip01"' in defense
+                and scalar(defense,'AttachingModelIndex')==0):
+            return [*idle_bone_center(details),radius]
         if (row['category'] != 'stone' or center != (-50., 0., 100.) or
                 '"ChamferCyl04"' not in defense or scalar(defense, 'AttachingModelIndex') != 0 or
                 sha(GAME/details['source_model']) != STONE_MODEL or

@@ -20,6 +20,18 @@ class InventoryGuards(unittest.TestCase):
     def test_state_keeps_real_details_and_omits_identities(self):
         v=self.state();v.update(player_name='private',owner_id=123);out=live.safe_inventory(v)
         self.assertEqual(out['inventory_items'],v['inventory_items']);self.assertNotIn('player_name',out);self.assertNotIn('owner_id',out)
+    def test_sale_mark_bounds(self):
+        value=self.state()
+        value.update(sale_marks=8,sale_stacks=8,sale_units=2040)
+        self.assertEqual(live.safe_inventory(value)['sale_marks'],8)
+        for key,bad in [('sale_marks',9),('sale_marks',True),('sale_stacks',46),('sale_units',-1)]:
+            with self.assertRaises(live.world.SmokeError):
+                live.safe_inventory(dict(value,**{key:bad}))
+
+    def test_pc_contract(self):
+        from commerce_parity import pc_contract
+        self.assertIn("uimultisell.py",pc_contract())
+
     def test_rejects_duplicate_or_out_of_bounds_positions(self):
         for change in ('duplicate','window','cell'):
             v=self.state()

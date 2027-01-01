@@ -19,6 +19,9 @@ bool Valid(const std::vector<TouchPoint>& points){
 }
 }
 void WorldCamera::CancelGesture(){mode_=Mode::Idle;first_=second_=-1;lastSpan_=0;}
+void WorldCamera::SetInitialYaw(float yaw){
+    if(std::isfinite(yaw)&&!Active()&&!revision_)pose_.yaw=view_.yaw=std::fmod(std::fmod(yaw,360.f)+360.f,360.f);
+}
 void WorldCamera::Reset(){CancelGesture();pose_=view_={};obstruction_=1;revision_=drags_=pinches_=0;}
 void WorldCamera::RecenterBehind(float heading){
     if(!std::isfinite(heading))return;

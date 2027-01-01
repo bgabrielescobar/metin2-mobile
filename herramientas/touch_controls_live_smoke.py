@@ -41,7 +41,15 @@ def build_injector():
     with zipfile.ZipFile(output,'w') as z:z.write(dex/'classes.dex','classes.dex')
     return output
 
+def acquired_on_contact(event,raw):
+    before=event.get('requests_before_press')
+    return (event.get('unselected_at_press') is True and event.get('acquired_after_contact') is True
+            and type(before) is int and before>=0 and raw['target_requests']>before
+            and raw['combat_target_damage_packets']>0)
+
+
 class TouchPhone(combo.ComboPhone):
+    assisted=False
     def push_injector(self):self.command(['push',str(INJECTOR),'/data/local/tmp/m2-touch-controls.jar'])
     def start_mode(self,mode):
         self.push_injector()
@@ -53,13 +61,10 @@ class TouchPhone(combo.ComboPhone):
             if raw.get('touch_target_clicks',0)>before.get('touch_target_clicks',0) and raw.get('target_requests',0)>before.get('target_requests',0) and raw.get('target_server_confirmed') and raw.get('target_hp_known'):break
             time.sleep(.1)
         else:raise world.SmokeError('TOUCH_TARGET_CYCLE_NOT_CONFIRMED')
-        self.target_cycle_verified=True;self.tap('world_target_close');deadline=time.monotonic()+5
-        while time.monotonic()<deadline:
-            raw=self.state('world-state.json')
-            if not raw.get('target_selected'):break
-            time.sleep(.1)
-        else:raise world.SmokeError('TOUCH_AUTOTARGET_PRECONDITION_FAILED')
-        self.auto_target_before=raw['target_requests'];return self.start_mode('combat')
+        self.target_cycle_verified=True
+        if self.assisted:
+            return self.start_mode('assisted')
+        return self.start_mode('combat')
     def capture_npc(self,name):
         if name=='combate-reentrada':
             raw=self.state('world-state.json');v=controls(raw)
@@ -83,9 +88,10 @@ class TouchPhone(combo.ComboPhone):
             selected=super().exercise_target(initial,fixture,timeout);raw=self.state('world-state.json');v=controls(raw);event=selected['combo_test']['real_touch_events']
             if any(event.get(k) is not True for k in ('simultaneous_stick_attack','stick_moved','released')) or v['touch_attack_clicks']<2 or v['touch_invalid_sequences']:
                 raise world.SmokeError('TOUCH_SIMULTANEOUS_COMBAT_NOT_VERIFIED')
-            auto=raw['target_requests']>self.auto_target_before
-            if not auto:raise world.SmokeError('TOUCH_AUTOTARGET_NOT_CONFIRMED')
-            selected['touch_combat_test']=dict(simultaneous_stick_attack=True,joystick_movement_observed=True,release_stopped=True,target_cycle_verified=self.target_cycle_verified,automatic_target_verified=auto,**v)
+            auto=not self.assisted and acquired_on_contact(event,raw)
+            if not self.assisted and not auto:raise world.SmokeError('TOUCH_AUTOTARGET_NOT_CONFIRMED')
+            if self.assisted and not event.get('assisted'):raise world.SmokeError('TOUCH_ASSISTED_NOT_VERIFIED')
+            selected['touch_combat_test']=dict(simultaneous_stick_attack=True,joystick_movement_observed=True,release_stopped=True,target_cycle_verified=self.target_cycle_verified,automatic_target_verified=auto,assisted_with_target=self.assisted,**v)
             self.capture_npc('touch-combate');return selected
         selected=npc.NpcPhone.exercise_target(self,initial,fixture,timeout);before=self.state('world-state.json');self.capture_npc('touch-antes')
         moved=self.gesture('move-camera','touch-mover');time.sleep(.35);raw=self.state('world-state.json');v=controls(raw)
@@ -117,7 +123,19 @@ class TouchPhone(combo.ComboPhone):
 
 if __name__=='__main__':
     world.ACTOR_FIXTURES['enemy_dog'].update(x=455100,y=948400)
+    if '--qa-folder' in sys.argv:
+        import re
+        index=sys.argv.index('--qa-folder')
+        if index+1>=len(sys.argv) or not re.fullmatch('qa[0-9]+[a-z]?',sys.argv[index+1]):
+            raise SystemExit('Carpeta de pruebas incorrecta.')
+        TouchPhone.qa_apk=PROJECT/'build'/sys.argv[index+1]/'Metin2-Base-Android.apk'
+        del sys.argv[index:index+2]
+    if '--assisted' in sys.argv:
+        TouchPhone.assisted=True
+        sys.argv.remove('--assisted')
     INJECTOR=build_injector();world.PhoneWorld=TouchPhone
     sys.argv=[sys.argv[0],'--android-only','--verify-target','--timeout','60',*sys.argv[1:]]
     try:raise SystemExit(world.main())
-    finally:subprocess.run([str(sdk_directory(None)/'platform-tools/adb.exe'),'shell','rm','-f','/data/local/tmp/m2-touch-controls.jar'],capture_output=True,timeout=20)
+    finally:
+        device=['-s',sys.argv[sys.argv.index('--serial')+1]] if '--serial' in sys.argv else []
+        subprocess.run([str(sdk_directory(None)/'platform-tools/adb.exe'),*device,'shell','rm','-f','/data/local/tmp/m2-touch-controls.jar'],capture_output=True,timeout=20)

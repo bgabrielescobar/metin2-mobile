@@ -101,6 +101,17 @@
             asset.locomotion[clips.size()]={data.frameCount,data.fps,data.duration};
             clips.emplace_back(clip,std::move(data));
         }
+        for(const std::string gait:RemoteLocomotion){
+            std::vector<std::uint8_t> bytes;
+            m2::model::ModelData data;
+            const auto path="riders/race"+std::to_string(race)+"/"+gait+".m2model";
+            if(!ReadAssetBytes(manager,path,bytes,result.error,ActorDecodeLimit,&cancelled)||
+               !m2::model::DecodeModel(bytes.data(),bytes.size(),data,result.error,ActorDecodeLimit,&cancelled))return result;
+            const auto clipBytes=data.poses.size()*sizeof(m2::model::PoseVertex);
+            if(clipBytes>budget-poseBytes){clips.resize(RemoteLocomotion.size());break;}
+            poseBytes+=clipBytes;
+            clips.emplace_back("ride_"+gait,std::move(data));
+        }
         const auto textures=CharacterTextures(manager,pc,pc2,result.records,&cancelled);
         if(!ActorView::PrepareModel(std::move(clips),textures,result.model,result.error,0,cancelled,budget))return result;
         ReadRemoteHands(manager,race,result.asset,result.hands,cancelled);
@@ -238,9 +249,10 @@
         if(m2::net::IsPlayerActor(actor)){
             const auto armor=RemoteArmor(actor);
             if(armor!=armorAppearances.end()){
-                const auto key=RemoteArmorKey(armor->first);
+                const auto key=RemoteArmorKey(armor->first,bool(m2::net::VisibleHorse(actor)));
                 const auto found=remoteArmorAssets.find(key);
-                if(found!=remoteArmorAssets.end()&&remoteGearView.HasModel(key))
+                if(found!=remoteArmorAssets.end()&&remoteGearView.HasModel(key)&&
+                   (!m2::net::VisibleHorse(actor)||remoteGearView.HasAnimation(key,"ride_idle")))
                     return {&remoteGearView,&found->second,key};
             }
             const auto& asset=playerAssets[actor.race];

@@ -37,7 +37,7 @@
                                  const m2::world::TerrainScene::CellMap& cells,PreparedActorShadows& prepared,std::string& error,
                                  const std::atomic_bool* cancelled=nullptr){
         std::vector<std::uint8_t> bytes;
-        if(!ReadAssetBytes(manager,"actor-shadows/manifest.json",bytes,error,256*1024,cancelled))return false;
+        if(!ReadAssetBytes(manager,MapCatalog(map,"actor-shadows"),bytes,error,256*1024,cancelled))return false;
         prepared.digest=Hash(bytes.data(),bytes.size());
         rapidjson::Document catalog;
         catalog.Parse(reinterpret_cast<const char*>(bytes.data()),bytes.size());
