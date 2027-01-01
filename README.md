@@ -1,12 +1,26 @@
-# Serenia Android
+# Metin2 Mobile
 
-**Jade** brings the Metin2 PC game world to Android. It is a landscape MMORPG client for a compatible private server. You can create a character, explore the world, fight alongside other players, trade equipment and take part in guild wars using touch controls.
+Metin2 Mobile brings the PC MMORPG to Android with landscape touch controls. This repository contains the Android client and the C++ server that runs the game world. You can create a character, explore the world, fight alongside other players, trade equipment and take part in guild wars using touch controls.
 
-[Gameplay](#gameplay) · [Touch controls](#touch-controls) · [Build the client](#build-the-client) · [Test results](#test-results) · [Project layout](#project-layout)
+[What's New](#whats-new) · [Gameplay](#gameplay) · [Touch controls](#touch-controls) · [Build the client](#build-the-client) · [Build the server](#build-the-server) · [Test results](#test-results) · [Project layout](#project-layout)
 
 ![The A1 shoreline, docks and touch interface on a POCO M5](docs/images/jade-a1-poco.png)
 
-*The A1 shoreline on a POCO M5 running Jade 1.0.310 at 2408 × 1080.*
+*The A1 shoreline on a POCO M5 running client 1.0.310 at 2408 × 1080.*
+
+## What's New
+
+### 1.0.311 · Guild wars
+
+- Open **Adventure → Wars** to check guild rankings, inspect an opponent’s roster and issue a challenge. The match scoreboard tracks progress during a fight.
+- The [guild ladder](server-src/src/game/GuildLadder.cpp), [squad AI](server-src/src/game/SquadAI.cpp) and [war systems](server-src/src/game/WarSystems.cpp) now ship in this repository alongside the [Android interface](plataformas/android/WarUi.inc).
+- A protocol client completed a match. The new Wars interface still needs a physical device test.
+
+### 1.0.310 · Water, shadows and portals
+
+- Water blends between 30 animation frames while preserving the original wave cycle and shoreline transparency.
+- Terrain lighting now applies to fallback textures. Character shadows stop at the edge of their projection.
+- The red glow in the Mist Forest portal is visible again on both the emulator and the POCO M5.
 
 ## Gameplay
 
@@ -28,15 +42,9 @@ Choose an empire and a class, then enter the world through a server channel. A t
 - **Manage your character** through the inventory, character and skill panels. Use the journal to check quest progress.
 - **Leave the world** through Settings. Open the exit menu and confirm your choice to return to the login screen.
 
-## Development status
-
-The [Android manifest](plataformas/android/AndroidManifest.xml) currently identifies **Jade 1.0.311**. It adds a Wars tab with rankings, opponent rosters, challenges and match scoring. The protocol client completed a match. The new interface still needs a physical device test.
-
-The [port tracker](AVANCE-PORT.md) reports **99/100** across 25 areas. Each area contributes up to four points. The remaining point covers performance, stability and distribution. The current build still needs an extended session on physical hardware. This score describes the tested scope and does not guarantee release readiness.
-
 ## Build the client
 
-This repository contains the mobile client, shared code and conversion tools. A fresh clone needs an existing PC development workspace, compatible game data, Android dependencies and a reachable server. Use source files and assets that you have permission to use.
+To build and play, prepare the PC development workspace, compatible game data, Android dependencies and a running server. Use source files and assets that you have permission to use.
 
 ### Requirements
 
@@ -54,7 +62,8 @@ workspace/
 ├── client/                    PC assets and pack files
 ├── client-src/                Desktop source and vendor libraries
 ├── server/                    Compatible local server data
-└── proyecto-multiplataforma/  This repository
+└── metin2-mobile/            This repository
+    ├── server-src/            Server source and vendor libraries
     └── dependencias/          Local runtimes and converted resources
 ```
 
@@ -87,16 +96,27 @@ adb install -r -t entregas/Metin2-Base-Android.apk
 
 To update an existing installation while preserving its data, use the same signing key. Keep debug builds on a trusted test network. Local dependencies, build outputs, signing keys and APKs stay outside version control.
 
+## Build the server
+
+The server has its own CMake project. From the repository root, run the following commands in a Visual Studio 2022 developer shell with the C++ desktop workload installed.
+
+```powershell
+cmake -S server-src -B build/server -G "Visual Studio 17 2022" -A Win32
+cmake --build build/server --config Release --parallel 2
+```
+
+The build produces `game.exe`, `db.exe` and `qc.exe` in `build/server/bin/Release/`. The game process runs the world, the database process coordinates persistent state, and the quest compiler builds quest scripts. See the [server guide](server-src/README.md) for the runtime requirements.
+
 ## Test results
 
-These measurements come from **1.0.310**. The phone and emulator used different GPUs and workloads.
+These measurements come from **1.0.310**. Extended stability testing on physical hardware remains open. The phone and emulator used different GPUs and workloads.
 
 | Environment | Scenario | Result |
 | --- | --- | --- |
-| POCO M5 | [Shoreline and portal](HITO-359.md) | All 30 water animation frames, lighting, shadows and the red portal glow were observed. |
-| POCO M5 | [Thunder Mountain](HITO-361.md) | 12 camera turns at 59.84 FPS on average. The character retained all 760 HP. |
-| POCO M5 | [Settings and exit](HITO-362.md) | The follow-up test confirmed the transition from Settings to the exit menu and back to login. |
-| Android 14 emulator | [A1 town](HITO-358.md) | 30 minutes and 4 seconds connected. The 61 sampled windows averaged 58.71 FPS over 173.56 seconds of measured frames. |
+| POCO M5 | Shoreline and portal | All 30 water animation frames, lighting, shadows and the red portal glow were observed. |
+| POCO M5 | Thunder Mountain | 12 camera turns at 59.84 FPS on average. The character retained all 760 HP. |
+| POCO M5 | Settings and exit | The follow-up test confirmed the transition from Settings to the exit menu and back to login. |
+| Android 14 emulator | A1 town | 30 minutes and 4 seconds connected. The 61 sampled windows averaged 58.71 FPS over 173.56 seconds of measured frames. |
 
 To run the menu and session-monitor regression checks without starting a game session, use the following commands.
 
@@ -113,6 +133,6 @@ python -m unittest discover -s herramientas -p tests_soak_world_guard.py
 | [plataformas/android](plataformas/android/) | Android activity, native rendering, touch input, audio and mobile interface. |
 | [herramientas](herramientas/) | Build helpers, resource conversion, regression checks and device automation. |
 | [datos](datos/) | Item and target labels and translation data. |
-| [AVANCE-PORT.md](AVANCE-PORT.md) | Scoring criteria, current progress and milestone reports in Spanish. |
+| [server-src](server-src/) | Game server, database service, quest compiler and supporting libraries. |
 
-Historical reports may refer to screenshots, logs and APKs stored only in the development workspace. This independent project is unaffiliated with the official Metin2 service. Game assets and trademarks remain the property of their respective owners.
+This independent project is unaffiliated with the official Metin2 service. Game assets and trademarks remain the property of their respective owners.

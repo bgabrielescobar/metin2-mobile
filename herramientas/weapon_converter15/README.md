@@ -2,7 +2,7 @@
 
 Herramienta offline para Windows/MSVC que utiliza el SDK Granny proporcionado con el cliente PC. Android recibe exclusivamente `M2MODEL` estático, `M2ATTACH` y texturas originales. Este conversor está separado del conversor histórico de cuerpo/actores para conservar sus dependencias y huellas.
 
-Compila este directorio con CMake/MSVC x64 y ejecuta `herramientas/weapon_assets.py` desde `metin2-local`. La guía completa está en `HITO-15.md`. La dependencia generada queda en `build/weapon-assets-hito15`; el APK también puede reconstruirse con la dependencia ya exportada en `dependencias/armas-android`.
+Compila este directorio con CMake/MSVC x64 y ejecuta `herramientas/weapon_assets.py` desde `metin2-local`. La guía completa está en `README.md`. La dependencia generada queda en `build/weapon-assets-hito15`; el APK también puede reconstruirse con la dependencia ya exportada en `dependencias/armas-android`.
 
 La opción `--attach modelo.gr2 hueso` recibe la malla original y un hueso existente del cuerpo. Se puede repetir para ambas manos. Muestrea `GrannyGetWorldPose4x4` con los mismos tiempos/duración de las poses del cuerpo. Produce una malla muestreada de auditoría, una malla estática de dos cuadros idénticos y una trayectoria `M2ATTACH`; solo la estática y las trayectorias necesarias se empaquetan. No escribe sobre GR2/MSM/MSA ni texturas originales.
 

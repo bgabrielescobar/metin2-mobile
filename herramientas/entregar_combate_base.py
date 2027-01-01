@@ -42,7 +42,7 @@ def main():
     (destination/'ENTREGA.sha256').write_text(''.join(row['sha256']+'  '+row['file']+'\n' for row in report['files']), encoding='utf-8')
     text = '# Continuación 18, fase A — fuentes compartidos de combate\n\n'
     text += 'El teléfono conserva el APK visual de terreno 0.17.1, instalado y probado. El combate es una base de protocolo en fuentes; todavía faltan botón, animaciones y enfrentamiento real desde la app.\n\n'
-    text += 'Pasaron 31 contratos, PC completo y ARM64/x86_64; el contrato cifrado de tres escenarios se ejecutó también en el Samsung. Consulta ../../COMBATE-BASE-18.md y las pruebas congeladas.\n\n'
+    text += 'Pasaron 31 contratos, PC completo y ARM64/x86_64; el contrato cifrado de tres escenarios se ejecutó también en el Samsung. Consulta ../../README.md y las pruebas congeladas.\n\n'
     text += 'Para reconstruir, extrae el ZIP de fuentes actual y las seis dependencias históricas siguientes desde metin2-local. Los materiales nuevos del terreno ya se incluyen en los fuentes, en dependencias/materiales-terreno. No se necesita superponer el mini parche al usar estos fuentes; se conserva como entrega independiente del APK visual exacto. La dependencia anterior de armaduras 0.16.0 sigue siendo opcional para las regresiones históricas.\n\n'
     text += '| Archivo desde entregas | Bytes | SHA256 |\n|---|---:|---|\n'
     text += ''.join('| '+r['file']+' | '+str(r['bytes'])+' | `'+r['sha256']+'` |\n' for r in report['files'])

@@ -55,7 +55,7 @@
     void DrawLoginTitle(d3dlite::Device& dev,float baseline,float size,float opacity)const{
         if(!sprites.count("logo_metin")){
             const auto alpha=std::uint32_t(255*std::clamp(opacity,0.f,1.f))<<24;
-            Text(dev,"Metin 2",512,baseline,size,alpha|0x00f4d48e);
+            Text(dev,"Metin2 Mobile",512,baseline,size,alpha|0x00f4d48e);
             return;
         }
         const float s=size*.21f;
